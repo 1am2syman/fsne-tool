@@ -228,7 +228,7 @@
     if (env?.onDrillChange) env.onDrillChange(drill, activeLens());
   }
 
-  async function draw() {
+  async function draw({ scrollToEnd = false } = {}) {
     const mySeq = ++seq;
     const lens = activeLens();
     const entry = entryFor(lens, state.unit);
@@ -243,7 +243,7 @@
     } catch (error) {
       if (mySeq !== seq) return;
       setStatus(`<div class="evo-state"><h3>Graph unavailable</h3><p>${escapeHtml(error.message)}</p><button class="btn primary" id="evRetry">Retry</button></div>`);
-      $('#evRetry').onclick = () => { cache.delete(entry.key); return draw(); };
+      $('#evRetry').onclick = () => { cache.delete(entry.key); return draw({ scrollToEnd }); };
       return;
     }
     if (mySeq !== seq) return;
@@ -278,6 +278,7 @@
     }
     drawNote(payload);
     syncSelection();
+    if (scrollToEnd) host.scroller.scrollLeft = Math.max(0, host.scroller.scrollWidth - host.scroller.clientWidth);
     return entry;
   }
 
@@ -431,8 +432,8 @@
     drill = selection;
     clearLock();
     $('#evMenu').classList.remove('open');
-    await draw();
-    if (drill === selection) { $('#evScroll').scrollLeft = 0; $('#evScroll').scrollTop = 0; $('#evBack').focus({ preventScroll: true }); }
+    await draw({ scrollToEnd: true });
+    if (drill === selection) { $('#evScroll').scrollTop = 0; $('#evBack').focus({ preventScroll: true }); }
   }
 
   /* Which saved snapshot a node or band refers to, and the RSL group it sits in (null for categories).
@@ -527,7 +528,7 @@
       state.bdtScale = options.bdtScale === 'lac' ? 'lac' : 'cr';
       updateFilterLabels();
       $('#evTip').style.opacity = 0;
-      return draw();
+      return draw({ scrollToEnd: true });
     },
     captureScope,
     restoreScope,
