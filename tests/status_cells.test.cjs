@@ -64,6 +64,7 @@ function statusTable(metric,months,scopeEnd=null,selected=['< 3M','> 10M'],view=
   let rendered;
   const ctx=vm.createContext({
     STATUS:{labels:['Apr 2026','Oct 2026'].slice(0,months.length),groups:['< 3M','> 10M']},
+    SERIES:{doh:{date:'2026-10-31'}},
     statusMetric:metric,statusMetricNames:['stock-bdt','exposure-bdt','lnd-bdt'],
     statusScope:scopeEnd==null?null:new Map(),statusSnap:scopeEnd,statusView:view,
     statusFilters:{selection:()=>({category:['Good stock','Unclassified']})},
@@ -74,6 +75,7 @@ function statusTable(metric,months,scopeEnd=null,selected=['< 3M','> 10M'],view=
     sum:a=>a.reduce((s,v)=>s+(v??0),0),amount:v=>String(v),esc:v=>v,unitLabel:()=>'BDT',
     spark:p=>JSON.stringify(p),cmp:()=>()=>0,$:()=>element,$$:()=>[],table:options=>{rendered=options},
   });
+  vm.runInContext(template.slice(template.indexOf('const statusSortMetrics='),template.indexOf('const statusFilters=')),ctx);
   vm.runInContext(template.slice(template.indexOf('function statusEvolutionFilters('),template.indexOf('function statusDohPairs(')),ctx);
   vm.runInContext(template.slice(template.indexOf('const statusEnd='),template.indexOf('function statusCell(')),ctx);
   vm.runInContext(template.slice(template.indexOf('function drawStatus('),template.indexOf("\n$('#sT').closest('.tw').addEventListener('click'")),ctx);

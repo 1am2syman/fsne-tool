@@ -726,6 +726,9 @@ tbody td.hmc:hover .hm{filter:brightness(.95)}
 #sFilters .value-filter[aria-label^="Stock category:"]{min-width:142px}
 #sRslFilter{min-width:124px;max-width:160px;flex:0 0 124px}
 #r-status .tools{flex-wrap:wrap}
+.status-sort{display:flex;align-items:center;gap:6px;flex:none}
+.tools .status-sort select.btn{max-width:220px}
+#sSortDirection{min-width:104px;justify-content:center}
 .value-filter-name{grid-column:1;grid-row:1;color:var(--ink3);font-size:10px;line-height:10px;white-space:nowrap}
 .value-filter-summary{grid-column:1;grid-row:2;line-height:13px;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;font-weight:550}
 .value-filter-arrow{grid-column:2;grid-row:1/3;align-self:center;flex:none;width:6px;height:6px;border-right:1.5px solid var(--ink3);border-bottom:1.5px solid var(--ink3);transform:translateY(-2px) rotate(45deg)}
@@ -1951,10 +1954,13 @@ button.doh-value:focus-visible{outline:2px solid var(--accent);outline-offset:3p
       <select id="sMetric" class="btn" aria-label="Status metric"><option value="0">stock-bdt</option><option value="1">exposure-bdt</option><option value="2">lnd-bdt</option></select>
       <i class="vr" aria-hidden="true"></i>
       <select id="sOrder" class="btn" aria-label="Brand drill-down order" hidden><option value="town">Brand → Town → Parent</option><option value="parent">Brand → Parent → Town</option></select>
-      <select id="sSort" class="btn" aria-label="Sort towns"><option value="total:-1">Selected metric · high to low</option><option value="total:1">Selected metric · low to high</option><option value="name:1">Town A–Z</option></select>
+      <div class="status-sort" role="group" aria-label="Sort by">
+        <select id="sSort" class="btn" aria-label="Sort towns"></select>
+        <button id="sSortDirection" class="btn" type="button" aria-label="Sort direction: high to low. Reverse to low to high">High → low</button>
+      </div>
       <span class="sp"></span>
       <span class="meta" id="sCount"></span>
-      <details class="movement-notes"><summary title="Notes · amounts in Cr BDT">Notes</summary><div class="note"><span id="sScopeNote" hidden></span><span id="sCategoryNote">All stock categories · latest saved snapshot each month</span><span id="sHierarchyNote">▸ Town → Brand → Parent</span><span>Exposure: each cell is 100% of its exposure, shown in light red; its red portion is LND ÷ that cell’s exposure. &lt;3M stays unshaded. LND mode shows plain values. Stock mode keeps its RSL colours.</span><span>RSL group filters hide deselected columns. Totals, percentages, trends, monthly charts and DOH use only selected RSL groups.</span><span>In Stock mode only, each &gt;10M bar represents 100% of its stock: light red tail = Exposure, dark red tip = LND, both divided by that cell’s stock. Hover for values and denominators.</span><span>Click a value or trend for monthly RSL history</span></div></details>
+      <details class="movement-notes"><summary title="Notes · amounts in Cr BDT">Notes</summary><div class="note"><span id="sScopeNote" hidden></span><span id="sCategoryNote">All stock categories · latest saved snapshot each month</span><span id="sHierarchyNote">▸ Town → Brand → Parent</span><span>Exposure: each cell is 100% of its exposure, shown in light red; its red portion is LND ÷ that cell’s exposure. &lt;3M stays unshaded. LND mode shows plain values. Stock mode keeps its RSL colours.</span><span>RSL group filters hide deselected columns. Totals, percentages, trends, monthly charts and DOH use only selected RSL groups.</span><span>Sort by any total or RSL metric without changing the displayed metric. Sorting follows the selected filters, units and snapshot, within each expanded group. DOH always uses the latest saved stock cohort.</span><span>In Stock mode only, each &gt;10M bar represents 100% of its stock: light red tail = Exposure, dark red tip = LND, both divided by that cell’s stock. Hover for values and denominators.</span><span>Click a value or trend for monthly RSL history</span></div></details>
     </div>
     <div data-sheet="sT"></div>
   </div>
@@ -3383,6 +3389,38 @@ let statusOpen=new Set(),statusNodes=new Map(),statusRoot=STATUS.total,statusVie
 function indexStatus(n){statusNodes.set(n.id,n);n.kids.forEach(indexStatus)}
 indexStatus(statusRoot);
 let statusMetric=0,statusSort={k:'total',d:-1},statusFocus=null;
+const statusSortMetrics=['Stock','Exposure','LND FC'];
+const statusSortFields=[
+  {k:'total',label:'Selected metric · Total',section:'Totals'},
+  ...statusSortMetrics.map((label,metric)=>({k:'m'+metric,label:'Total '+label,metric,section:'Totals'})),
+  ...STATUS.groups.map((group,i)=>statusSortMetrics.map((label,metric)=>({k:'g'+i+'m'+metric,label:group.replace(/\s/g,'').replaceAll('-','–')+' · '+label,metric,group:i,section:group}))).reverse().flat(),
+  {k:'doh',label:'DOH · Latest cohort',section:'Other'},
+  {k:'name',label:'Name',section:'Other'},
+];
+function syncStatusSort(selected){
+  let field=statusSortFields.find(f=>f.k===statusSort.k);
+  if(!field||(field.group!=null&&!selected.includes(STATUS.groups[field.group]))){statusSort={k:'total',d:-1};field=statusSortFields[0]}
+  const sections=[...new Set(statusSortFields.map(f=>f.section))];
+  $('#sSort').html=sections.map(section=>`<optgroup label="${esc(section)}">${statusSortFields.filter(f=>f.section===section).map(f=>`<option value="${f.k}"${f.group!=null&&!selected.includes(STATUS.groups[f.group])?' disabled':''}>${esc(f.label)}</option>`).join('')}</optgroup>`).join('');
+  $('#sSort').value=statusSort.k;
+  const name=statusSort.k==='name',direction=name?(statusSort.d>0?'A → Z':'Z → A'):(statusSort.d>0?'Low → high':'High → low');
+  const reverse=name?(statusSort.d>0?'Z → A':'A → Z'):(statusSort.d>0?'High → low':'Low → high');
+  const button=$('#sSortDirection');button.textContent=direction;
+  button.title=button.ariaLabel='Sort direction: '+direction+'. Reverse to '+reverse;
+  $('#sSort').title=field.label+(name?'':field.k==='doh'?' · '+SERIES.doh.date+' · days':' · '+STATUS.labels[statusEnd()]+' · '+unitLabel());
+  return field;
+}
+function statusSortValue(n,cover,field){
+  if(field.k==='name')return n.name;
+  if(field.k==='doh')return cover.value;
+  const cells=statusLatest(n);if(cells==null)return null;
+  const metric=field.metric??statusMetric;
+  return field.group==null?sum(cells.map(c=>c[metric])):cells[field.group]?.[metric]??null;
+}
+function statusSortColumn(field){
+  if(field.metric!=null)return field.metric===statusMetric?(field.group==null?'total':'g'+field.group):null;
+  return field.k;
+}
 const statusFilters=new FSNEFilters.Group({container:$('#sFilters'),dimensions:[...FSNEFilters.dimensions,{key:'category',label:'Stock category'}],rows:()=>statusLeaves(STATUS.total),onChange:()=>{if(!$('#doh').hidden)closeDohExplanation();drawStatus();$('#mv').hidden=true}});
 if(STATUS.categories)for(const scope of ['town','brand'])statusFilters.states.set(scope,{category:new Set(STATUS.categories.filter(c=>c!=='Incorrect stock'))});
 statusFilters.use('town');
@@ -3453,13 +3491,13 @@ function filteredStatusTree(){
 function setStatusView(view){
   statusStates.set(statusView,{metric:statusMetric,sort:statusSort,open:statusOpen});
   const order=$('#sOrder').value,key=view==='town'||order==='town-first'?'town':'brand-'+order;
-  const state=statusStates.get(key)||{metric:statusSaved||key.startsWith('brand-')&&statusView.startsWith('brand-')?statusMetric:0,sort:{k:'total',d:-1},open:new Set()};
-  statusView=key;statusMetric=state.metric;statusSort=state.sort;statusOpen=state.open;
+  const brandSwitch=key.startsWith('brand-')&&statusView.startsWith('brand-');
+  const state=statusStates.get(key)||{metric:statusSaved||brandSwitch?statusMetric:0,sort:brandSwitch?statusSort:{k:'total',d:-1},open:new Set()};
+  statusView=key;statusMetric=state.metric;statusSort=brandSwitch?statusSort:state.sort;statusOpen=state.open;
   statusFilters.use(statusSaved?'scoped':key==='town'?'town':'brand');
   statusRslFilter.refresh();
   $('#sOrder').hidden=view==='town';$('#sMetric').value=String(statusMetric);
-  $('#sSort').value=statusSort.k+':'+statusSort.d;$('#sSort').setAttribute('aria-label',key==='town'?'Sort towns':'Sort brands');
-  $('#sSort option[value="name:1"]').textContent=key==='town'?'Town A–Z':'Brand A–Z';
+  $('#sSort').setAttribute('aria-label',key==='town'?'Sort towns':'Sort brands');
   if(SHEETS['#sT'])SHEETS['#sT'].on=false;
   const fx=$('#sT').closest('.sheet').querySelector('.fx');fx.querySelector('.nb').textContent='A1';fx.querySelector('.fv').textContent='';
   drawStatus();
@@ -3538,10 +3576,13 @@ function drawStatus(){
   statusTip.hidden=true;
   statusRoot=filteredStatusTree();statusNodes=new Map();indexStatus(statusRoot);
   const dohPairs=statusPairs(),selected=statusSelectedGroups(),groupIndices=selected.map(g=>STATUS.groups.indexOf(g));
-  if(statusSort.k.startsWith('g')&&!groupIndices.includes(+statusSort.k.slice(1))){statusSort={k:'total',d:-1};$('#sSort').value='total:-1'}
-  const flat=[],decorate=n=>({...n,total:statusAmount(n),cover:dohSummary(statusDohPairs(n,statusView,dohPairs),new Set(selected)),...Object.fromEntries(STATUS.groups.map((_,i)=>['g'+i,statusLatest(n)?.[i]?.[statusMetric]??null]))});
+  const field=syncStatusSort(selected),headerSort={k:statusSortColumn(field),d:statusSort.d};
+  const flat=[],decorate=n=>{
+    const cover=dohSummary(statusDohPairs(n,statusView,dohPairs),new Set(selected));
+    return {...n,total:statusAmount(n),cover,sortValue:statusSortValue(n,cover,field)};
+  };
   const decorated=new Map(),row=n=>{if(!decorated.has(n.id))decorated.set(n.id,decorate(n));return decorated.get(n.id)};
-  const compare=(a,b)=>cmp(statusSort.k,statusSort.d)(row(a),row(b));
+  const compare=(a,b)=>cmp('sortValue',statusSort.d)(row(a),row(b))||a.name.localeCompare(b.name)||a.id.localeCompare(b.id);
   function visit(n){
     const isOpen=statusOpen.has(n.id);
     const entry={...row(n),isOpen,trc:n.level?'par':''};flat.push(entry);
@@ -3557,8 +3598,8 @@ function drawStatus(){
     {k:'doh',h:'DOH (days)',help:'doh',num:1,r:statusDohCell},
     {k:'now',h:(statusEnd()?STATUS.labels[0].split(' ')[0]+'→':'')+STATUS.labels[statusEnd()].split(' ')[0]+' ('+unitLabel()+')',num:1,nosort:1,r:n=>{const p=statusPts(n);if(p.length<2)return `<b style="font-weight:600">${p[0]==null?'—':amount(p[0],1)}</b>`;return `${p[0]==null?'—':amount(p[0],1)} → <b style="font-weight:600">${p.at(-1)==null?'—':amount(p.at(-1),1)}</b>`}}];
   const all=row(statusRoot),foot=[all.name,...groupIndices.map(i=>statusCell(all,i)),amount(statusAmount(all)),statusSpark(all),statusDohCell(all),cols.at(-1).r(all)];
-  table({t:'#sT',cols,rows:flat,sort:statusSort,groups:[{span:1,label:statusHierarchy()}, {span:selected.length+1,label:STATUS.labels[statusEnd()]+' · '+statusMetricNames[statusMetric]+' · '+unitLabel()},{span:3,label:statusMetricLabel()+' overview'}],
-    onSort:k=>{statusSort=statusSort.k===k?{k,d:-statusSort.d}:{k,d:k==='name'?1:-1};$('#sSort').value='';drawStatus()},foot,
+  table({t:'#sT',cols,rows:flat,sort:headerSort,groups:[{span:1,label:statusHierarchy()}, {span:selected.length+1,label:STATUS.labels[statusEnd()]+' · '+statusMetricNames[statusMetric]+' · '+unitLabel()},{span:3,label:statusMetricLabel()+' overview'}],
+    onSort:k=>{const key=k.startsWith('g')?k+'m'+statusMetric:k;statusSort={k:key,d:headerSort.k===k?-statusSort.d:k==='name'?1:-1};drawStatus()},foot,
     onSelect:(n,c)=>cols[c].k==='doh'?openStatusDoh(n,$('#sT').closest('.tw')):openStatusChart(n),emptyMsg:'No records match the selected filters. Clear a filter to see more records.'});
   if(!statusScope&&statusSnap==null){
     const date=new Date('1 '+STATUS.labels.at(-1)+' UTC');date.setUTCMonth(date.getUTCMonth()+1,0);
@@ -3577,7 +3618,8 @@ function drawStatus(){
 $('#sT').closest('.tw').addEventListener('click',e=>{const b=e.target.closest('[data-stg]');if(!b)return;e.stopPropagation();const id=b.dataset.stg;statusOpen.has(id)?statusOpen.delete(id):statusOpen.add(id);drawStatus();$(`#sT [data-stg="${id}"]`)?.focus({preventScroll:true})},true);
 $('#sMetric').onchange=e=>{statusMetric=+e.target.value;drawStatus()};
 $('#sOrder').onchange=()=>setStatusView('status');
-$('#sSort').onchange=e=>{const [k,d]=e.target.value.split(':');statusSort={k,d:+d};drawStatus()};
+$('#sSort').onchange=e=>{const k=e.target.value;statusSort={k,d:k==='name'?1:statusSort.k==='name'?-1:statusSort.d};drawStatus()};
+$('#sSortDirection').onclick=()=>{statusSort={...statusSort,d:-statusSort.d};drawStatus()};
 const statusColors=['var(--bad)','var(--warn)','var(--ink3)','var(--accent)'];
 function openStatusChart(n){
   delete $('#mv').dataset.mode;
