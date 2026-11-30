@@ -199,6 +199,70 @@ class UpdateTests(unittest.TestCase):
         self.assertFalse(config["desktop"])
         process.kill.assert_not_called()
 
+    def test_helper_launch_does_not_require_powershell_on_path(self):
+        windows = self.root / "Windows with spaces"
+        powershell = windows / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        process = Mock()
+        process.poll.return_value = None
+
+        def spawn(argv, **kwargs):
+            if argv[0] != str(powershell):
+                raise FileNotFoundError(2, "The system cannot find the file specified")
+            (kwargs["cwd"] / "ready").write_text("helper pid")
+            return process
+
+        plan = {"target": self.head, "head": self.head, "state": "approved"}
+        with (patch.dict(os.environ, {"SYSTEMROOT": str(windows), "PATH": ""}),
+              patch("server.updater.subprocess.Popen", side_effect=spawn)):
+            self.control._launch_helper(plan, False)
+        process.kill.assert_not_called()
+
+    @unittest.skipUnless(os.name == "nt", "Windows process creation")
+    def test_real_helper_becomes_ready_without_powershell_on_path(self):
+        # Start the shipped helper, but never let it update the test checkout.
+        # It waits for this process, so explicitly disarm it before leaving.
+        spawn = subprocess.Popen
+        processes = []
+
+        def capture(*args, **kwargs):
+            process = spawn(*args, **kwargs)
+            processes.append(process)
+            return process
+
+        plan = {"target": self.head, "head": self.head, "state": "approved"}
+        try:
+            with (patch.dict(os.environ, {"PATH": str(Path(os.environ["SYSTEMROOT"]) / "System32")}),
+                  patch("server.updater.subprocess.Popen", side_effect=capture)):
+                self.control._launch_helper(plan, False)
+            self.assertEqual(len(processes), 1)
+            self.assertIsNone(processes[0].poll())
+        finally:
+            for process in processes:
+                if process.poll() is None:
+                    process.kill()
+                process.wait(timeout=5)
+
+    def test_launch_failure_records_the_reason_and_keeps_fsne_running(self):
+        self.publish()
+        plan = self.control.check()
+        error = PermissionError(13, "Access is denied")
+        spawn = subprocess.Popen
+
+        def refuse_helper(argv, **kwargs):
+            if str(argv[0]).endswith("powershell.exe"):
+                raise error
+            return spawn(argv, **kwargs)
+
+        with (patch("server.updater.subprocess.Popen", side_effect=refuse_helper),
+              self.assertRaisesRegex(UpdateError, "Access is denied") as raised):
+            self.control.start(plan["token"], False, True)
+        self.assertEqual(self.lifecycle.state(), "ready")
+        self.assertFalse(self.control.started)
+        job = next((self.config.state_dir / "updates").glob("update-*"))
+        self.assertIn("Access is denied", (job / "helper.log").read_text())
+        self.assertIn(str(job), str(raised.exception))
+        self.assertNotIn("run update.bat", str(raised.exception))
+
     def test_desktop_handoff_reuses_the_desktop_launcher_and_instance_settings(self):
         self.publish()
         self.control.check()
