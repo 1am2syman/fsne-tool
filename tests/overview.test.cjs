@@ -62,99 +62,75 @@ test('hero table percentages match Exposure and LND FC shares of group stock', (
   assert.deepEqual(rows[3], ['0.14%', '100%', '100%']);
 });
 
-test('Top Brand Risk Drivers ranks by LND, computes concentration, bar widths, pills and deltas', () => {
+test('Top Brand Risk Drivers aggregates Exposure across towns and RSL groups before selecting the top six', () => {
   const ctx = makeContext();
   const tree = makeTree([
-    {
-      name: 'Dhaka',
-      brands: [
-        {name: 'PA-BDYLOT', m: [cell(20e6, 3e6, 0.8e6), cell(20e6, 3e6, 0.85e6)]},
-        {name: 'BPCNO-LP', m: [cell(500e6, 4e6, 0.67e6), cell(500e6, 6.17e6, 1.00e6)]},
-        {name: 'JFB_MGBWS', m: [cell(4e6, 1.8e6, 1.02e6), cell(4.2e6, 1.67e6, 0.91e6)]},
-        {name: 'SAF_HONEY', m: [cell(9e6, 5e6, 0.48e6), cell(9e6, 6.20e6, 0.63e6)]},
-        {name: 'TINY_ZERO', m: [cell(10e6, 0, 0), cell(10e6, 0, 0)]},
-      ],
-    },
-    {
-      name: 'Chattogram',
-      brands: [
-        {name: 'PA-BDYLOT', m: [cell(8.5e6, 1.27e6, 0.46e6), cell(8.5e6, 1.27e6, 0.48e6)]},
-        {name: 'BPCNO-LP', m: [cell(10e6, 0, 0), cell(10e6, 0, 0)]},
-        {name: 'DROP_BRAND', m: [cell(5e6, 2e6, 0.90e6), null]},
-      ],
-    },
+    {name: 'Dhaka', brands: [
+      {name: 'PA-BDYLOT', m: [cell(20e6, 3e6, 0.8e6), cell(20e6, 3e6, 0.85e6)]},
+      {name: 'BPCNO-LP', m: [cell(500e6, 4e6, 0.67e6), cell(500e6, 6.17e6, 1e6)]},
+      {name: 'SAF_HONEY', m: [cell(9e6, 5e6, 0.48e6), cell(9e6, 6.20e6, 0.63e6)]},
+      {name: 'JFB_MGBWS', m: [cell(4e6, 1.8e6, 1.02e6), cell(4.2e6, 1.67e6, 0.91e6)]},
+      {name: 'TINY_ZERO', m: [cell(10e6, 0, 0), cell(10e6, 0, 0)]},
+      {name: 'FIFTH', m: [null, cell(4e6, 1.5e6, 0)]},
+      {name: 'SIXTH', m: [null, cell(4e6, 1.4e6, 0.1e6)]},
+      {name: 'SEVENTH', m: [null, cell(4e6, 1.3e6, 1.3e6)]},
+      {name: 'MULTI_RSL', m: [null, [[1e6, 0.5e6, 0.1e6], [1e6, 0.4e6, 0.2e6], [1e6, 0.3e6, 0.1e6], [1e6, 0.2e6, 0.1e6]]]},
+    ]},
+    {name: 'Chattogram', brands: [
+      {name: 'PA-BDYLOT', m: [cell(8.5e6, 1.27e6, 0.46e6), cell(8.5e6, 1.27e6, 0.48e6)]},
+      {name: 'DROP_BRAND', m: [cell(100e6, 90e6, 80e6), null]},
+    ]},
   ]);
+  const rows = ctx.overviewBrandDrivers(tree, 1);
+  assert.deepEqual([...rows.map(r => r.brand)], ['SAF_HONEY', 'BPCNO-LP', 'PA-BDYLOT', 'JFB_MGBWS', 'FIFTH', 'MULTI_RSL']);
+  assert.equal(rows[2].exp, 4.27e6);
+  assert.equal(rows[2].lnd, 1.33e6);
+  assert.equal(rows[5].exp, 1.4e6);
+  assert.equal(rows[5].lnd, 0.5e6);
 
-  const data = ctx.overviewBrandDrivers(tree, 1, 0, 'largest');
-  assert.deepEqual([...data.rows.map(r => r.brand)], ['PA-BDYLOT', 'BPCNO-LP', 'JFB_MGBWS', 'SAF_HONEY', 'TINY_ZERO']);
-  assert.equal(data.rows[0].towns, 2); // LND > 0 in both Dhaka and Chattogram
-  assert.equal(data.rows[1].towns, 1); // LND > 0 only in Dhaka (Chattogram has LND = 0)
-  assert.equal(data.brandCount, 5);
-  assert.equal(data.townCount, 2);
-  assert.ok(Math.abs(data.topBrandShare - 1) < 1e-10);
-  assert.ok(Math.abs(data.topTownShare - 1) < 1e-10);
-
-  const html = ctx.overviewBrandDriversCard(tree, 1, 0, 'largest');
-  assert.match(html, /Top Brand Risk Drivers/);
-  assert.match(html, /Top 5\/5 brands = <b>100\.0%<\/b> of LND/);
-  assert.match(html, /Top 2\/2 towns = <b>100\.0%<\/b>/);
-  assert.match(html, /vs Jul/);
-  assert.match(html, /Exp 4\.27.*2 towns/);
-  assert.match(html, /Exp 6\.17.*1 town/);
-  assert.match(html, /class="ov-bd-pill mid">15%<\/span>/);
-  assert.match(html, /class="ov-bd-pill low">1\.2%<\/span>/);
-  assert.match(html, /class="ov-bd-pill high">40%<\/span>/);
-  assert.match(html, /class="ov-bd-pill high">69%<\/span>/);
-  assert.match(html, /class="ov-bd-delta bad">\+0\.07<\/span>/);
-  assert.match(html, /class="ov-bd-delta good">−0\.11<\/span>/);
-  // Bar widths scale against the highest exposure/LND across displayed rows (SAF_HONEY exp 6.20M).
-  const widths = [...html.matchAll(/class="(exp|lnd)" style="width:([\d.]+)%"/g)].map(m => [m[1], Number(m[2])]);
-  assert.ok(Math.abs(widths[0][1] - (4.27 / 6.20) * 100) < 1e-9);
-  assert.ok(Math.abs(widths[1][1] - (1.33 / 6.20) * 100) < 1e-9);
-  assert.equal(widths[6][1], 100);
+  const html = ctx.overviewBrandDriversCard(tree, 1);
+  assert.match(html, /Highest Exposure first/);
+  assert.match(html, /M BDT/);
+  assert.match(html, /<span>Exposure<\/span><span>LND FC<\/span>/);
+  assert.match(html, /Full bar = Exposure/);
+  assert.match(html, /Dark red = LND FC within Exposure/);
+  assert.match(html, /class="ov-bd-amount">4\.27<\/span><span class="ov-bd-amount">1\.33<\/span>/);
+  assert.doesNotMatch(html, /Exp\/Stk|towns|vs Jul|Movers|Largest|ov-bd-sum/);
+  // Each brand's Exposure is its full bar, regardless of other brands' amounts.
+  const widths = [...html.matchAll(/class="lnd" style="width:([\d.]+)%"/g)].map(m => Number(m[1]));
+  assert.equal(widths.length, 6);
+  assert.ok(Math.abs(widths[0] - 100 * 0.63 / 6.20) < 1e-9);
+  assert.ok(Math.abs(widths[2] - 100 * 1.33 / 4.27) < 1e-9);
+  assert.equal(widths[4], 0);
 });
 
-test('Movers sorts by absolute LND change and includes brands that fell to zero', () => {
+test('Exposure candidates follow the selected month and use deterministic ties', () => {
   const ctx = makeContext();
-  const tree = makeTree([
-    {
-      name: 'Dhaka',
-      brands: [
-        {name: 'RISER', m: [cell(10e6, 1e6, 0.30e6), cell(10e6, 2e6, 0.76e6)]},     // +0.46
-        {name: 'STEADY', m: [cell(10e6, 2e6, 1.20e6), cell(10e6, 2e6, 1.22e6)]},    // +0.02
-        {name: 'FALLER', m: [cell(10e6, 2e6, 0.90e6), null]},                        // -0.90
-        {name: 'DROPPER', m: [cell(10e6, 1e6, 0.55e6), cell(10e6, 0.4e6, 0.22e6)]}, // -0.33
-      ],
-    },
-  ]);
-
-  const movers = ctx.overviewBrandDrivers(tree, 1, 0, 'movers');
-  assert.deepEqual([...movers.rows.map(r => r.brand)], ['FALLER', 'RISER', 'DROPPER', 'STEADY']);
-  assert.equal(movers.rows[0].towns, 0);
-  const html = ctx.overviewBrandDriversCard(tree, 1, 0, 'movers');
-  assert.match(html, /data-overview-brand-mode="movers" aria-pressed="true"/);
-  assert.match(html, /class="ov-bd-delta good">−0\.90<\/span>/);
-  assert.match(html, /class="ov-bd-delta bad">\+0\.46<\/span>/);
+  const tree = makeTree([{name: 'Dhaka', brands: [
+    {name: 'BEFORE', m: [cell(10e6, 8e6, 0), null]},
+    {name: 'SMALL_LND', m: [cell(10e6, 2e6, 1e6), cell(10e6, 2e6, 0.1e6)]},
+    {name: 'BETA', m: [null, cell(10e6, 2e6, 0.5e6)]},
+    {name: 'ALPHA', m: [null, cell(10e6, 2e6, 0.5e6)]},
+  ]}]);
+  assert.deepEqual([...ctx.overviewBrandDrivers(tree, 0).map(r => r.brand)], ['BEFORE', 'SMALL_LND']);
+  assert.deepEqual([...ctx.overviewBrandDrivers(tree, 1).map(r => r.brand)], ['ALPHA', 'BETA', 'SMALL_LND']);
 });
 
-test('earliest month disables Movers, falls back to Largest, and handles KL and zero values cleanly', () => {
+test('Exposure bars handle KL, fully exposed LND, empty months and missing data', () => {
   const ctx = makeContext({labels: ['Feb 2026'], unit: 'kl'});
-  const tree = makeTree([
-    {
-      name: 'Dhaka',
-      brands: [
-        {name: 'ZERO_STK', m: [cell(0, 0, 0)]},
-        {name: 'KL_BRAND', m: [cell(200, 20, 5)]},
-      ],
-    },
-  ]);
-
-  const html = ctx.overviewBrandDriversCard(tree, 0, null, 'movers');
-  assert.match(html, /data-overview-brand-mode="largest" aria-pressed="true"/);
-  assert.match(html, /data-overview-brand-mode="movers" aria-pressed="false" disabled/);
-  assert.match(html, /class="ov-bd-pill mid">10%<\/span>/);
-  assert.match(html, /class="ov-bd-pill low">–<\/span>/);
-  assert.doesNotMatch(html, /NaN|Infinity|vs Feb/);
+  const tree = makeTree([{name: 'Dhaka', brands: [
+    {name: 'ZERO_STK', m: [cell(0, 0, 0)]},
+    {name: 'KL_BRAND', m: [cell(200, 20, 5)]},
+    {name: 'ALL_LND', m: [cell(10, 10, 10)]},
+  ]}]);
+  const html = ctx.overviewBrandDriversCard(tree, 0);
+  assert.match(html, /class="ov-meta">KL<\/span>/);
+  assert.match(html, /class="ov-bd-amount">20\.0<\/span><span class="ov-bd-amount">5\.00<\/span>/);
+  assert.match(html, /class="lnd" style="width:25%"/);
+  assert.match(html, /class="lnd" style="width:100%"/);
+  assert.doesNotMatch(html, /NaN|Infinity|ZERO_STK/);
+  assert.match(ctx.overviewBrandDriversCard(tree, 1), /No Exposure for this month/);
+  assert.match(ctx.overviewBrandDriversCard(null, 0), /No Exposure for this month/);
 });
 
 test('Plan clearance card parses evolution links, computes monthly & avg rates, headline and KL scaling', () => {
@@ -212,7 +188,7 @@ test('Plan clearance card parses evolution links, computes monthly & avg rates, 
   assert.match(klHtml, /\(KL\)/);
 });
 
-test('Overview visuals emit exact drilldown specs across hero cells, RSL cards, brand/town pills, trends, and plans', () => {
+test('Overview visuals emit exact drilldown specs across hero cells, RSL cards, brand rows, trends, and plans', () => {
   const ctx = makeContext({labels: ['Jul 2026', 'Aug 2026']});
   const cells = [[1253e6, 37e6, 19.2e6], [19.5e6, 19.5e6, 3.26e6], [5.89e6, 5.89e6, 2.84e6], [1.77e6, 1.77e6, 1.77e6]];
   const facts = ctx.overviewFacts([cells, cells], groups);
@@ -264,15 +240,13 @@ test('Overview visuals emit exact drilldown specs across hero cells, RSL cards, 
     {kind: 'status', metric: 2, title: 'LND FC · all RSL', month: 1},
   ]);
 
-  // Brand Drivers: summary pills (top brands + top towns) and brand rows open in Exposure mode (metric 1, color-coded)
+  // Brand rows open in Exposure mode (metric 1, color-coded), scoped to that brand.
   const tree = makeTree([
     {name: 'Dhaka', brands: [{name: 'ALPHA', m: [cell(10e6, 2e6, 1e6), cell(10e6, 2e6, 1.5e6)]}]},
     {name: 'Chattogram', brands: [{name: 'BETA', m: [cell(8e6, 1e6, 0.5e6), cell(8e6, 1e6, 0.4e6)]}]},
   ]);
-  const bdDrills = parseDrills(ctx.overviewBrandDriversCard(tree, 1, 0, 'largest'));
+  const bdDrills = parseDrills(ctx.overviewBrandDriversCard(tree, 1));
   assert.deepEqual(bdDrills, [
-    {kind: 'status', metric: 1, brands: ['ALPHA', 'BETA'], title: 'Top 2 brands by LND FC'},
-    {kind: 'status', metric: 1, towns: ['Dhaka', 'Chattogram'], order: 'town-first', title: 'Top 2 towns by LND FC'},
     {kind: 'status', metric: 1, brands: ['ALPHA'], expandFirst: true, title: 'ALPHA'},
     {kind: 'status', metric: 1, brands: ['BETA'], expandFirst: true, title: 'BETA'},
   ]);
