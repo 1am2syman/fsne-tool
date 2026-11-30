@@ -20,6 +20,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .errors import RunError
+from .global_filters import normalise
+from .ownership import settings_lock
 
 if TYPE_CHECKING:
     from .runs import Store
@@ -44,8 +46,8 @@ def settings_path() -> Path:
     return Path(override) if override else default_data_dir() / "settings.json"
 
 
-def load_settings() -> dict[str, str]:
-    """Read saved storage overrides; corrupt or absent files fall back cleanly."""
+def _read_settings() -> dict:
+    """Read all preferences so independent settings sections preserve one another."""
     path = settings_path()
     if not path.is_file():
         return {}
@@ -55,6 +57,12 @@ def load_settings() -> dict[str, str]:
         return {}
     if not isinstance(raw, dict):
         return {}
+    return raw
+
+
+def load_settings() -> dict[str, str]:
+    """Read saved storage overrides; corrupt or absent files fall back cleanly."""
+    raw = _read_settings()
     result: dict[str, str] = {}
     for key in ("runs_dir", "history_dir"):
         value = raw.get(key)
@@ -65,13 +73,35 @@ def load_settings() -> dict[str, str]:
 
 def save_settings(runs_dir: str | None, history_dir: str | None) -> Path:
     """Atomically persist user-chosen storage overrides to settings.json."""
-    path = settings_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    payload: dict[str, str] = {}
+    payload = _read_settings()
+    payload.pop('runs_dir', None)
+    payload.pop('history_dir', None)
     if runs_dir:
         payload["runs_dir"] = runs_dir
     if history_dir:
         payload["history_dir"] = history_dir
+    return _write_settings(payload)
+
+
+def load_global_filters() -> dict:
+    try:
+        return normalise(_read_settings().get('global_filters', {}))
+    except RunError:
+        return {}
+
+
+def save_global_filters(rules: dict) -> dict:
+    rules = normalise(rules)
+    with settings_lock(settings_path(), timeout=0):
+        payload = _read_settings()
+        payload['global_filters'] = rules
+        _write_settings(payload)
+    return rules
+
+
+def _write_settings(payload: dict) -> Path:
+    path = settings_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=".settings-", suffix=".tmp", dir=path.parent)
     tmp = Path(tmp_name)
     try:

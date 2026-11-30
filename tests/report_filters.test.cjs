@@ -104,4 +104,11 @@ test('group keeps report scopes independent and preserves incompatible explicit 
   assert.equal(group.controls[1].all.disabled,true);assert.equal(group.controls[1].ok.disabled,false);
   group.controls[1].ok.click();assert.deepEqual([...group.state.parent],['201']);assert.equal(group.rows().length,0);
 });
+test('global selectors can explicitly include none or all without broadening later',async()=>{
+  const {api,Element}=browser();let selected=new Set();
+  const control=new api.Dropdown({container:new Element(),key:'town',label:'Town',allowEmpty:true,allIsNull:false,options:()=>[{value:'A',label:'A'},{value:'B',label:'B'}],selection:()=>selected,apply:s=>{selected=s}});
+  await control.open();assert.equal(control.ok.disabled,false);control.ok.click();assert.equal(selected.size,0);
+  await control.open();control.all.checked=true;control.all.onchange();control.ok.click();assert.deepEqual([...selected],['A','B']);
+  assert.notEqual(selected,null);
+});
 process.on('beforeExit',()=>console.log('filter checks passed'));

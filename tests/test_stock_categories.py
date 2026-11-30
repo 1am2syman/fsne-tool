@@ -119,7 +119,7 @@ def test_existing_run_upgrades_once_from_private_history_without_modifying_repor
     threading.Thread(target=server.serve_forever, daemon=True).start()
     connection = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=10)
     try:
-        with patch('server.app.render', side_effect=lambda data, meta: json.dumps(data)):
+        with patch('server.app.render', side_effect=lambda data, meta, **kwargs: json.dumps(data)):
             connection.request('GET', '/?run=' + run_id)
             response = connection.getresponse()
             assert response.status == 200

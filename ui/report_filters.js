@@ -57,8 +57,8 @@ function mergeMovement(rows,months,groups){
 function element(tag,cls,text){const el=document.createElement(tag);if(cls)el.className=cls;if(text!=null)el.textContent=text;return el}
 let active=null,nextId=0;
 class Dropdown{
-  constructor({container,key,label,options,selection,apply}){
-    Object.assign(this,{key,label,options,selection,apply});
+  constructor({container,key,label,options,selection,apply,allowEmpty=false,allIsNull=true}){
+    Object.assign(this,{key,label,options,selection,apply,allowEmpty,allIsNull});
     this.button=element('button','btn value-filter');this.button.type='button';
     this.button.setAttribute('aria-haspopup','dialog');this.button.setAttribute('aria-expanded','false');
     this.name=element('span','value-filter-name',label);this.summary=element('span','value-filter-summary');
@@ -67,7 +67,7 @@ class Dropdown{
   }
   refresh(){
     const selected=this.selection(),n=selected?.size;
-    const text=selected==null?'All':n===1?optionLabel([...selected][0]):'Multiple items';
+    const text=selected==null?'All':n===0?'None selected':n===1?optionLabel([...selected][0]):'Multiple items';
     this.summary.textContent=text;this.button.dataset.active=String(selected!=null);
     this.button.title=this.label+': '+(selected==null?'All':[...selected].map(optionLabel).join(', '));
     this.button.setAttribute('aria-label',this.label+': '+text);
@@ -100,9 +100,9 @@ class Dropdown{
     await this.populate(version);
   }
   commit(){
-    const selected=this.result();if(!selected.size)return;
+    const selected=this.result();if(!selected.size&&!this.allowEmpty)return;
     const all=this.allOptions.every(o=>!o.unavailable&&selected.has(o.value))&&selected.size===this.allOptions.length;
-    this.apply(all&&!this.search.value?null:selected);this.refresh();this.close(true);
+    this.apply(this.allIsNull&&all&&!this.search.value?null:selected);this.refresh();this.close(true);
   }
   keydown(e){
     if(e.key==='Escape'){e.preventDefault();e.stopPropagation();this.close(true);return}
@@ -150,7 +150,7 @@ class Dropdown{
   update(){
     const set=this.queried||this.draft,visible=this.visible.filter(o=>!o.unavailable),n=visible.filter(o=>set.has(o.value)).length;
     this.all.checked=visible.length>0&&n===visible.length;this.all.indeterminate=n>0&&n<visible.length;this.all.disabled=!visible.length;
-    this.ok.disabled=!this.result().size;
+    this.ok.disabled=!this.allowEmpty&&!this.result().size;
   }
 }
 class Group{

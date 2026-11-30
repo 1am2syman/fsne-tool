@@ -127,13 +127,20 @@ def _using_bundled_runtime() -> bool:
 
 
 def main() -> None:
+    bundled = _using_bundled_runtime()
+    backend = RUNTIME_DIR / "windows-x64/fsne.exe"
+    if sys.platform == "win32" and bundled and Path(sys.executable).resolve() != backend.resolve():
+        # An updater copied before the rename can still restart via python.exe.
+        # Replace that interpreter before establishing the backend's identity.
+        os.execv(str(backend), [str(backend), "-B", str(ROOT / "start.py"), *sys.argv[1:]])
+
     root_str = str(ROOT)
     if root_str not in sys.path:
         sys.path.insert(0, root_str)
 
     from server.__main__ import main as server_main
 
-    server_main(provision=_using_bundled_runtime())
+    server_main(provision=bundled)
 
 
 if __name__ == "__main__":

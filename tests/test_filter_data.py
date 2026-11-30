@@ -165,7 +165,11 @@ def test_label_alignment_across_year_and_missing_month_cells(facts):
     facet = next(f for f in out['facets'] if f['parent'] == 'P' and f['town'] == 'North')
     assert len(facet['m']) == 2
     assert facet['m'][0][0]['lm'] == 100.
-    assert facet['m'][1][0]['n'] == 5.
+    # Exact pack-size facets distinguish the old child from the newly added parent material.
+    assert facet['material'] == 'child'
+    assert facet['m'][1][0]['r'] == 60.
+    added = next(f for f in out['facets'] if f['material'] == 'P' and f['town'] == 'North')
+    assert added['m'][1][0]['n'] == 5.
     only_jan = next(f for f in out['facets'] if f['parent'] == 'Q' and f['town'] == 'South')
     assert only_jan['m'][1] is None
     # Window ends in January but includes a December movement.

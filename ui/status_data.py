@@ -112,15 +112,15 @@ def with_categories(status: dict, history: Sequence[pl.DataFrame], *, current: p
     groups = {group: i for i, group in enumerate(status['groups'])}
     facets = {}
     for unit in ('bdt', 'kl'):
-        rows = aggregate(pl.concat([normalise(frame, unit) for frame in frames], how='vertical_relaxed'))
+        rows = aggregate(pl.concat([normalise(frame, unit) for frame in frames], how='vertical_relaxed'), materials=True)
         for row in rows.iter_rows(named=True):
             i, g = months.get(row['month']), groups.get(row['rsl'])
             if i is None or g is None:
                 continue
-            key = (row['town'], row['brand'], row['parent'], row['category'])
+            key = (row['town'], row['brand'], row['parent'], row['category'], row['material'])
             facet = facets.setdefault(key, {
                 'town': row['town'], 'brand': row['brand'], 'parent': row['parent'],
-                'pdesc': row['description'], 'category': row['category'],
+                'pdesc': row['description'], 'category': row['category'], 'material': row['material'],
                 'm': [None] * len(months), 'm_kl': [None] * len(months),
             })
             field = 'm' if unit == 'bdt' else 'm_kl'

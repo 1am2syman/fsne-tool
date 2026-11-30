@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import struct
 import subprocess
 import sys
@@ -16,6 +17,7 @@ from unittest.mock import patch
 
 import start
 from desktop.contracts import ChildResult
+from desktop.instance import runtime_config
 
 ROOT = Path(__file__).resolve().parent.parent
 RUNTIME = ROOT / "runtime" / "windows-x64"
@@ -28,6 +30,61 @@ def _sha256(path: Path) -> str:
         for chunk in iter(lambda: handle.read(1 << 20), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _pe_image(raw: bytes):
+    """Read PE headers/sections independently of the branding build tool."""
+    pe = struct.unpack_from("<I", raw, 0x3C)[0]
+    count = struct.unpack_from("<H", raw, pe + 6)[0]
+    optional_size = struct.unpack_from("<H", raw, pe + 20)[0]
+    optional = pe + 24
+    sections = {}
+    for index in range(count):
+        entry = optional + optional_size + index * 40
+        name = raw[entry:entry + 8].rstrip(b"\0").decode("ascii")
+        _, address, size, offset = struct.unpack_from("<IIII", raw, entry + 8)
+        sections[name] = (address, raw[offset:offset + size], offset)
+    return optional, sections
+
+
+def _pe_resources(raw: bytes) -> dict[tuple[int, ...], bytes]:
+    optional, sections = _pe_image(raw)
+
+    def file_offset(address):
+        for base, content, offset in sections.values():
+            if base <= address < base + len(content):
+                return offset + address - base
+        raise ValueError(f"Unmapped resource address: {address}")
+
+    resource_address = struct.unpack_from("<I", raw, optional + 112 + 2 * 8)[0]
+    root = file_offset(resource_address)
+    result = {}
+
+    def walk(relative, path):
+        directory = root + relative
+        named, ids = struct.unpack_from("<HH", raw, directory + 12)
+        for index in range(named + ids):
+            identifier, target = struct.unpack_from("<II", raw, directory + 16 + index * 8)
+            key = (*path, identifier)
+            if target & 0x80000000:
+                walk(target & 0x7FFFFFFF, key)
+            else:
+                address, size = struct.unpack_from("<II", raw, root + target)
+                offset = file_offset(address)
+                result[key] = raw[offset:offset + size]
+
+    walk(0, ())
+    return result
+
+
+def _version_string(raw: bytes, key: str) -> str:
+    encoded = (key + "\0").encode("utf-16-le")
+    offset = raw.index(encoded)
+    length, kind = struct.unpack_from("<HH", raw, offset - 4)
+    if kind != 1:
+        raise ValueError(f"Not a VERSIONINFO string: {key}")
+    start = (offset + len(encoded) + 3) & ~3
+    return raw[start:start + length * 2].decode("utf-16-le").rstrip("\0")
 
 
 class BundledRuntimeTests(unittest.TestCase):
@@ -57,6 +114,72 @@ class BundledRuntimeTests(unittest.TestCase):
         )
         self.assertIn({"algorithm": "SHA256", "checksumValue": manifest["archive_sha256"]}, package["checksums"])
         self.assertIn("PYTHON SOFTWARE FOUNDATION LICENSE", (RUNTIME / "LICENSE.txt").read_text(encoding="utf-8"))
+
+    def test_fsne_executable_brands_resources_and_preserves_interpreter(self):
+        original = (RUNTIME / "python.exe").read_bytes()
+        branded = (RUNTIME / "fsne.exe").read_bytes()
+        original_optional, original_sections = _pe_image(original)
+        optional, sections = _pe_image(branded)
+        self.assertEqual(set(sections), set(original_sections))
+        for name, (address, content, _) in original_sections.items():
+            if name != ".rsrc":
+                with self.subTest(section=name):
+                    self.assertEqual(sections[name][:2], (address, content))
+        # Entry point, subsystem, and all non-resource/signature directories stay intact.
+        self.assertEqual(branded[optional + 16:optional + 20], original[original_optional + 16:original_optional + 20])
+        self.assertEqual(branded[optional + 68:optional + 72], original[original_optional + 68:original_optional + 72])
+        for index in range(16):
+            if index not in (2, 4):
+                self.assertEqual(branded[optional + 112 + index * 8:optional + 120 + index * 8],
+                                 original[original_optional + 112 + index * 8:original_optional + 120 + index * 8])
+        self.assertEqual(struct.unpack_from("<II", branded, optional + 112 + 4 * 8), (0, 0))
+        resources = _pe_resources(branded)
+        upstream_resources = _pe_resources(original)
+        version = resources[(16, 1, 1033)]
+        for key, value in {"FileDescription": "FSNE Server", "ProductName": "FSNE",
+                           "InternalName": "fsne", "OriginalFilename": "fsne.exe"}.items():
+            self.assertEqual(_version_string(version, key), value)
+        for key in ("FileVersion", "ProductVersion", "CompanyName", "LegalCopyright"):
+            self.assertEqual(_version_string(version, key), _version_string(upstream_resources[(16, 1, 1033)], key))
+        self.assertEqual(resources[(24, 1, 1033)], upstream_resources[(24, 1, 1033)])
+
+        icon = (ROOT / "desktop/assets/fsne.ico").read_bytes()
+        _, _, count = struct.unpack_from("<HHH", icon)
+        group = resources[(14, 1, 1033)]
+        self.assertEqual(struct.unpack_from("<HHH", group), (0, 1, count))
+        self.assertEqual(len([key for key in resources if key[0] == 3]), count)
+        for index in range(count):
+            size, offset = struct.unpack_from("<II", icon, 6 + index * 16 + 8)
+            identifier = struct.unpack_from("<H", group, 6 + index * 14 + 12)[0]
+            self.assertEqual(group[6 + index * 14:6 + index * 14 + 12], icon[6 + index * 16:6 + index * 16 + 12])
+            self.assertEqual(resources[(3, identifier, 1033)], icon[offset:offset + size])
+
+    def test_windows_runtime_config_selects_fsne_for_both_backend_modes(self):
+        with patch("desktop.instance.os", SimpleNamespace(name="nt", path=os.path)):
+            for mode in ("desktop", "server"):
+                config = runtime_config(ROOT, mode, state_dir=ROOT / "state")
+                self.assertEqual(config.python, RUNTIME / "fsne.exe")
+                self.assertEqual(config.pythonw, RUNTIME / "pythonw.exe")
+
+    def test_legacy_start_command_replaces_python_with_fsne_before_starting_server(self):
+        argv = [str(ROOT / "start.py"), "--port", "8771", "--state-dir", str(ROOT / "state with spaces")]
+        with (patch("start.sys.platform", "win32"),
+              patch("start.sys.executable", str(RUNTIME / "python.exe")),
+              patch("start.sys.argv", argv),
+              patch("start.os.execv", side_effect=RuntimeError("interpreter replaced")) as execute,
+              self.assertRaisesRegex(RuntimeError, "interpreter replaced")):
+            start.main()
+        execute.assert_called_once_with(str(RUNTIME / "fsne.exe"),
+                                        [str(RUNTIME / "fsne.exe"), "-B", str(ROOT / "start.py"), *argv[1:]])
+
+    def test_branded_start_does_not_reexec_and_still_provisions_packages(self):
+        with (patch("start.sys.platform", "win32"),
+              patch("start.sys.executable", str(RUNTIME / "fsne.exe")),
+              patch("start.os.execv") as execute,
+              patch("server.__main__.main") as server_main):
+            start.main()
+        execute.assert_not_called()
+        server_main.assert_called_once_with(provision=True)
 
     def test_native_files_are_windows_x64(self):
         self.assertTrue((RUNTIME / "python.exe").is_file())
@@ -184,12 +307,12 @@ class BundledRuntimeTests(unittest.TestCase):
         manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
         with tempfile.TemporaryDirectory(prefix="FSNE runtime test ") as work:
             version = subprocess.run(
-                [str(RUNTIME / "python.exe"), "--version"], check=False, cwd=work, capture_output=True, text=True, timeout=15
+                [str(RUNTIME / "fsne.exe"), "--version"], check=False, cwd=work, capture_output=True, text=True, timeout=15
             )
             self.assertEqual(version.returncode, 0, version.stderr)
             self.assertEqual(version.stdout.strip(), f"Python {manifest['version']}")
             help_res = subprocess.run(
-                [str(RUNTIME / "python.exe"), "-B", str(ROOT / "start.py"), "--help"],
+                [str(RUNTIME / "fsne.exe"), "-B", str(ROOT / "start.py"), "--help"],
                 check=False, cwd=work, capture_output=True, text=True, timeout=180,
             )
             self.assertEqual(help_res.returncode, 0, help_res.stderr)
@@ -197,7 +320,7 @@ class BundledRuntimeTests(unittest.TestCase):
             self.assertIn("--open-browser", help_res.stdout)
             imports = subprocess.run(
                 [
-                    str(RUNTIME / "python.exe"), "-B", "-c",
+                    str(RUNTIME / "fsne.exe"), "-B", "-c",
                     "import polars, fastexcel, openpyxl, xlsxwriter, src.report, server.runs; print(polars.__version__)",
                 ],
                 check=False, cwd=work, capture_output=True, text=True, timeout=30,
@@ -206,13 +329,13 @@ class BundledRuntimeTests(unittest.TestCase):
             self.assertTrue(imports.stdout.strip())
             # Verify the exact child-subprocess shapes used by server/runs.py and server/action_plans.py.
             src_cli = subprocess.run(
-                [str(RUNTIME / "python.exe"), "-B", "-m", "src", "--help"],
+                [str(RUNTIME / "fsne.exe"), "-B", "-m", "src", "--help"],
                 check=False, cwd=ROOT, capture_output=True, text=True, timeout=30,
             )
             self.assertEqual(src_cli.returncode, 0, src_cli.stderr)
             self.assertIn("report", src_cli.stdout)
             ui_build = subprocess.run(
-                [str(RUNTIME / "python.exe"), "-B", "ui/build.py", "--help"],
+                [str(RUNTIME / "fsne.exe"), "-B", "ui/build.py", "--help"],
                 check=False, cwd=ROOT, capture_output=True, text=True, timeout=30,
             )
             self.assertEqual(ui_build.returncode, 0, ui_build.stderr)

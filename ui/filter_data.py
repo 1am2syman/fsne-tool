@@ -74,17 +74,18 @@ def _action_plan_filters(pages: dict, raw_history: Sequence[pl.DataFrame]) -> di
         ]:
             lm = (dimensions.filter(pl.col(RSL).is_in(bands) & (pl.col('_lnd') > 0))
                   .sort('_lnd', descending=True).group_by('_i', KEY)
-                  .agg(pl.col('brand', 'parent', 'town').first()))
+                  .agg(pl.col('brand', 'parent', 'town', 'material_code').first()))
             cohorts = _cohorts(saved, bands).with_columns(category()).join(
                 lm, on=['_i', KEY], how='left', validate='1:1',
             )
-            by = ['brand', 'parent', 'town', 'cm_date'] + (['category'] if category_field else [])
+            by = ['brand', 'parent', 'town', 'material_code', 'cm_date'] + (['category'] if category_field else [])
             grouped = cohorts.group_by(by).agg(
                 pl.col('lm_bdt', 'lm_kl', 'cm_bdt', 'cm_kl').sum(), pl.len().alias('n'),
             ).sort(by)
             records = []
             for row in grouped.iter_rows(named=True):
                 record = {k: row[k] for k in ('brand', 'parent', 'town')}
+                record['material'] = row['material_code']
                 record.update({
                     'date': row['cm_date'].isoformat(),
                     'lm': {'bdt': row['lm_bdt'], 'kl': row['lm_kl']},
@@ -125,7 +126,7 @@ def enrich_payload(payload: dict, raw_history: Sequence[pl.DataFrame], current: 
     # Add category as a grouping dimension after physical batch matching. Surviving
     # keys use CM status; exited keys retain LM status, just like RSL alignment.
     history = history.with_columns(pl.col('status').fill_null('').alias('mitigation'))
-    keys = (BRAND, PARENT, 'town', 'mitigation', RSL)
+    keys = (BRAND, PARENT, 'town', 'mitigation', 'material_code', RSL)
     # Keep the saved calendar, including a year boundary and empty-cohort months.
     year = series['year']
     previous = 13
@@ -139,7 +140,7 @@ def enrich_payload(payload: dict, raw_history: Sequence[pl.DataFrame], current: 
     group_slots = {g: i for i, g in enumerate(series['groups'])}
     frames = [transform_series(history, months=len(series['labels']), keys=keys, stock_column=column)
               for column in ('total_closing_stock_bdt', 'total_closing_stock_kl')]
-    volume = {(r['brand'], r[PARENT], r['town'], r['mitigation'], r[RSL], r['month']): r
+    volume = {(r['brand'], r[PARENT], r['town'], r['mitigation'], r['material_code'], r[RSL], r['month']): r
               for r in frames[1].iter_rows(named=True)}
     facets = {}
     for row in frames[0].iter_rows(named=True):
@@ -148,10 +149,11 @@ def enrich_payload(payload: dict, raw_history: Sequence[pl.DataFrame], current: 
         group = group_slots.get(row[RSL])
         if slot is None or group is None:
             continue
-        key = (row['brand'], row[PARENT], row['town'], row['mitigation'])
+        key = (row['brand'], row[PARENT], row['town'], row['mitigation'], row['material_code'])
         facet = facets.setdefault(key, {
             'brand': row['brand'], 'parent': row[PARENT], 'mitigation': row['mitigation'],
             'pdesc': descriptions.get(row[PARENT], row[PARENT]), 'town': row['town'],
+            'material': row['material_code'],
             'm': [None] * len(series['labels']),
         })
         if facet['m'][slot] is None:
@@ -164,7 +166,7 @@ def enrich_payload(payload: dict, raw_history: Sequence[pl.DataFrame], current: 
     regions, _ = shelf_life_facts(data_dir)
     region_map = {r['Town']: r['Region Name'] for r in regions.iter_rows(named=True)} if regions is not None else {}
     result = {**payload, 'SERIES': {**series, 'facets': list(facets.values()),
-                                  'materials': materials, 'regions': region_map}}
+                                  'materials': materials, 'regions': region_map, 'global_filter_version': 1}}
     if payload.get('ACTIONPLANS'):
         result['ACTIONPLANS'] = _action_plan_filters(payload['ACTIONPLANS'], raw_history)
     return result
