@@ -24,7 +24,7 @@ cd fsne-tool
 register-fsne.bat
 ```
 
-Then double-click the **FSNE** shortcut on your Desktop (or in Start Menu). The first launch needs `uv` and internet access to install the locked dependencies into `.fsne-packages/`. The explicit console route (`start-fsne.bat`) also remains available.
+Then double-click the **FSNE** shortcut on your Desktop (or in Start Menu). The first launch needs `uv` and internet access to install the locked dependencies into `.fsne-packages/`. The explicit console route (`start-fsne.bat`) also remains available, and it creates or refreshes the same shortcuts (best effort, silently skipped if registration is refused) before starting, so `register-fsne.bat` is only needed to see its messages or to unregister.
 
 On **64-bit Windows 10** with installed **Microsoft Edge**, run `register-fsne.bat` inside the repository folder to create per-user **FSNE** (Desktop and Start Menu) and **Quit FSNE** (Start Menu) shortcuts targeting `runtime\windows-x64\pythonw.exe` with the branded `desktop\assets\fsne.ico` icon. Run `register-fsne.bat --unregister` to remove only FSNE-owned shortcuts without deleting any runs, history, or logs.
 

@@ -172,6 +172,9 @@ class BatchScriptContractTests(unittest.TestCase):
     def test_start_fsne_bat_invokes_bundled_runtime_directly(self):
         text = (ROOT / "start-fsne.bat").read_text(encoding="utf-8")
         self.assertIn('"runtime\\windows-x64\\python.exe" -B "start.py" --port 8770 --open-browser %*', text)
+        register = '"runtime\\windows-x64\\python.exe" -B -m desktop.registration --register >nul 2>&1'
+        self.assertIn(register, text)
+        self.assertLess(text.index(register), text.index('"start.py"'))
         self.assertIn('if not exist "runtime\\windows-x64\\python.exe"', text)
         for forbidden in ("where uv", "Expand-Archive", "uv sync", "uv run"):
             self.assertNotIn(forbidden, text)
