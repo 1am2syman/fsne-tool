@@ -1028,6 +1028,27 @@ main:has(#v-reports.on #r-overview:not([hidden])){min-width:0;overflow:hidden}
 .ov-pl{flex:1;min-height:0;display:grid;grid-template-columns:minmax(94px,1.06fr) 36px minmax(88px,1.3fr) 30px 28px;column-gap:7px;align-items:center;border-top:1px solid var(--ov-grid);font-size:clamp(11.5px,1.35vh,12.5px);line-height:1.15;white-space:nowrap;font-variant-numeric:tabular-nums}
 .ov-pl.h{flex:none;border-top:0;padding-bottom:clamp(3px,.5vh,6px);font-size:10.5px;color:var(--ink3);align-items:end}
 .ov-pl.h>b{font-weight:500;color:var(--ink3)}
+.ov-pls{position:relative}
+.ov-pl-heading{display:flex;align-items:center;gap:5px;min-width:0}
+.ov-pl-filter{font-weight:400}
+.ov-pl-filter summary{display:inline-flex;align-items:center;gap:3px;height:20px;padding:0 4px;border:1px solid var(--line2);border-radius:5px;color:var(--ink2);background:var(--surface);font-size:10px;cursor:pointer;list-style:none}
+.ov-pl-filter summary::-webkit-details-marker{display:none}
+.ov-pl-filter summary svg{width:10px;height:10px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linejoin:round}
+.ov-pl-filter summary:is(:hover,:focus-visible),.ov-pl-filter[open] summary,.ov-pl-filter.filtered summary{color:var(--accent);border-color:var(--accent)}
+.ov-pl-filter summary:focus-visible{outline:none;box-shadow:var(--ring)}
+.ov-pl-pop{position:absolute;z-index:3;top:24px;left:0;width:230px;max-width:100%;max-height:calc(100% - 24px);display:flex;flex-direction:column;border:1px solid var(--line2);border-radius:8px;background:var(--surface);box-shadow:0 6px 18px rgba(15,28,56,.16);white-space:normal;font-size:11.5px;color:var(--ink)}
+.ov-pl-pop-h,.ov-pl-pop-foot{flex:none;display:flex;align-items:center;gap:10px;padding:7px 9px}
+.ov-pl-pop-h{border-bottom:1px solid var(--line)}
+.ov-pl-pop-h b{margin-right:auto;font-size:11.5px}
+.ov-pl-pop button{border:0;background:none;padding:0;color:var(--accent);font:inherit;cursor:pointer}
+.ov-pl-pop button:hover{text-decoration:underline}
+.ov-pl-pop button:focus-visible{outline:none;box-shadow:var(--ring)}
+.ov-pl-options{min-height:0;overflow-y:auto;padding:3px}
+.ov-pl-options label{display:flex;align-items:center;gap:7px;padding:5px 6px;border-radius:4px;cursor:pointer}
+.ov-pl-options label:hover{background:var(--sunken)}
+.ov-pl-options input{margin:0;accent-color:var(--accent)}
+.ov-pl-options i{width:8px;height:8px;border-radius:2px;flex:none}
+.ov-pl-pop-foot{justify-content:space-between;border-top:1px solid var(--line);color:var(--ink3);font-size:10.5px}
 .ov-pl-nm{display:flex;align-items:center;gap:6px;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
 .ov-pl-nm i{flex:none;width:9px;height:9px;border-radius:2px}
 .ov-pl>b{text-align:right;font-weight:600;color:var(--ink)}
@@ -2872,6 +2893,7 @@ function overviewArea(run,bounds,X,Y){
 }
 let overviewMonth=null; // null follows the latest saved month
 let overviewPlanLens='exposure'; // 'exposure' | 'lnd'
+const overviewPlanExcluded=new Set(); // Card-local exclusions survive month, lens and unit changes.
 const overviewPlanCache=new Map();
 const ovMon=i=>STATUS.labels[i].split(' ')[0];
 const ovMonthName=i=>OVERVIEW_MONTH_NAMES[ovMon(i)]||STATUS.labels[i];
@@ -3108,6 +3130,14 @@ function overviewPlansHeadline(stats,lens){
   }
   return t;
 }
+function overviewPlansFilter(cats){
+  const count=cats.filter(c=>!overviewPlanExcluded.has(c.k)).length;
+  return '<details class="ov-pl-filter'+(count<cats.length?' filtered':'')+'">'
+    +'<summary aria-label="Categories: '+count+' of '+cats.length+' included" title="Include or exclude plan categories"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3h12L9.5 8v4l-3 1V8z"/></svg><span>'+count+'/'+cats.length+'</span><span aria-hidden="true">⌄</span></summary>'
+    +'<div class="ov-pl-pop" role="group" aria-label="Include plan categories"><div class="ov-pl-pop-h"><b>Include categories</b><button type="button" data-overview-plan-categories="all">All</button><button type="button" data-overview-plan-categories="none">None</button></div>'
+    +'<div class="ov-pl-options">'+cats.map(c=>'<label><input type="checkbox" data-overview-plan-category="'+esc(c.k)+'"'+(!overviewPlanExcluded.has(c.k)?' checked':'')+'><i style="background:'+c.color+'"></i>'+esc(c.name)+'</label>').join('')+'</div>'
+    +'<div class="ov-pl-pop-foot"><span>'+count+' of '+cats.length+' included</span><button type="button" data-overview-plan-categories="all">Reset to all</button></div></div></details>';
+}
 function overviewPlansCard(entry,m,p,lens){
   const meas=OVERVIEW_PLAN_MEAS[lens]||'Exposure';
   const toggle='<div class="ov-pl-seg" role="group" aria-label="Plan clearance metric">'
@@ -3132,9 +3162,10 @@ function overviewPlansCard(entry,m,p,lens){
       :'No prior snapshot to measure plan outcomes.';
     return '<section class="ov-card ov-pl-card">'+head+'<div class="ov-pl-empty">'+msg+'</div></section>';
   }
-  const lm=ovIsoMon(stats.prevSnap.date),cm=ovIsoMon(stats.curSnap.date),max=Math.max(...stats.cats.map(c=>c.tot))||1;
+  const cats=stats.cats.filter(c=>!overviewPlanExcluded.has(c.k));
+  const lm=ovIsoMon(stats.prevSnap.date),cm=ovIsoMon(stats.curSnap.date),max=Math.max(...cats.map(c=>c.tot))||1;
   const sinceShort=stats.firstOutcome?ovIsoMon(stats.firstOutcome.date):cm;
-  const rows=stats.cats.map(c=>{
+  const rows=cats.map(c=>{
     const tip=c.name+' · '+lm+' '+meas+' '+ovNum(c.tot)+' · resolved/reduced by '+cm+' '+ovNum(c.res)+' ('+ovPlanPct(c.rate)+')'
       +'\nEach month since '+sinceShort+': '+c.hist.map(x=>x.mon+' '+ovPlanPct(x.r)).join(', ')
       +'\nAverage '+ovPlanPct(c.avg)+'\nClick to open scoped inventory-evolution Sankey';
@@ -3144,10 +3175,11 @@ function overviewPlansCard(entry,m,p,lens){
       +'<b class="rt">'+ovPlanPct(c.rate)+'</b><b class="av">'+ovPlanPct(c.avg)+'</b></div>';
   }).join('');
   return '<section class="ov-card ov-pl-card">'+head
-    +'<p class="ov-pl-fd">'+overviewPlansHeadline(stats,lens)+'</p>'
-    +'<div class="ov-pls"><div class="ov-pl h"><span>'+esc(lm)+' plan</span><b>'+esc(lm)+'</b>'
+    +'<p class="ov-pl-fd">'+(cats.length?overviewPlansHeadline({...stats,cats},lens):'No categories included.')+'</p>'
+    +'<div class="ov-pls"><div class="ov-pl h"><span class="ov-pl-heading"><span>'+esc(lm)+' plan</span>'+overviewPlansFilter(stats.cats)+'</span><b>'+esc(lm)+'</b>'
     +'<span class="ov-pl-lg"><i style="background:'+OVERVIEW_PLAN_RES+'"></i>resolved by '+esc(cm)+'</span>'
-    +'<b class="rt">'+esc(cm)+'</b><b class="av">Avg</b></div>'+rows+'</div>'
+    +'<b class="rt">'+esc(cm)+'</b><b class="av">Avg</b></div>'+rows
+    +(cats.length?'':'<div class="ov-pl-empty">Select a category or choose All to show plan clearance.</div>')+'</div>'
     +'<p class="ov-pl-foot">The Resolved/Reduced flows of <button type="button" class="ov-pl-link" data-overview-go="evolution">inventory-evolution ›</button>, summed per category ('+unitLabel()+'). Resolved = gone from the batch’s '+meas+' by the next snapshot, not proven sales.</p></section>';
 }
 // Exposure (national, with the part that comes from >10M stock) and LND FC by month.
@@ -3204,6 +3236,19 @@ function drawOverview(){
   // Charts are drawn after layout so every SVG knows its real size.
   $$('[data-ov-plot]',root).forEach(el=>{el.html=plots[el.dataset.ovPlot](el.clientWidth,el.clientHeight)});
   $$('#overviewMonths button').forEach(b=>b.setAttribute('aria-pressed',+b.dataset.overviewSelect===overviewMonth));
+}
+// Replace only this card so category changes leave neighbouring charts in place.
+function redrawOverviewPlans(focusSelector){
+  const card=$('#r-overview .ov-pl-card'),wasOpen=card?.querySelector('.ov-pl-filter')?.open;
+  if(!card)return;
+  const scrollTop=card.querySelector('.ov-pl-options')?.scrollTop||0;
+  const tree=reportUnit==='bdt'?STATUS.total:STATUS.total_kl;
+  const facts=overviewFacts(tree?.m||[],STATUS.groups||[]),next=document.createElement('div');
+  next.html=overviewPlansCard(ensureOverviewPlans(overviewPlanLens,reportUnit),overviewMonth,ovPrev(facts,overviewMonth),overviewPlanLens);
+  card.replaceWith(next.firstElementChild);
+  const filter=$('#r-overview .ov-pl-filter');
+  if(filter){filter.open=Boolean(wasOpen);filter.querySelector('.ov-pl-options').scrollTop=scrollTop}
+  if(focusSelector)$('#r-overview .ov-pl-card')?.querySelector(focusSelector)?.focus({preventScroll:true});
 }
 function selectOverviewMonth(i){if(i===overviewMonth)return;overviewMonth=i;drawOverview()}
 function buildOverviewPlanScope(spec,unit,gap){
@@ -3268,7 +3313,26 @@ function triggerOverviewDrill(drillEl){
   try{spec=JSON.parse(raw)}catch{return}
   openOverviewDrill(spec,drillEl);
 }
+document.addEventListener('change',e=>{
+  const input=e.target.closest?.('#r-overview [data-overview-plan-category]');
+  if(!input)return;
+  const key=input.dataset.overviewPlanCategory;
+  input.checked?overviewPlanExcluded.delete(key):overviewPlanExcluded.add(key);
+  redrawOverviewPlans('[data-overview-plan-category="'+CSS.escape(key)+'"]');
+});
 document.addEventListener('click',e=>{
+  const filter=$('#r-overview .ov-pl-filter');
+  if(filter?.open&&!filter.contains(e.target))filter.open=false;
+  const categoriesBtn=e.target.closest?.('#r-overview [data-overview-plan-categories]');
+  if(categoriesBtn){
+    const action=categoriesBtn.dataset.overviewPlanCategories;
+    if(action==='all')overviewPlanExcluded.clear();
+    else $$('[data-overview-plan-category]',filter).forEach(input=>overviewPlanExcluded.add(input.dataset.overviewPlanCategory));
+    const buttons=$$('[data-overview-plan-categories]',filter),index=buttons.indexOf(categoriesBtn);
+    redrawOverviewPlans();
+    $$('#r-overview [data-overview-plan-categories]')[index]?.focus({preventScroll:true});
+    return;
+  }
   const lensBtn=e.target.closest?.('#r-overview [data-overview-plan-lens]');
   if(lensBtn&&!lensBtn.disabled){
     const next=lensBtn.dataset.overviewPlanLens;
@@ -3290,6 +3354,10 @@ document.addEventListener('click',e=>{
   if(drillEl&&!drillEl.disabled)triggerOverviewDrill(drillEl);
 });
 document.addEventListener('keydown',e=>{
+  const filter=$('#r-overview .ov-pl-filter');
+  if(e.key==='Escape'&&filter?.open){
+    e.preventDefault();filter.open=false;filter.querySelector('summary').focus();return;
+  }
   if(e.key!=='Enter'&&e.key!==' ')return;
   const drillEl=e.target.closest?.('#r-overview [data-overview-drill]');
   if(!drillEl||drillEl.disabled||drillEl!==e.target||drillEl.tagName==='BUTTON')return;
