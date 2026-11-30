@@ -4,7 +4,7 @@ Inventory evolution follows saved inventory between report snapshots. Open **Rep
 
 ## Open from a report
 
-Right-click an **Exposure** or **LND FC** cell and choose **Show evolution**. In **brand-status / town-status**, **Stock** cells also offer this action. The action works on expanded parent/town rows and totals. Select a sheet cell and press **Shift+F10** for the keyboard menu.
+Right-click an **Exposure** or **LND FC** cell and choose **Show evolution**. In **brand-status / town-status**, **Stock** cells also offer this action. The action works on expanded parent/town rows and totals, including the same status tables opened from **Overview** visuals, historical month charts and evolution's **Show data** menu. Select a sheet cell and press **Shift+F10** for the keyboard menu.
 
 | Report | Initial RSL scope |
 | --- | --- |
@@ -16,6 +16,8 @@ Right-click an **Exposure** or **LND FC** cell and choose **Show evolution**. In
 Stock cells open the existing **RSL** lens, which follows closing stock and includes Good stock and Unclassified within the report's category selection. Right-click a group or flow in that chart to choose **Show category evolution** or **Show data**. Exposure and LND cells open their respective mitigation-category lenses. Row-label cells do not have an evolution menu; use the arrows beside row names to expand the hierarchy.
 
 The full-page overlay carries the selected measure, BDT/KL display, report date and available Brand, Parent and Town dimensions. When opened from town-status or brand-status, it also carries the Stock category selection (Actionable, Non actionable, Incorrect stock, Good stock or Unclassified). This category boundary applies to each saved snapshot and survives Clear filters, further drilling and Back. Show data retains that boundary and lets its category dropdown narrow within it. Its dropdowns stay within that report scope: Town, Parent and Material options reflect the other active filters and the report date. **Clear filter from…** restores that field's report bound; **Clear filters** restores all opened report bounds; they do not broaden a brand or town drill-down to the entire company. Material options show the description and exact child code, and filter by that code. A total omits row dimensions that do not apply. The report RSL condition filters each saved snapshot at this first level. Closing the overlay returns to the report with its expanded rows, selection and scroll intact; the standalone evolution chart retains its previous filter state.
+
+Status drill-downs open evolution through the month displayed in their table, retaining the selected measure, row dimensions, RSL and stock categories. **Back to data** returns to that table with its filters, expanded rows and scroll intact. When **Show data** sits above another evolution overlay, returning also preserves the source chart's selection and scroll. Tables behind a traced node or band show scaled quantities; their evolution action is labelled **Saved row history** and opens the saved history of the row dimensions and categories, which can include more stock than the traced portion.
 
 A snapshot is closing stock for its report month and appears as the **next month’s opening**. For example, an August snapshot appears as September opening stock. The report date limits which saved snapshots are available.
 
@@ -51,9 +53,9 @@ Lineages below the chart's tiny-lineage floor are not listed, so rows can be few
 
 The standalone chart offers **Brand**, **Parent SKU**, **Town**, **Material** and **RSL** filters, in that order. Each dropdown lists options compatible with the other selections and provides the same Excel-style search, checkboxes, Select All, **OK** and **Cancel** as the report filters. Empty selections cannot be applied, and incompatible selections remain visible until explicitly changed. See [Report filters](../README.md#report-filters) for search and clearing behavior. The chart keeps separate timeline columns even when filtered stock disappears and reappears in disconnected periods; label widths set a minimum column spacing so tight spacing cannot overlap adjacent labels. Mitigation lenses exclude good stock and unclassified amounts. Sales attribution uses secondary-sales inputs when available; unavailable sales are shown explicitly.
 
-Report overlays display **M BDT** or **KL**. Standalone BDT uses **crore BDT**. API graph values are BDT or litres; consumers must apply `unit_div` and `unit_label`, rather than treating raw `unit=kl` values as displayed KL. The report overlay deliberately overrides the BDT divisor to 1,000,000.
+Report overlays and the standalone chart follow the report's **Cr BDT / Lac BDT** scale or **KL** unit. BDT display divides the raw amount by 10,000,000 for crore or 100,000 for lac. API graph values are BDT or litres; API consumers must apply the published `unit_div` and `unit_label`, including division by 1,000 for KL.
 
-**Export CSV** exports the current graph’s flow links, filter scope and report date. Selected views also include `selection_id`, `selection_month` (the latest anchor snapshot date) and the full structured `selection_path`. Amount column names identify M BDT, crore BDT or KL.
+**Export CSV** exports the current graph’s flow links, filter scope and report date. Selected views also include `selection_id`, `selection_month` (the latest anchor snapshot date) and the full structured `selection_path`. Amount column names identify crore BDT, lac BDT or KL.
 
 ## Runtime and API
 
@@ -102,9 +104,11 @@ Serve the normal app for interactive charts; a copied static HTML file does not 
 POLARS_MAX_THREADS=2 uv run python -m unittest tests.test_evolution -v
 node --check ui/evolution/page.js
 node --check ui/evolution/refchart.js
-node --unhandled-rejections=strict --test tests/report_filters.test.cjs tests/doh_summary.test.cjs tests/evolution_layout.test.cjs tests/evolution_page.test.cjs
+node --unhandled-rejections=strict --test tests/report_filters.test.cjs tests/doh_summary.test.cjs tests/status_cells.test.cjs tests/evolution_layout.test.cjs tests/evolution_page.test.cjs
 ```
 
 The regression suite covers intersecting scopes, units, report dates, full-path cache isolation, sample/run HTTP routes, exact forward/reverse/nested quantities, blended anchor shares, good/unclassified stock, >10M identifiers, and exclusion of later growth. Cache regressions inject Windows-style permission failures for obsolete files, retention, timestamps and required writes; they cover schema upgrades, warm-build reuse and active-read protection. These injections run on Linux and do not replace verification on a Windows machine. Page tests cover opening at the latest months, parent restoration, delayed responses after Back/Close, Retry and CSV provenance.
+
+Status-cell tests cover historical cutoffs, inherited category/material/RSL filters, menus inside modal dialogs and restoring source-page visibility. Page tests also cover restoring a nested chart's scope, selection, scroll and Show data callback. After template or evolution-script changes, refresh the browser and reopen a completed live run to load the updated UI while retaining its saved figures. Keep one-off browser scripts, fixture runs, screenshots and logs in a task-owned temporary directory, and remove them before delivery; retain the regression tests above.
 
 For UI changes, validate at widescreen laptop widths. In both BDT and KL, check Exposure and LND from all three action-plan reports, including expanded rows and totals. Drill from a category and a band, compare the anchor to the selected quantity, then verify Back and Close restore their prior views. Include brand/town status cells, keyboard menus, CSV provenance, Retry and a delayed response after Back or Close. Capture and inspect screenshots. Mobile/tablet and `tests/e2e_*` are outside routine UI validation.

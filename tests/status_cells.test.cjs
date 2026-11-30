@@ -56,7 +56,7 @@ test('zero or unavailable exposure has no red segment even when stock is present
     assert.doesNotMatch(render({m:[[[0,0,0],[0,0,0],[0,0,0],[100,0,0]]]},3),/class="risk |has-exposure/);
   }
 });
-function statusTable(metric,months,scopeEnd=null,selected=['< 3M','> 10M'],view='town'){
+function statusTable(metric,months,scopeEnd=null,selected=['< 3M','> 10M'],view='town',traced=scopeEnd!=null){
   months=months.map(cs=>cs&&cs.map((c,i)=>selected.includes(['< 3M','> 10M'][i])?c:[0,0,0]));
   const leaf={id:'row',name:'Example',level:0,kids:[],m:months};
   const root={...leaf,id:'total',kids:[leaf]};
@@ -66,7 +66,7 @@ function statusTable(metric,months,scopeEnd=null,selected=['< 3M','> 10M'],view=
     STATUS:{labels:['Apr 2026','Oct 2026'].slice(0,months.length),groups:['< 3M','> 10M']},
     SERIES:{doh:{date:'2026-10-31'}},
     statusMetric:metric,statusMetricNames:['stock-bdt','exposure-bdt','lnd-bdt'],
-    statusScope:scopeEnd==null?null:new Map(),statusSnap:scopeEnd,statusView:view,
+    statusScope:traced?new Map():null,statusSnap:scopeEnd,statusView:view,statusCategoryScope:traced?['Good stock']:null,scopeActive:null,statusGroup:null,
     statusFilters:{selection:()=>({category:['Good stock','Unclassified']})},
     statusSort:{k:'total',d:-1},statusOpen:new Set(),statusTip:{},
     filteredStatusTree:()=>root,indexStatus(){},statusPairs:()=>[],statusDohPairs:()=>[],dohSummary:()=>({}),
@@ -127,26 +127,73 @@ test('stock cells open closing-stock RSL evolution with row, category and select
     assert.deepEqual(JSON.parse(JSON.stringify(total.filters)),{category:['Good stock','Unclassified'],rsl:['>10M']});
   }
 });
-test('all report metrics retain their evolution lens and historical overlays stay bounded',()=>{
+test('all report metrics offer evolution in historical and traced drill-down tables at their own snapshot',()=>{
   for(const [metric,lens] of [[0,'rsl'],[1,'exposure'],[2,'lnd']]){
-    const rendered=statusTable(metric,trendMonths);
-    assert.ok(rendered.evolution);
-    assert.ok(rendered.evolution.every(spec=>spec.lens===lens));
-    assert.equal(statusTable(metric,trendMonths,0).evolution,undefined);
+    for(const end of [0,null]){
+      const rendered=statusTable(metric,trendMonths,end);
+      assert.ok(rendered.evolution,'Drill-down tables must offer the same cell action as the main report');
+      assert.ok(rendered.evolution.every(spec=>spec.lens===lens));
+      const scope=rendered.evolution.at(-1).scope({id:'total',name:'All stock'});
+      assert.equal(scope.asOf,end===0?'2026-04-30':'2026-10-31');
+      assert.equal(scope.note,end===0?'Saved row history':'');
+    }
   }
 });
+test('traced report evolution retains its inherited stock-category boundary',()=>{
+  const ctx=vm.createContext({statusSelectedGroups:()=>['> 10M'],STATUS:{groups:['> 10M']},
+    statusScope:new Map(),statusGroup:0,scopeActive:{evolutionFilters:{town:['Dhaka'],material:['1001']}},
+    statusFilters:{selection:()=>({})},statusCategoryScope:['Non actionable'],normalizeEvolutionRsl:g=>g.replace(/\s/g,'')});
+  vm.runInContext(template.slice(template.indexOf('function statusEvolutionFilters('),template.indexOf('function statusDohPairs(')),ctx);
+  const filters=ctx.statusEvolutionFilters({id:'parent',level:2,name:'Pack',town:'Dhaka',brand:'Brand A',code:'101'},'town');
+  assert.deepEqual(JSON.parse(JSON.stringify(filters)),{category:['Non actionable'],town:['Dhaka'],material:['1001'],rsl:['>10M'],brand:['Brand A'],parent:['101']});
+});
+test('Overview snapshot drill-downs offer evolution without the partial-trace label',()=>{
+  const rendered=statusTable(0,trendMonths,0,['> 10M'],'brand-town',false);
+  const scope=rendered.evolution.at(-1).scope({id:'total',name:'All stock'});
+  assert.equal(scope.asOf,'2026-04-30');
+  assert.equal(scope.note,'');
+});
+test('the context menu is inside the active data dialog so the browser can show and focus it',()=>{
+  let host;
+  const dialog={append:()=>{host='dialog'}},cell={closest:()=>dialog};
+  const menu={hidden:true,style:{},offsetWidth:180,offsetHeight:40};
+  const ctx=vm.createContext({evolutionCells:new Map([[cell,{}]]),statusTip:{},evoMenuCell:null,
+    innerWidth:1440,innerHeight:900,document:{body:{append:()=>{host='body'}}},
+    $:selector=>selector==='#reportEvolutionMenu'?menu:{focus(){}}});
+  vm.runInContext(template.slice(template.indexOf('function showEvolutionMenu('),template.indexOf('function captureOverviewReturn(')),ctx);
+  ctx.showEvolutionMenu(cell,600,300);
+  assert.equal(host,'dialog');
+  assert.equal(menu.hidden,false);
+});
 test('the cell context menu hides the stock tooltip so its action stays visible',()=>{
-  const cell={},menu={hidden:true,style:{},offsetWidth:180,offsetHeight:40},tip={hidden:false};
+  const cell={closest:()=>null},menu={hidden:true,style:{},offsetWidth:180,offsetHeight:40},tip={hidden:false};
   const ctx=vm.createContext({evolutionCells:new Map([[cell,{}]]),statusTip:tip,evoMenuCell:null,
-    innerWidth:1440,innerHeight:900,$:selector=>selector==='#reportEvolutionMenu'?menu:{focus(){}}});
+    innerWidth:1440,innerHeight:900,document:{body:{append(){}}},$:selector=>selector==='#reportEvolutionMenu'?menu:{focus(){}}});
   vm.runInContext(template.slice(template.indexOf('function showEvolutionMenu('),template.indexOf('function captureOverviewReturn(')),ctx);
   ctx.showEvolutionMenu(cell,600,300);
   assert.equal(menu.hidden,false);
   assert.equal(tip.hidden,true);
 });
+test('closing cell evolution restores whether the source evolution page was visible',()=>{
+  for(const hidden of [false,true]){
+    const chart={hidden,before(){}};
+    const dialog={open:false,showModal(){this.open=true}};
+    const elements={'#r-evolution':chart,'#evoDialog':dialog,'#scopeDialog':{open:false},
+      '#evoDialogBody':{append(){}},'#evoDialogClose':{focus(){}},'#evoDialogTitle':{},'#evoDialogScope':{}};
+    const ctx=vm.createContext({evoHome:null,evoHomeHidden:true,evoPrevious:null,evoReturn:null,evoRequest:0,evoFrames:[],
+      $:s=>elements[s],document:{createComment:()=>({replaceWith(){}})},captureOverviewReturn:()=>null,
+      focusOverviewReturn(){},openEvolution(){}});
+    vm.runInContext(template.slice(template.indexOf('function openEvolutionDialog('),template.indexOf('function showCellEvolution(')),ctx);
+    vm.runInContext(template.slice(template.indexOf('function returnEvolutionToReport('),template.indexOf("\n$('#evoDialog').addEventListener")),ctx);
+    ctx.openEvolutionDialog({lens:'rsl'});
+    assert.equal(chart.hidden,false,'The modal chart must be visible');
+    ctx.returnEvolutionToReport();
+    assert.equal(chart.hidden,hidden,'Returning must preserve the source page visibility');
+  }
+});
 test('stock evolution dialog identifies its measure as Closing stock',()=>{
   let opened;
-  const cell={closest:()=>({})};
+  const cell={closest:()=>({closest:()=>null})};
   const ctx=vm.createContext({evolutionCells:new Map([[cell,{lens:'rsl',label:'Dhaka',filters:{category:['Good stock']},asOf:'2026-10-31'}]]),
     evoMenuCell:cell,closeEvolutionMenu(){},unitLabel:()=>'KL',openEvolutionDialog:(scope,options)=>{opened={scope,options}}});
   vm.runInContext(template.slice(template.indexOf('function showCellEvolution('),template.indexOf("\n$('#showCellEvolution').onclick")),ctx);

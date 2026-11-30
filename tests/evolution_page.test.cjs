@@ -43,7 +43,7 @@ function page() {
   const document = {body: new Element(), querySelector: $, querySelectorAll: () => [], createElement: () => new Element(),
     createTextNode: text => text, addEventListener() {}};
   const requests = [];
-  let host, data, locked, blob, intercept;
+  let host, data, locked, blob, intercept, lineage = [];
   function payload(url) {
     const path = JSON.parse(url.searchParams.get('path') || '[]');
     const baseRsl = url.pathname.includes('/rsl');
@@ -75,7 +75,7 @@ function page() {
     FSNE: {refChart: {create(value, datasets) {
       host = value;
       const ctrl = {
-        current: {describe: () => locked ? {...locked, value: 500, share: 1, lineage: []} : null,
+        current: {describe: () => locked ? {...locked, value: 500, share: 1, lineage} : null,
           hasId: id => data.nodes.some(node => node.id === id)},
         update() { data = Object.values(datasets.metrics)[0]; locked = null; return data; },
         render() {}, clear() { locked = null; }, data: () => data,
@@ -94,6 +94,7 @@ function page() {
   return {evolution: context.FSNE.evolution, $, requests, dropdowns,
     get host() { return host; }, get data() { return data; }, get blob() { return blob; },
     intercept(value) { intercept = value; },
+    trace(value) { lineage = value; },
     async open(lens = 'exposure') {
       await context.FSNE.evolution.open({root: $('#root'), api: path => `/api/${path}`, unit: 'bdt',
         scope: {lens, asOf: '2026-08-30',
@@ -101,7 +102,7 @@ function page() {
     },
   };
 }
-const node = (id, month = 'Aug') => ({id, kind: 'category', label: id.split(':').at(-1), month});
+const node = (id, month = 'Aug') => ({id, kind: 'category', label: id.split(':').at(-1), month, month_key:id.split(':')[1]});
 const json = value => JSON.parse(JSON.stringify(value));
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
@@ -117,6 +118,56 @@ test('opening evolution starts at the latest months for direct, scoped and repea
   scroller.scrollLeft = 300;
   await p.evolution.open(options);
   assert.equal(scroller.scrollLeft, scroller.scrollWidth - scroller.clientWidth);
+});
+
+test('Show data carries source dimension filters for opening evolution from its report rows', async () => {
+  const p = page();
+  let request;
+  p.trace([[0,500]]);
+  p.intercept(url => url.pathname.endsWith('/detail') ? {ok:true,json:async()=>({links:{},transitions:{},
+    lineages:{brand:[0],town:[0],parent:[0]},brands:['Brand A'],towns:['Dhaka'],parents:['101']})} : null);
+  const filters={town:['Dhaka'],material:['1001'],category:['Actionable']};
+  await p.evolution.open({root:p.$('#root'),api:path=>`/api/${path}`,unit:'bdt',showData:value=>{request=value},
+    scope:{lens:'exposure',asOf:'2026-08-31',filters}});
+  await p.host.openData(node('category:M2:sales_push'));
+  assert.equal(request.snapshot,'2026-07-28');
+  assert.deepEqual(json(request.evolutionFilters),filters);
+  assert.deepEqual(json(request.leaves),[['Dhaka','Brand A','101',500]]);
+});
+
+test('returning from a report cell restores the source evolution graph, lock, scroll and data callback', async () => {
+  const p = page();
+  await p.open();
+  await p.host.openSelection(node('category:M2:sales_push'));
+  await p.host.openSelection(node('category:M3:rsl:<3M', 'Sep'));
+  await p.$('#evBack').onclick();
+  p.$('#evScroll').scrollLeft = 420;
+  p.$('#evScroll').scrollTop = 30;
+  const view = p.evolution.captureView();
+  let childData = false;
+  await p.evolution.open({root:p.$('#root'), api:path=>`/api/${path}`, unit:'bdt',
+    showData:()=>{childData=true},scope:{lens:'lnd',asOf:'2026-07-31',filters:{town:['Other town']}}});
+  assert.equal(p.evolution.captureScope().lens,'lnd');
+  p.evolution.setUnit('kl');
+  await flush();
+  await p.evolution.restoreView(view);
+  const scope = p.evolution.captureScope();
+  assert.equal(scope.lens,'exposure');
+  assert.equal(scope.unit,'kl','return keeps the shared display-unit preference');
+  assert.deepEqual(json(scope.filters),json(view.scope.filters));
+  assert.deepEqual(json(scope.drill),json(view.scope.drill));
+  assert.equal(p.$('#evScroll').scrollLeft,420);
+  assert.equal(p.$('#evScroll').scrollTop,30);
+  assert.match(p.$('#evSel').html,/&lt;3M/);
+  await p.host.openData(node('category:M2:rsl:3M–6M'));
+  assert.equal(childData,false,'return restores the source view callback');
+});
+
+test('closing the first report evolution view can restore an unmounted standalone chart', async () => {
+  const p = page(), view = p.evolution.captureView();
+  await p.open();
+  await assert.doesNotReject(p.evolution.restoreView(view));
+  assert.equal(p.evolution.captureScope().lens,'exposure');
 });
 
 test('nested drilling sends the full path and Back restores each parent selection and scroll', async () => {
