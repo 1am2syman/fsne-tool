@@ -2287,7 +2287,7 @@ function openEvolution(scope,onDrillChange){
   return evoLoad.then(()=>{
     if(request!==evoRequest||(scope&&!$('#evoDialog').open))return;
     const evolution=window.FSNE.evolution;
-    if(scope)evoPrevious=evolution.captureScope();
+    if(scope)evoPrevious=evolution.captureView();
     return evolution.open({showData:showScopedData,onDrillChange:onDrillChange||null,root:$('#evPanel'),unit:reportUnit,bdtScale,scope,parents:Object.fromEntries(SERIES.brands.flatMap(b=>(b.p||[]).map(p=>[String(p.c),p.d+' · '+p.c]))),api:path=>rcApi(RUN_ID?'runs/'+RUN_ID+'/'+path:path)});
   }).catch(e=>{if(scope)$('#evoDialogScope').textContent='Could not load evolution: '+e.message;else toast(e.message)});
 }
@@ -2358,7 +2358,8 @@ if(!HAS_REPORT)return;
 /* Report cells carry explicit evolution scopes; the same chart is moved into a modal and restored on close. */
 const evolutionCells=new WeakMap();
 const normalizeEvolutionRsl=value=>value.replace(/\s/g,'').replaceAll('-','–');
-let evoMenuCell=null,evoReturn=null,evoPrevious=null,evoHome=null,evoRequest=0;
+let evoMenuCell=null,evoReturn=null,evoPrevious=null,evoHome=null,evoHomeHidden=true,evoRequest=0;
+const evoFrames=[];
 function bindEvolutionCells(t,rows,specs,total){
   const annotate=(tr,n)=>{if(!n)return;specs.forEach(spec=>{
     const td=tr.cells[spec.column+1];if(!td)return;
@@ -2375,7 +2376,9 @@ function closeEvolutionMenu(restore=false){
 function showEvolutionMenu(td,x,y){
   if(!evolutionCells.has(td))return;
   statusTip.hidden=true;
-  evoMenuCell=td;const menu=$('#reportEvolutionMenu');menu.hidden=false;
+  evoMenuCell=td;const menu=$('#reportEvolutionMenu');
+  // A modal's top layer makes menus in document.body inert and covers them with its backdrop.
+  (td.closest('dialog')||document.body).append(menu);menu.hidden=false;
   menu.style.left=Math.max(8,Math.min(x,innerWidth-menu.offsetWidth-8))+'px';
   menu.style.top=Math.max(8,Math.min(y,innerHeight-menu.offsetHeight-8))+'px';
   $('#showCellEvolution').focus({preventScroll:true});
@@ -2395,10 +2398,16 @@ function focusOverviewReturn(saved){
 }
 function openEvolutionDialog(scope,{title='Inventory evolution',subtitle='',closeLabel='Back to report',opener=null,onDrillChange=null}={}){
   const dialog=$('#evoDialog');
-  if(evoHome)returnEvolutionToReport();
+  if(evoHome&&dialog.open&&$('#scopeDialog').open){
+    // Show data can sit above an existing evolution dialog. Keep that chart as the return frame.
+    evoFrames.push({view:window.FSNE.evolution.captureView(),previous:evoPrevious,opener:evoReturn,
+      title:$('#evoDialogTitle').textContent,subtitle:$('#evoDialogScope').textContent,closeLabel:$('#evoDialogClose').textContent});
+    dialog.close();
+  }else if(evoHome)returnEvolutionToReport();
   evoReturn=captureOverviewReturn(opener);
   const chart=$('#r-evolution');
-  evoHome=document.createComment('evolution home');chart.before(evoHome);$('#evoDialogBody').append(chart);chart.hidden=false;
+  if(!evoHome){evoHomeHidden=chart.hidden;evoHome=document.createComment('evolution home');chart.before(evoHome);$('#evoDialogBody').append(chart)}
+  chart.hidden=false;
   $('#evoDialogTitle').textContent=title;
   $('#evoDialogScope').textContent=subtitle;
   $('#evoDialogClose').textContent=closeLabel;
@@ -2409,8 +2418,8 @@ function showCellEvolution(){
   const scope=evolutionCells.get(evoMenuCell);if(!scope)return;
   const opener=evoMenuCell.closest('.tw');closeEvolutionMenu();
   const measure=scope.lens==='rsl'?'Closing stock':scope.lens==='lnd'?'LND FC':'Exposure';
-  const subtitle=[measure,scope.label,scope.filters?.category?.join(' + '),scope.asOf,unitLabel()].filter(Boolean).join(' · ');
-  openEvolutionDialog(scope,{title:'Inventory evolution',subtitle,closeLabel:'Back to report',opener});
+  const subtitle=[measure,scope.label,scope.filters?.category?.join(' + '),scope.asOf,unitLabel(),scope.note].filter(Boolean).join(' · ');
+  openEvolutionDialog(scope,{title:'Inventory evolution',subtitle,closeLabel:opener?.closest('dialog')?'Back to data':'Back to report',opener});
 }
 $('#showCellEvolution').onclick=showCellEvolution;
 $('#evoDialogClose').onclick=()=>{const d=$('#evoDialog');d.close();returnEvolutionToReport()};
@@ -2418,8 +2427,18 @@ $('#evoDialogExport').onclick=()=>window.FSNE?.evolution?.exportCsv();
 function returnEvolutionToReport(){
   if(!evoHome)return;
   ++evoRequest;
-  const chart=$('#r-evolution');chart.hidden=true;evoHome?.replaceWith(chart);evoHome=null;
-  if(evoPrevious)window.FSNE.evolution.restoreScope(evoPrevious);evoPrevious=null;
+  if(evoFrames.length){
+    const frame=evoFrames.pop(),dialog=$('#evoDialog'),data=$('#scopeDialog');
+    $('#evoDialogTitle').textContent=frame.title;$('#evoDialogScope').textContent=frame.subtitle;$('#evoDialogClose').textContent=frame.closeLabel;
+    evoPrevious=frame.previous;evoReturn=frame.opener;
+    window.FSNE.evolution.restoreView(frame.view);
+    // Reinsert the parent chart below the still-open data dialog in the browser's modal stack.
+    dialog.showModal();data.close();data.showModal();
+    $('#sT').closest('.tw').focus({preventScroll:true});
+    return;
+  }
+  const chart=$('#r-evolution');chart.hidden=evoHomeHidden;evoHome?.replaceWith(chart);evoHome=null;
+  if(evoPrevious)window.FSNE.evolution.restoreView(evoPrevious);evoPrevious=null;
   const saved=evoReturn;evoReturn=null;
   focusOverviewReturn(saved);
 }
@@ -3676,8 +3695,10 @@ function setStatusView(view){
   drawStatus();
 }
 function statusEvolutionFilters(n,view){
-  const selected=statusSelectedGroups(),selection=statusFilters.selection();
+  const selected=statusSelectedGroups(),selection={...(statusScope?scopeActive?.evolutionFilters:null),...statusFilters.selection()};
+  if(statusCategoryScope&&!selection.category)selection.category=[...statusCategoryScope];
   if(selected.length!==STATUS.groups.length)selection.rsl=selected.map(normalizeEvolutionRsl);
+  if(statusScope&&statusGroup!=null)selection.rsl=[normalizeEvolutionRsl(STATUS.groups[statusGroup])];
   if(n.id==='total')return selection;
   let town,brand,parent;
   if(view==='town'){town=n.level===0?n.name:n.town;brand=n.level>=1?(n.level===1?n.name:n.brand):undefined;parent=n.code}
@@ -3774,14 +3795,14 @@ function drawStatus(){
   table({t:'#sT',cols,rows:flat,sort:headerSort,groups:[{span:1,label:statusHierarchy()}, {span:selected.length+1,label:STATUS.labels[statusEnd()]+' · '+statusMetricNames[statusMetric]+' · '+unitLabel()},{span:3,label:statusMetricLabel()+' overview'}],
     onSort:k=>{const key=k.startsWith('g')?k+'m'+statusMetric:k;statusSort={k:key,d:headerSort.k===k?-statusSort.d:k==='name'?1:-1};drawStatus()},foot,
     onSelect:(n,c)=>cols[c].k==='doh'?openStatusDoh(n,$('#sT').closest('.tw')):openStatusChart(n),emptyMsg:'No records match the selected filters. Clear a filter to see more records.'});
-  if(!statusScope&&statusSnap==null){
-    const date=new Date('1 '+STATUS.labels.at(-1)+' UTC');date.setUTCMonth(date.getUTCMonth()+1,0);
-    // Closing stock uses the RSL lens so Good stock and Unclassified remain included.
-    const lens=['rsl','exposure','lnd'][statusMetric];
-    const specs=[...selected.map((g,i)=>({column:i+1,lens,scope:n=>({filters:{...statusEvolutionFilters(n,statusView),rsl:[normalizeEvolutionRsl(g)]},asOf:date.toISOString().slice(0,10),label:n.name+' · '+g})})),
-      {column:selected.length+1,lens,scope:n=>({filters:statusEvolutionFilters(n,statusView),asOf:date.toISOString().slice(0,10),label:n.name})}];
-    bindEvolutionCells('#sT',flat,specs,all);
-  }
+  const date=new Date('1 '+STATUS.labels[statusEnd()]+' UTC');date.setUTCMonth(date.getUTCMonth()+1,0);
+  // Evolution shows saved row history; traced tables can display only a scaled part of that row.
+  // Closing stock uses the RSL lens so Good stock and Unclassified remain included.
+  const lens=['rsl','exposure','lnd'][statusMetric],note=statusScope?'Saved row history':'';
+  const scope=n=>({filters:statusEvolutionFilters(n,statusView),asOf:date.toISOString().slice(0,10),label:n.name,note});
+  const specs=[...selected.map((g,i)=>({column:i+1,lens,scope:n=>({...scope(n),filters:{...scope(n).filters,rsl:[normalizeEvolutionRsl(g)]},label:n.name+' · '+g})})),
+    {column:selected.length+1,lens,scope}];
+  bindEvolutionCells('#sT',flat,specs,all);
   $$('#sT tr').forEach(tr=>{if(tr.cells.length!==cols.length+1)return;for(let i=2;i<=selected.length+2;i++){tr.cells[i].classList.add('bk');if(i===2)tr.cells[i].classList.add('bk-l');if(i===selected.length+2)tr.cells[i].classList.add('bk-r')}});
   const gh=$$('#sT th.group-h')[2];if(gh)gh.classList.add('bk','bk-l','bk-r');
   $('#sCount').textContent=`${flat.filter(n=>!n.level).length} ${statusView==='town'?'towns':'brands'} · ${flat.length} rows`;

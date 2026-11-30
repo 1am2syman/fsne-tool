@@ -474,6 +474,7 @@
       env.showData({
         lens: state.lens, title: info.label, snapshot, group,
         categories: [...(entry.payload.filters?.category || [])],
+        evolutionFilters: Object.fromEntries(Object.entries(filters).map(([key, values]) => [key, [...values]]).filter(([, values]) => values.length)),
         scope: [lensById(state.lens).short, month, ...trail].filter(Boolean).join(' · '),
         leaves: [...rows].map(([leaf, amount]) => [...JSON.parse(leaf), amount]),
       });
@@ -518,6 +519,28 @@
     syncToolbar();
   }
 
+  // A report can open another evolution view while Show data is above its source chart.
+  // Keep the renderer's lock, scroll and callbacks alongside the serializable chart scope.
+  function captureView() {
+    return { scope: captureScope(), env, id: ctrl?.current?.describe()?.id,
+      x: $('#evScroll').scrollLeft, y: $('#evScroll').scrollTop };
+  }
+
+  async function restoreView(view) {
+    env = view.env;
+    restoreScope({ ...view.scope, unit: state.unit });
+    if (!env) return;
+    const entry = await draw(), restoredSeq = seq;
+    if (!entry || current !== entry) return;
+    if (view.id) {
+      try { await ctrl.lockById(view.id); } catch { /* the restored chart remains usable */ }
+    }
+    if (seq !== restoredSeq || current !== entry) return;
+    syncSelection();
+    $('#evScroll').scrollLeft = view.x;
+    $('#evScroll').scrollTop = view.y;
+  }
+
   FSNE.evolution = {
     open(options) {
       env = options;
@@ -532,6 +555,8 @@
     },
     captureScope,
     restoreScope,
+    captureView,
+    restoreView,
     setUnit,
     exportCsv,
   };
