@@ -3,17 +3,19 @@
 import io
 import json
 import shutil
-import subprocess
 import tempfile
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
 import polars as pl
 
+from desktop.contracts import ChildResult
 from server.action_plans import STATUSES, check_plan
-from server.runs import Store
+from server.runs import RunError, Store
 
 
 class ActionPlanStatusTests(unittest.TestCase):
@@ -69,6 +71,7 @@ class ActionPlanStatusTests(unittest.TestCase):
     def test_acceptance_saves_trimmed_statuses_in_both_snapshot_formats(self):
         frame = self.write_plan(["\u00a0RSL>10M_Good stock \t", " Actionable ", " Needs review "])
         store = Store(self.root / "runs", self.root / "shared-history", start_worker=False)
+        self.addCleanup(store.close)
         run_id = store.create("Status normalization")["id"]
         store.update(run_id, status="ok", report_date=self.report_date)
         run = store.path(run_id)
@@ -81,12 +84,65 @@ class ActionPlanStatusTests(unittest.TestCase):
         (run / "data.json").write_text("{}", encoding="utf-8")
         original_report = (run / "output" / "inferred_report.parquet").read_bytes()
         content = self.plan.read_bytes()
+        reading, release_upload = threading.Event(), threading.Event()
+
+        class PausedUpload:
+            def read(self, size):
+                reading.set()
+                if not release_upload.wait(5):
+                    raise TimeoutError("test did not release upload")
+                return content
+
+        def stale_check():
+            with store.operation("check", run_id=run_id):
+                return store.cycle.check(run_id, "returned.xlsx", PausedUpload(), len(content))
+
+        with ThreadPoolExecutor(1) as pool:
+            pending_check = pool.submit(stale_check)
+            try:
+                self.assertTrue(reading.wait(5))
+                store.update(run_id, label="changed during upload")
+            finally:
+                release_upload.set()
+            with self.assertRaisesRegex(RunError, "changed during upload"):
+                pending_check.result(timeout=5)
+        self.assertFalse((run / "pending-plan.xlsx").exists())
         checked = store.cycle.check(run_id, "returned.xlsx", io.BytesIO(content), len(content))
         self.assertEqual(checked["unrecognised_statuses"], 1)
-        # Exercise the real accept/rebuild and snapshot publication, while
-        # isolating movement/dashboard subprocess calculations from this test.
-        with patch("server.action_plans.subprocess.run", return_value=subprocess.CompletedProcess([], 0, "", "")):
-            meta = store.cycle.accept(run_id, checked["token"], "test")
+        original_snapshot = (run / "history" / "snapshot.xlsx").read_bytes()
+        with patch.object(store.child_owner, "run", side_effect=InterruptedError("cancelled")), self.assertRaises(InterruptedError):
+            store.cycle.accept(run_id, checked["token"], "test")
+        self.assertEqual((run / "history" / "snapshot.xlsx").read_bytes(), original_snapshot)
+        self.assertTrue((run / "pending-plan.xlsx").exists())
+        self.assertFalse((run / "accepted-plan.xlsx").exists())
+        with self.assertRaisesRegex(RunError, "expired"):
+            store.cycle.accept(run_id, "stale-token", "test")
+        # Hold the first replacement after publication has been entered.
+        entered, release = threading.Event(), threading.Event()
+        original_replace = Path.replace
+
+        def paused_replace(source, target):
+            if source.name == "movement_series.parquet" and source.parent.parent.name.startswith("tmp"):
+                entered.set()
+                if not release.wait(5):
+                    raise TimeoutError("test did not release publication")
+            return original_replace(source, target)
+
+        def accept():
+            with store.operation("accept", run_id=run_id):
+                return store.cycle.accept(run_id, checked["token"], "test")
+
+        with (patch.object(store.child_owner, "run", return_value=ChildResult(0, b"", b"")),
+              patch.object(Path, "replace", paused_replace), ThreadPoolExecutor(1) as pool):
+            future = pool.submit(accept)
+            try:
+                self.assertTrue(entered.wait(5))
+                store.lifecycle.request_stop(confirm_active=True)
+                self.assertFalse(store.lifecycle.wait_drained(0))
+            finally:
+                release.set()
+            meta = future.result(timeout=5)
+        self.assertTrue(store.lifecycle.wait_drained(0))
         expected = ["RSL>10M_Good stock", "Actionable", "Needs review"]
         for name, read in (("snapshot.xlsx", pl.read_excel), ("snapshot.parquet", pl.read_parquet)):
             with self.subTest(snapshot=name):

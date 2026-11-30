@@ -1,0 +1,16 @@
+# C4 iteration: integration guidance and verification state
+
+Source is DRAFT pending parent review, platform validation and a stable hash recheck. C4 owns lifecycle, local control, installation locks and the associated focused tests; it does not implement launcher decisions or HTTP integration.
+
+## Consumer guidance
+
+- A `stale_instance` response is not proof of absence. A timeout is never proof of absence. Serialize spawn decisions with startup locking and require a live-lock lookup plus exclusive listener establishment; uncertain discovery refuses replacement. C6 must not run a force locator concurrently with a spawn it initiated: the locator's brief exclusive lock probe can otherwise collide with startup.
+- Obtain and retain a `ForceTarget` before sending Quit if actual process exit must be observed. A lost Quit reply may follow an applied request: re-query status, keep waiting if uncertain and do not automatically force. `stopped` is not process exit; `ForceTarget.wait()` observes the retained process handle.
+- The Windows server has eight spare instances. Each timed-out request to a suspended backend consumes one until that backend runs again. Retained force verification consumes one pipe connection and reuses it for all checks. After a status timeout proceed to the user-confirmed force path without repeated status polling; exhaustion fails closed. A pipe held against a responsive control thread is closed after its five-second partial-frame deadline; if the user confirms force later against a responsive server, C6 must re-call `locate_force_target` after confirmation rather than reusing a timed-out handle (a retained handle remains valid indefinitely only against a genuinely hung/suspended backend). Termination never targets a browser.
+- A fatal private-listener failure is logged, closes listeners and calls `lifecycle.request_stop(confirm_active=True)`. C5 must observe cancellation and complete shutdown. Control closes last, after work and children are drained and ownership is released.
+- Runtime files use a protected user-SID DACL so another logon of the same user can reopen them. The transient pipe remains current-logon restricted; token, pipe PID, record lock, process image and creation identity remain authoritative. One install's record lock serializes logons; simultaneous per-logon instances are not promised. Legacy logon-only runtime objects are repaired before startup locking. C6/C7 must write only flat regular files (such as discovery hint files) under `runtime/` — any subdirectory or reparse point under `runtime/` intentionally causes startup to fail closed.
+- Desktop port overrides require the explicitly supplied isolated `state_dir`; production desktop is loopback port 8770. Server-mode host and port overrides remain supported.
+
+## Evidence limits
+
+Linux-only focused results and both platform-targeted Pyright results are recorded in the runtime ledger. Windows native results on earlier source snapshots are stale. The new native scripts must run in the assigned sandbox after the parent releases the C1 exclusive slot. A real separate-logon/user denial and real remote-host transport rejection are not established by local anonymous-token or localhost-UNC probes. Integrated HTTP credential auditing belongs to C5/C8 and requires parent ledger amendment.

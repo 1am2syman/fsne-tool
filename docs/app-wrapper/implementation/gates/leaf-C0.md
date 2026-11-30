@@ -1,0 +1,13 @@
+# Gates: C0 contract and stdlib skeleton
+
+OWNS: desktop/__init__.py, desktop/contracts.py, docs/app-wrapper/implementation/contract.md, docs/app-wrapper/implementation/gates/leaf-C0.md, docs/app-wrapper/implementation/evidence/C0/**
+
+Scope: Freeze shared interfaces before fan-out. Initial state READY, undispatched. See ../PLAN.md for the complete contract.
+
+- [x] G1: Frozen contract resolves schemas, lock ordering, startup cancellation, process ownership, storage switching, force identity, install/update exclusion and legacy route compatibility; consumers can implement without inventing conflicting APIs.
+  EVIDENCE: C0-v1.3 additive Lifecycle.snapshot and v1.4 persistent user-SID file DACL / transient logon-SID pipe clarification are independently interface-approved in reviews/C0-v1.3-amendment-review.md and reviews/C0-v1.4-amendment-review.md. Parent read both reports, verified current SHA-256 contracts.py 8ea7334862f77690ef278b45bea19034e9bcbb580213fa1f9ce667850bb640a1, contract.md 16d8ee3bfed4b9de01b27bf192a0a705976a4a219e186e625ca7f0c53bfc9fa8, __init__.py unchanged 9ade03db1903e801f6b9e01f1050c33e2224a0ed53f85c77f72bebce3b9600ce, and reverified G2 exit0 STDLIB_CONTRACT_OK on v1.4. This is interface acceptance, not implementation/native certification. Prior acceptance: parent read actual types/contract and independent Opus final-2 GREEN review (.unlazy/fsne-browser/reviews/C0-review-final-2.md). Released task snapshot C0-v1.2 on base 8e3404a5d6e52a30584a9ae984fdbbbd0cd48c18: contracts.py SHA256 2668a8acb971deee1f597128d398275b7dcc61527d4226667ed0dd4f4d2552d6; contract.md 9ddb2473799381c62cd107dd7a5a78a9af1d55ccad44be5a3b898557dbf3695e; __init__.py 9ade03db1903e801f6b9e01f1050c33e2224a0ed53f85c77f72bebce3b9600ce. Parent independently reran G2 after final edits: exit 0 STDLIB_CONTRACT_OK. User identical/disjoint-root restriction and exact C5/C7 fixture/.gitignore ownership amendments recorded in runtime PLAN. Narrow LeaseSet and LeaseReplacement verify_roots amendments independently approved in reviews/C0-v1.1-amendment-review.md and C0-v1.2-amendment-review.md, parent reverified G2 after each amendment, unchanged APIs otherwise. Native behavior remains unverified; this is interface acceptance only.
+
+- [x] G2: Importing the shared contract does not load server or Polars.
+  CHECK: uv run --frozen python -c "import sys; import desktop.contracts; assert not any(n == 'server' or n.startswith('server.') or n == 'polars' for n in sys.modules); print('STDLIB_CONTRACT_OK')"
+  EXPECT: STDLIB_CONTRACT_OK
+  EVIDENCE: exit=0; shell=/bin/sh; cwd=/home/acer_vps/.herdr/worktrees/fsne-tool/worktree-app-wrapper; path=c9ba28ca1202/12 entries; output=STDLIB_CONTRACT_OK

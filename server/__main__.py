@@ -1,27 +1,185 @@
-"""Start the app: uv run python -m server [--port 8770]."""
+"""Start the FSNE server, or its explicit desktop backend mode."""
+from __future__ import annotations
 
 import argparse
+import errno
+import importlib
+import json
+import os
+import secrets
+import shutil
+import socket
+import sys
+import tempfile
+import threading
 import webbrowser
+from pathlib import Path
+from typing import cast
 
-from .app import make_server
-from .runs import Store
+from desktop.contracts import ContractError, ErrorCode, Failure, LiveInstance
+from desktop.control import connect, current_process_created, locate_force_target, serve
+from desktop.instance import create_locks, runtime_config
+from desktop.processes import create_child_owner
+from server.lifecycle import create_lifecycle
+
+ROOT = Path(__file__).resolve().parent.parent
 
 
-def main() -> None:
+def _listener(host: str, port: int) -> socket.socket:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        if os.name == "nt":
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        else:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind((host, port))
+        sock.listen(socket.SOMAXCONN)
+        return sock
+    except OSError as exc:
+        sock.close()
+        if exc.errno in {errno.EADDRINUSE, errno.EACCES} or getattr(exc, "winerror", None) in {10048, 10013}:
+            raise ContractError(
+                "bind_conflict", f"FSNE cannot use {host}:{port}. Port {port} is in use or blocked. "
+                "Close the program using it, or choose another port with --port."
+            ) from exc
+        raise
+    except BaseException:
+        sock.close()
+        raise
+
+
+def main(*, provision: bool = False) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=8770)
+    parser.add_argument("--desktop", action="store_true", help="run the private desktop backend")
+    parser.add_argument("--host", default=None)
+    parser.add_argument("--port", type=int, default=None)
+    parser.add_argument("--state-dir", type=Path, default=None, help=argparse.SUPPRESS)
     parser.add_argument("--open-browser", action="store_true", help="open the app in the default browser")
     args = parser.parse_args()
-    store = Store()
-    httpd = make_server(store, args.host, args.port)
-    print(f"FSNE app on http://{args.host}:{args.port}/  (runs in {store.dir}, history in {store.history_dir})", flush=True)
-    if args.open_browser:
-        webbrowser.open(f"http://{args.host}:{args.port}/")
+    if args.desktop and (args.host is not None or args.open_browser):
+        parser.error("--host and --open-browser are server-mode options")
+    if args.state_dir is not None and not args.state_dir.is_absolute():
+        parser.error("--state-dir must be absolute")
+    config = runtime_config(ROOT, "desktop" if args.desktop else "server", state_dir=args.state_dir,
+                            host=args.host, port=args.port)
+    locks = create_locks(config)
+    lifecycle = create_lifecycle()
+    owner = create_child_owner()
+    maintenance = startup = control = listener = store = httpd = thread = None
+    serving = threading.Event()
+    cache_dir = None
     try:
-        httpd.serve_forever()
+        maintenance = locks.maintenance_shared(30)
+        startup = locks.startup(30)
+        target = locate_force_target(config)
+        if target is not None:
+            try:
+                response = connect(config).request({"protocol": 1, "request_id": secrets.token_hex(16),
+                                         "product_id": config.product_id, "install_id": config.install_id,
+                                         "instance_nonce": "", "action": "status", "confirm_active": False}, timeout=5)
+            finally:
+                target.close()
+            print(f"FSNE is already running: {response.get('endpoint') or 'starting'}", file=sys.stderr, flush=True)
+            raise SystemExit(75)
+        config.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        cache_dir = Path(tempfile.mkdtemp(prefix="backend-cache-", dir=config.state_dir))
+        os.environ["FSNE_CACHE_DIR"] = str(cache_dir / "parsed")
+        instance = LiveInstance(os.getpid(), current_process_created(), secrets.token_hex(32), None)
+        control = serve(config, lifecycle, instance)
+        control.start()
+        control.set_progress("Preparing dependencies")
+        if provision:
+            from start import ensure_packages
+            with locks.provisioning(30):
+                packages = ensure_packages(child_owner=owner, cancel_event=lifecycle.cancel_event)
+            if str(packages) not in sys.path:
+                sys.path.insert(0, str(packages))
+            sys.path_importer_cache.clear()
+            importlib.invalidate_caches()
+        if lifecycle.cancel_event.is_set():
+            raise InterruptedError("Startup cancelled")
+        control.set_progress("Opening listener and storage")
+        listener = _listener(config.host, config.port)
+        from server.app import make_server
+        from server.runs import Store, default_history_dir, default_runs_dir
+
+        if lifecycle.cancel_event.is_set():
+            raise InterruptedError("Startup cancelled")
+        try:
+            store = Store(lifecycle=lifecycle, child_owner=owner, cache_dir=cache_dir)
+        except ContractError as exc:
+            if exc.code != "lease_conflict":
+                raise
+            raise ContractError(
+                "lease_conflict", f"FSNE storage is in use. Runs folder: {default_runs_dir()}; "
+                f"history folder: {default_history_dir()}. Quit the other FSNE instance using these folders, "
+                "or choose different storage folders.", config.log_path,
+            ) from exc
+        httpd = make_server(store, config.host, config.port, listener=listener)
+        listener = None
+        original_actions = httpd.service_actions
+        def service_actions():
+            serving.set()
+            original_actions()
+        httpd.service_actions = service_actions
+        thread = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.05}, name="fsne-http")
+        thread.start()
+        if not serving.wait(5) or not thread.is_alive():
+            raise RuntimeError("HTTP serving loop failed to start")
+        port = httpd.server_port
+        control.set_endpoint(f"http://{config.host}:{port}/fsne/")
+        lifecycle.ready()
+        control.set_progress("Ready")
+        startup.close()
+        startup = None
+        print(f"FSNE app on http://{config.host}:{port}/  (runs in {store.dir}, history in {store.history_dir})", flush=True)
+        if args.open_browser:
+            webbrowser.open(f"http://{config.host}:{port}/")
+        while not lifecycle.cancel_event.wait(0.2):
+            if not thread.is_alive():
+                lifecycle.request_stop(confirm_active=True)
     except KeyboardInterrupt:
-        httpd.shutdown()
+        lifecycle.request_stop(confirm_active=True)
+    except SystemExit:
+        raise
+    except InterruptedError:
+        if lifecycle.state() != "stopping":
+            raise
+    except Exception as exc:
+        failure = Failure(cast(ErrorCode, exc.code) if isinstance(exc, ContractError) else "startup_failed", str(exc), config.log_path)
+        if lifecycle.state() == "starting":
+            lifecycle.fail_startup(failure)
+        print(f"FSNE startup failed: {exc}", file=sys.stderr, flush=True)
+        if isinstance(exc, ContractError):
+            # The launcher may observe process exit before reading the failed status.
+            print("FSNE_STARTUP_FAILURE " + json.dumps({"code": failure.code, "message": failure.message}),
+                  file=sys.stderr, flush=True)
+            raise SystemExit(1) from None
+        raise
+    finally:
+        if lifecycle.state() in ("starting", "ready"):
+            lifecycle.request_stop(confirm_active=True)
+        if httpd is not None:
+            if thread is not None and thread.is_alive() and serving.is_set():
+                httpd.shutdown()
+                thread.join()
+            httpd.interrupt_connections()
+            httpd.server_close()
+        if listener is not None:
+            listener.close()
+        if store is not None:
+            store.close()
+        owner.close()
+        if cache_dir is not None:
+            shutil.rmtree(cache_dir, ignore_errors=True)
+        if lifecycle.state() == "stopping" and lifecycle.wait_drained(None):
+            lifecycle.stopped()
+        if startup is not None:
+            startup.close()
+        if maintenance is not None:
+            maintenance.close()
+        if control is not None:
+            control.close()
 
 
 if __name__ == "__main__":

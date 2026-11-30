@@ -15,12 +15,10 @@ import re
 import string
 import sys
 import tempfile
-import threading
 import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .action_plans import _in_git_repo
 from .errors import RunError
 
 if TYPE_CHECKING:
@@ -32,6 +30,11 @@ WINDOWS_RESERVED = {
     *(f"COM{i}" for i in range(1, 10)),
     *(f"LPT{i}" for i in range(1, 10)),
 }
+
+
+def _in_git_repo(directory: Path) -> bool:
+    resolved = directory.resolve()
+    return any((parent / ".git").exists() for parent in (resolved, *resolved.parents))
 
 
 def settings_path() -> Path:
@@ -176,7 +179,7 @@ def inspect_path(kind: str, raw_path: str) -> dict:
                 "resolved": str(resolved),
                 "kind": kind,
             }
-        writable = _can_write_directory(resolved)
+        writable = os.access(resolved, os.W_OK)
         if not writable:
             return {
                 "valid": False,
@@ -216,7 +219,7 @@ def inspect_path(kind: str, raw_path: str) -> dict:
         }
 
     ancestor = _nearest_existing_ancestor(resolved)
-    if ancestor is None or not ancestor.is_dir() or not _can_write_directory(ancestor):
+    if ancestor is None or not ancestor.is_dir() or not os.access(ancestor, os.W_OK):
         return {
             "valid": False,
             "error": "That folder cannot be created (parent drive or folder is unavailable or read-only).",
@@ -338,15 +341,17 @@ def browse_directory(raw_path: str = "", kind: str = "runs") -> dict:
     return {
         "path": str(resolved),
         "parent": parent,
-        "writable": _can_write_directory(resolved),
+        "writable": os.access(resolved, os.W_OK),
         "breadcrumbs": _breadcrumbs(resolved),
         "bookmarks": bookmarks,
         "folders": folders,
     }
 
 
-def create_subfolder(parent_raw: str, name: str) -> dict:
-    """Safely create a child directory inside an existing folder."""
+def create_subfolder(parent_raw: str, name: str, *, leases) -> dict:
+    """Create a child directory only while its root identity is leased."""
+    from desktop.contracts import DataRoots
+
     parent_text = parent_raw.strip()
     folder_name = name.strip()
     if not parent_text or not Path(parent_text).is_absolute():
@@ -359,38 +364,49 @@ def create_subfolder(parent_raw: str, name: str) -> dict:
     if not parent.is_dir():
         raise RunError("Parent folder does not exist")
     target = parent / folder_name
+    roots = leases.roots
+    under_owned_root = any(target == root or target.is_relative_to(root) for root in (roots.runs, roots.history))
+    replacement = None
     try:
+        if under_owned_root:
+            leases.verify_roots()
+        else:
+            replacement = leases.prepare_replacement(DataRoots(roots.runs, target))
+            replacement.verify_roots()
         target.mkdir(exist_ok=False)
+        (replacement or leases).verify_roots()
     except FileExistsError:
         raise RunError(f"A folder named '{folder_name}' already exists here") from None
     except OSError as exc:
         raise RunError(f"Could not create folder: {exc.strerror or exc}") from exc
+    finally:
+        if replacement is not None:
+            replacement.close()
     return browse_directory(str(target))
 
 
-def pick_folder_windows(initial_path: str = "", title: str = "Select folder") -> str | None:
-    """Open the native Windows Vista+ Explorer folder chooser via COM IFileOpenDialog."""
+def pick_folder_windows(initial_path: str = "", title: str = "Select folder", *, owner, cancel_event) -> str | None:
+    """Run the COM chooser in a cancellable, owned helper process."""
+    from desktop.contracts import ChildSpec
+
     if sys.platform != "win32":
         raise RunError("Native Windows folder picker is only available on Windows")
-
-    result_box: dict[str, object] = {}
-
-    def _run_sta() -> None:
-        try:
-            result_box["path"] = _com_pick_folder(initial_path, title)
-        except BaseException as exc:  # noqa: BLE001
-            result_box["error"] = exc
-
-    thread = threading.Thread(target=_run_sta, name="fsne-folder-dialog", daemon=True)
-    thread.start()
-    thread.join(timeout=300)
-    if thread.is_alive():
-        raise RunError("Folder picker timed out")
-    if "error" in result_box:
-        err = result_box["error"]
-        raise RunError(f"Could not open Windows folder picker: {err}")
-    chosen = result_box.get("path")
-    return str(chosen) if isinstance(chosen, str) and chosen else None
+    root = Path(__file__).resolve().parent.parent
+    try:
+        result = owner.run(ChildSpec([sys.executable, "-m", "server.storage", "--picker-helper", initial_path, title],
+                                     root, dict(os.environ), stdout="capture", stderr="capture"),
+                           timeout=300, cancel_event=cancel_event)
+        if result.returncode or result.stdout is None or len(result.stdout) > 65536:
+            raise ValueError("helper failed")
+        payload = json.loads(result.stdout.decode("utf-8"))
+        if not isinstance(payload, dict) or set(payload) != {"path"}:
+            raise ValueError("invalid helper response")
+        chosen = payload["path"]
+        if chosen is not None and not isinstance(chosen, str):
+            raise ValueError("invalid helper path")
+        return chosen
+    except (OSError, TimeoutError, InterruptedError, ValueError, UnicodeError) as exc:
+        raise RunError(f"Folder picker failed or was cancelled: {exc}") from exc
 
 
 def _com_pick_folder(initial_path: str, title: str) -> str | None:
@@ -501,6 +517,18 @@ def _com_pick_folder(initial_path: str, title: str) -> str | None:
             ole32.CoUninitialize()
 
 
+def _picker_entry() -> int:
+    if len(sys.argv) != 4 or sys.argv[1] != "--picker-helper" or sys.platform != "win32":
+        return 2
+    try:
+        path = _com_pick_folder(sys.argv[2], sys.argv[3])
+        sys.stdout.buffer.write(json.dumps({"path": path}, ensure_ascii=False).encode("utf-8"))
+        return 0
+    except Exception as exc:  # noqa: BLE001 - encode helper failure at the process boundary
+        print(f"Folder picker failed: {exc}", file=sys.stderr)
+        return 1
+
+
 def storage_status(store: Store) -> dict:
     """Return full active storage paths, provenance, counts, and capabilities."""
     from .runs import BUNDLED_HISTORY, default_data_dir
@@ -541,3 +569,7 @@ def storage_status(store: Store) -> dict:
             **{k: v for k, v in hist_info.items() if k != "kind"},
         },
     }
+
+
+if __name__ == "__main__":
+    raise SystemExit(_picker_entry())

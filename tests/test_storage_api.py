@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import http.client
 import json
 import os
@@ -11,7 +12,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from desktop.contracts import ContractError, DataRoots
 from server.app import make_server
+from server.ownership import acquire_roots
 from server.runs import RunError, Store, default_history_dir, default_runs_dir
 from server.storage import (
     browse_directory,
@@ -80,6 +83,16 @@ class StorageSettingsTests(unittest.TestCase):
         self.assertTrue(n_info["will_create"])
         self.assertFalse(new_dir.exists())
 
+    def test_inspection_and_browsing_are_read_only_before_lease(self):
+        candidate = self.root / "candidate"
+        candidate.mkdir()
+        (candidate / "existing.txt").write_text("unchanged")
+        before = {p.name: p.read_bytes() for p in candidate.iterdir()}
+        with patch("server.storage._can_write_directory", side_effect=AssertionError("unleased write probe")):
+            self.assertTrue(inspect_path("runs", str(candidate))["valid"])
+            self.assertEqual(browse_directory(str(candidate))["path"], str(candidate))
+        self.assertEqual({p.name: p.read_bytes() for p in candidate.iterdir()}, before)
+
     def test_browse_and_create_subfolder_guard_traversal(self):
         (self.root / "alpha").mkdir()
         (self.root / "beta").mkdir()
@@ -87,16 +100,34 @@ class StorageSettingsTests(unittest.TestCase):
         self.assertEqual([f["name"] for f in listing["folders"]], ["alpha", "beta"])
         self.assertTrue(listing["writable"])
 
-        created = create_subfolder(str(self.root), "gamma")
+        store = Store(self.root / "runs-root", self.root / "history-root", start_worker=False)
+        self.addCleanup(store.close)
+        created = create_subfolder(str(self.root), "gamma", leases=store.leases)
         self.assertEqual(Path(created["path"]), (self.root / "gamma").resolve())
         self.assertTrue((self.root / "gamma").is_dir())
 
         for bad in ("", "..", "a/b", "a\\b", "CON"):
             with self.assertRaises(RunError):
-                create_subfolder(str(self.root), bad)
+                create_subfolder(str(self.root), bad, leases=store.leases)
+
+    def test_injected_lease_is_retained_by_caller_on_constructor_failure(self):
+        roots = DataRoots(self.root / "runs", self.root / "history")
+        leases = acquire_roots(roots)
+        try:
+            with (patch.object(Store, "_recover_interrupted", side_effect=OSError("test failure")),
+                  self.assertRaisesRegex(OSError, "test failure")):
+                Store(roots.runs, roots.history, start_worker=False, leases=leases)
+            leases.verify_roots()
+            with self.assertRaises(ContractError):
+                acquire_roots(roots)
+        finally:
+            leases.close()
+        replacement = acquire_roots(roots)
+        replacement.close()
 
     def test_store_reconfigure_rejects_nested_and_busy_and_seeds_when_requested(self):
         store = Store(self.root / "r1", self.root / "h1", start_worker=False)
+        self.addCleanup(store.close)
         with self.assertRaisesRegex(RunError, "separate"):
             store.reconfigure(self.root / "same", self.root / "same")
         with self.assertRaisesRegex(RunError, "separate"):
@@ -125,6 +156,7 @@ class StorageHttpApiTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.settings_file = self.root / "settings.json"
         self.store = Store(self.root / "r1", self.root / "h1", start_worker=False)
+        self.addCleanup(self.store.close)
         self.server = make_server(self.store, port=0)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
@@ -140,6 +172,66 @@ class StorageHttpApiTests(unittest.TestCase):
             return resp.status, json.loads(resp.read())
         finally:
             conn.close()
+
+    def test_switch_during_pipeline_rejects_without_blocking_http(self):
+        op = self.store.lifecycle.admit("pipeline", run_id="RUN-0001")
+        with self.store._admission:
+            self.store._root_active += 1
+        try:
+            status, result = self._req("POST", "/api/storage", {
+                "runs_dir": str(self.root / "r2"), "history_dir": str(self.root / "h2")})
+            self.assertEqual(status, 400)
+            self.assertIn("active run", result["error"])
+            self.assertEqual(self._req("GET", "/api/runs")[0], 200)
+            self.assertFalse(self.store._switching)
+        finally:
+            op.close()
+            with self.store._admission:
+                self.store._root_active -= 1
+                self.store._admission.notify_all()
+
+    def test_switch_waits_for_admitted_work_before_releasing_old_leases(self):
+        entered, release = threading.Event(), threading.Event()
+        old_runs, old_history = self.store.dir, self.store.history_dir
+
+        def old_work():
+            with self.store.operation("held-reader"):
+                entered.set()
+                if not release.wait(5):
+                    raise TimeoutError("test did not release operation")
+
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            old_future = pool.submit(old_work)
+            self.assertTrue(entered.wait(5))
+            switch = pool.submit(self.store.reconfigure, self.root / "r2", self.root / "h2")
+            with self.store._admission:
+                self.assertTrue(self.store._admission.wait_for(lambda: self.store._switching, timeout=5))
+            with self.assertRaises(ContractError):
+                acquire_roots(DataRoots(old_runs, self.root / "other-history"))
+            self.assertFalse(switch.done())
+            release.set()
+            old_future.result(timeout=5)
+            switch.result(timeout=5)
+        old_leases = acquire_roots(DataRoots(old_runs, old_history))
+        try:
+            self.assertEqual(self.store.dir, (self.root / "r2").resolve())
+        finally:
+            old_leases.close()
+
+    def test_conflicting_target_does_not_change_roots_or_settings(self):
+        other = Store(self.root / "owned-runs", self.root / "owned-history", start_worker=False)
+        self.addCleanup(other.close)
+        original = (self.store.dir, self.store.history_dir)
+        with patch.dict(os.environ, {"FSNE_SETTINGS_PATH": str(self.settings_file)}):
+            save_settings("previous-runs", "previous-history")
+            before = self.settings_file.read_bytes()
+            status, _ = self._req("POST", "/api/storage", {
+                "runs_dir": str(other.dir), "history_dir": str(self.root / "unused"),
+            })
+            self.assertEqual(status, 503)
+            self.assertEqual((self.store.dir, self.store.history_dir), original)
+            self.assertEqual(self.settings_file.read_bytes(), before)
+            self.assertFalse((self.root / "unused").exists())
 
     def test_http_storage_roundtrip_and_env_lock(self):
         with patch.dict(os.environ, {"FSNE_SETTINGS_PATH": str(self.settings_file)}, clear=False):

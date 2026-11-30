@@ -1,8 +1,10 @@
+import threading
 from datetime import date
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import TestCase
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 import polars as pl
 
@@ -80,12 +82,10 @@ def test_queued_cancel_and_delete_preserve_run_ids(tmp_path):
     store._worker()
     assert store.get(next_run["id"])["status"] == "draft"
     store.update(next_run["id"], status="running")
-    process = Mock()
-    process.poll.return_value = None
-    store.process = process
-    store.process_run = next_run["id"]
+    operation = SimpleNamespace(cancel_event=threading.Event())
+    store._job_operations[next_run["id"]] = operation
     assert store.cancel(next_run["id"])["cancel_requested"]
-    process.terminate.assert_called_once()
+    assert operation.cancel_event.is_set()
     with TestCase().assertRaisesRegex(RunError, "cancelled"):
         store._check_cancel(next_run["id"])
 

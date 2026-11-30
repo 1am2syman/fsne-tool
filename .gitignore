@@ -10,6 +10,8 @@ dist/
 .venv
 .fsne-python/
 .fsne-packages/
+/.fsne-maintenance.lock
+/.fsne-provisioning.lock
 
 # Retired Windows runtime archive and local extraction leftovers
 /vendor/
@@ -36,3 +38,6 @@ runs/
 
 # Parsed history cache
 .cache/
+
+# Validation-only probes (not shipped)
+/desktop/spike/

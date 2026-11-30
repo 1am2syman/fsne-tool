@@ -81,6 +81,34 @@ class EvolutionScopeTests(unittest.TestCase):
         self.assertEqual(opening(payload, 2), 2275)
         self.assertEqual(self.prep.months, 3)
 
+    def test_cancelled_graph_cache_publication_leaves_no_partial_payload(self):
+        store = Store(self.root / 'runs', self.history, start_worker=False)
+        self.addCleanup(store.close)
+        target = self.root / 'graph.json.gz'
+        compress = gzip.compress
+
+        def stop_after_compression(*args, **kwargs):
+            result = compress(*args, **kwargs)
+            store.lifecycle.request_stop(confirm_active=True)
+            return result
+
+        with (store.operation('lazy graph'), patch('gzip.compress', side_effect=stop_after_compression),
+              self.assertRaises(InterruptedError)):
+            evo._write_gz(target, {'value': 1})
+        self.assertFalse(target.exists())
+        self.assertEqual(list(self.root.glob('graph.json.*.tmp')), [])
+
+    def test_publication_hook_preserves_graph_bytes(self):
+        store = Store(self.root / 'runs', self.history, start_worker=False)
+        self.addCleanup(store.close)
+        with evo.cached_artifact(self.history, None, self.root / 'plain', 'lnd', 'bdt') as path:
+            expected = path.read_bytes()
+            expected_detail = evo.artifact_path(path.parent, 'lnd', 'bdt', 'detail').read_bytes()
+        with (store.operation('lazy graph'),
+              evo.cached_artifact(self.history, None, self.root / 'hooked', 'lnd', 'bdt') as path):
+            self.assertEqual(path.read_bytes(), expected)
+            self.assertEqual(evo.artifact_path(path.parent, 'lnd', 'bdt', 'detail').read_bytes(), expected_detail)
+
     def test_catalog_cache_isolated_scopes_details_and_validation(self):
         out = self.root / 'graphs'
         catalog = evo.filter_options(self.history, None, out)

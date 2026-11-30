@@ -2,9 +2,10 @@
 
 `windows-x64/` contains the **CPython 3.14.10 Windows x64 embeddable distribution** from the Python Software Foundation, with `python314._pth` configured to keep the interpreter isolated while adding the repository root (`..\..`) and installed packages (`..\..\.fsne-packages`) to `sys.path` for both `start.py` and pipeline subprocesses.
 
-Third-party packages (`polars`, `fastexcel`, `openpyxl`, `xlsxwriter`) are **not** vendored in Git. On first launch (or whenever `uv.lock` changes after `update.bat`), `start.py` uses the user's installed `uv` (with `UV_PYTHON_DOWNLOADS=never`) to install the hash-verified dependencies from `uv.lock` into the ignored `.fsne-packages/` directory. It passes the running bundled interpreter explicitly with `--python`, so no separate Python installation, PATH entry, or registry registration is needed. Subsequent launches skip `uv` and start offline.
+Third-party packages (`polars`, `fastexcel`, `openpyxl`, `xlsxwriter`) are **not** vendored in Git. On first launch (or whenever `uv.lock` changes after `update.bat`), `start.py` uses the user's installed `uv` (with `UV_PYTHON_DOWNLOADS=never`) to install the hash-verified dependencies from `uv.lock` into the ignored `.fsne-packages/` directory. It passes the running bundled interpreter explicitly with `--python`, so no separate Python installation, PATH entry, or registry registration is needed. Subsequent launches with an unchanged `uv.lock` skip `uv` and start offline; if a dependency-change reinstall fails, the previous working `.fsne-packages/` directory is preserved.
 
-- Supported launcher target: **64-bit Windows 10/11 (Intel/AMD x64)**. Not native ARM64 or 32-bit.
+- Desktop shortcuts (`register-fsne.bat`) target `windows-x64/pythonw.exe -B desktop/__main__.py` (and `--quit` for **Quit FSNE**); `start-fsne.bat` retains the explicit console route using `windows-x64/python.exe -B start.py --port 8770 --open-browser %*`.
+- Target runtime: **64-bit Windows 10/11 (Intel/AMD x64)** with Microsoft Edge (Windows 11 and Chrome remain unverified; C7 registration/update validated natively on Windows 10; taskbar pin restart unverified). Not native ARM64 or 32-bit.
 - Upstream release: <https://www.python.org/downloads/release/python-31410/>
 - Original archive: <https://www.python.org/ftp/python/3.14.10/python-3.14.10-embed-amd64.zip>
 - Archive SHA-256: `90905e64a840557d8c1bc4f5b74db3d7ee85e3ffb217611cac1c7813acea4159`

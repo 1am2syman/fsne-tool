@@ -64,10 +64,13 @@ class SavedReportCacheTests(unittest.TestCase):
 
     def test_later_run_stores_reuse_shared_record_without_excel(self):
         first = Store(self.root / "runs-first", self.history, start_worker=False)
+        self.addCleanup(first.close)
         history_by_date(first.history_paths())
         self.assertTrue(self.parquet.is_file())
+        first.close()
         with patch("polars.read_excel", side_effect=AssertionError("next run must reuse shared Parquet")):
             later = Store(self.root / "runs-later", self.history, start_worker=False)
+            self.addCleanup(later.close)
             self.assertEqual(history_by_date(later.history_paths()), {"2026-09-30": self.source})
             target = self.root / "next-run.xlsx"
             copy_saved_report(self.source, target)
@@ -89,6 +92,45 @@ class SavedReportCacheTests(unittest.TestCase):
         self.assertEqual(self.source.read_bytes(), original)
         read_saved_report(self.source)
         self.assertTrue(self.parquet.is_file())
+
+    def test_shutdown_before_repair_publication_leaves_no_adjacent_parquet(self):
+        store = Store(self.root / "runs", self.history, start_worker=False)
+        self.addCleanup(store.close)
+        write = pl.DataFrame.write_parquet
+
+        def finish_staging_then_stop(frame, target, *args, **kwargs):
+            write(frame, target, *args, **kwargs)
+            store.lifecycle.request_stop(confirm_active=True)
+
+        with (store.operation("lazy history repair"),
+              patch.object(pl.DataFrame, "write_parquet", finish_staging_then_stop),
+              self.assertRaises(InterruptedError)):
+            read_saved_report(self.source)
+        self.assertFalse(self.parquet.exists())
+        self.assertEqual([p.name for p in self.history.iterdir()], [self.source.name])
+
+    def test_stop_during_repair_keeps_request_tracked_and_prevents_followup(self):
+        store = Store(self.root / "runs", self.history, start_worker=False)
+        self.addCleanup(store.close)
+        original_replace = Path.replace
+        published = self.root / "must-not-publish"
+
+        def stop_after_replace(source, target):
+            result = original_replace(source, target)
+            if target == self.parquet:
+                store.lifecycle.request_stop(confirm_active=True)
+            return result
+
+        with store.operation("lazy export") as operation:
+            with patch.object(Path, "replace", stop_after_replace), self.assertRaises(InterruptedError):
+                read_saved_report(self.source)
+                published.write_text("unexpected")
+            self.assertIs(store._request.operation, operation)
+            self.assertTrue(operation.cancel_event.is_set())
+            self.assertEqual(len(store.lifecycle.operations()), 1)
+        self.assertTrue(self.parquet.is_file())
+        self.assertFalse(published.exists())
+        self.assertTrue(store.lifecycle.wait_drained(0))
 
     def test_concurrent_readers_parse_excel_once(self):
         original_reader = pl.read_excel

@@ -1,0 +1,4 @@
+# Parent native C5 run 6 after review-1 fixes (Windows PowerShell 5.1, interactive)
+Package zip 3d2c0e02a36c856a9851bd1e94096f48d315b54d5ee5580dae6d0be7d296442b, manifest 3fa8da9d002ef29b..., runner f42abcc2... (verified on Windows). Parent also verified evidence/C5/source-hashes.md 0 mismatches.
+Sentinels C5_NATIVE_LIFECYCLE_PROBES_PASSED + C5_NATIVE_FOCUSED_SUITES_PASSED. New: STALLED_DOWNLOAD_QUIT backend 18516 leases reacquired; STARTUP_QUIT exit=0 (L1). Others as run5 (idle desktop/server, provision failure exit1 roots untouched, pipeline cancelled, rebuild frozen unchanged, picker 1->0).
+native.out sha256 0C9A3E723697E2CD36651729B1DBD22A915B70BAB940C33AB8CDD2D1D8E57139; native.err 0D2917A054D566D24725DF30DF96A364CB5D196B6C3B3A7695C4848ED8D0B0CE (no Traceback/FAIL/Error); no leftover processes.
