@@ -518,9 +518,11 @@ input[type=checkbox]:disabled{opacity:.45;cursor:not-allowed}
 .fx.qf-editing .nb{background:var(--accent);color:var(--accent-ink)}
 .fx.qf-editing .fv{display:none}
 .fx.qf-editing .qf{flex:1;max-width:none;padding:0;border-left:0;align-items:stretch;white-space:normal;overflow:visible}
-.qf kbd,#qfGuideBtn kbd,.qf-sugg kbd,.qf-guide kbd,.qf-sg-f kbd{font:500 10.5px/1.45 var(--mono);border:1px solid var(--line2);border-bottom-width:2px;border-radius:4px;padding:0 4px;background:var(--surface);color:var(--ink2);white-space:nowrap}
-#qfGuideBtn kbd{margin-left:2px;background:transparent}
-#qfGuideBtn svg{fill:none;stroke:currentColor;stroke-width:1.8;stroke-linejoin:round}
+.qf kbd,.qf-sugg kbd,.qf-guide kbd,.qf-sg-f kbd{font:500 10.5px/1.45 var(--mono);border:1px solid var(--line2);border-bottom-width:2px;border-radius:4px;padding:0 4px;background:var(--surface);color:var(--ink2);white-space:nowrap}
+#qfGuideBtn{display:inline-flex;align-items:center;justify-content:center;flex:none;width:28px;height:28px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--ink3);box-shadow:none}
+#qfGuideBtn:hover,#qfGuideBtn[aria-expanded=true]{background:var(--sunken);color:var(--ink)}
+#qfGuideBtn:focus-visible{outline:none;box-shadow:var(--ring)}
+#qfGuideBtn svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 .qf code,.qf-guide code{font:500 11.5px var(--mono);background:var(--sunken);border-radius:4px;padding:0 4px}
 .qf-ph{color:var(--ink3);font-size:12px;overflow:hidden;text-overflow:ellipsis}
 .qf-hud{color:var(--ink);overflow:hidden;text-overflow:ellipsis;min-width:0;flex:0 1 auto}
@@ -945,7 +947,7 @@ tbody td.hmc:hover .hm{filter:brightness(.95)}
 main:has(#v-reports.on #r-overview:not([hidden])){min-width:0;overflow:hidden}
 .page:has(#v-reports.on #r-overview:not([hidden])){height:100%;padding:12px 20px 16px}
 #v-reports.on:has(#r-overview:not([hidden])){height:100%;display:flex;flex-direction:column;min-height:0}
-#v-reports:has(#r-overview:not([hidden])) #exportBtn{display:none}
+#v-reports:has(#r-overview:not([hidden])) :is(#exportBtn,#qfGuideBtn){display:none}
 #overviewMonths{display:none}
 #v-reports:has(#r-overview:not([hidden])) #overviewMonths{display:inline-flex}
 #r-overview{--ov-overlap:clamp(34px,5vh,50px);--ov-line:#1b2a4a;--ov-grid:#eef0f4;--ov-exp:#f1d49c;--ov-tick:#a3a8b4;--ov-lift:0 12px 28px -14px rgba(15,28,56,.32),0 1px 2px rgba(16,24,40,.05)}
@@ -1783,7 +1785,7 @@ button.doh-value:focus-visible{outline:2px solid var(--accent);outline-offset:3p
       <span class="rh-meta"><span id="reportIdentity"><!--REPORT_IDENTITY-->Sample</span><span id="repSep"> · </span><span id="repRun"><!--REPORT_SNAPSHOT--></span><span id="repDate" hidden></span></span>
       <div class="seg" id="overviewMonths" role="group" aria-label="Month"></div>
       <div id="unitTools"><span class="l" id="unitLabel">Display</span><div class="seg" id="reportUnit" role="group" aria-label="Report unit"><button type="button" data-unit="bdt" aria-label="Value in BDT" title="Value in BDT" aria-pressed="true">BDT</button><button type="button" data-unit="kl" aria-label="Volume in KL" title="Volume in KL" aria-pressed="false">KL</button></div></div>
-      <button class="btn" id="qfGuideBtn" type="button" aria-haspopup="dialog" aria-expanded="false" title="Quick filter guide (?)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16l-6 7.5V19l-4 1.5v-8z"/></svg>Quick filter<kbd>?</kbd></button>
+      <button id="qfGuideBtn" type="button" aria-label="Quick filter guide" aria-haspopup="dialog" aria-expanded="false" title="Quick filter guide (?)"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 0 1 5 .5c0 1.5-2.5 1.5-2.5 3M12 16.5h.01"/></svg></button>
       <button class="btn" id="exportBtn"><svg viewBox="0 0 24 24"><path d="M12 4v11m0 0l-4-4m4 4l4-4M5 19h14"/></svg>Export CSV</button>
     </div>
   </header>
