@@ -20,14 +20,13 @@ import queue
 import re
 import shutil
 import stat
-import subprocess
 import sys
 import tempfile
 import threading
 import time
 import traceback
 import uuid
-from contextlib import suppress
+from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
@@ -148,32 +147,85 @@ class Store:
         history_dir: Path | None = None,
         *,
         start_worker: bool = True,
+        leases=None,
+        lifecycle=None,
+        child_owner=None,
+        cache_dir: Path | None = None,
     ) -> None:
-        from .storage import load_settings
+        """Acquire root leases by default; injected leases transfer only on success.
 
-        saved = load_settings() if (runs_dir is None and history_dir is None) else {}
-        seed_default_history = (
-            runs_dir is None
-            and history_dir is None
-            and not os.environ.get("FSNE_HISTORY_DIR")
-            and "history_dir" not in saved
+        The caller retains responsibility for an injected lease if construction fails.
+        Call close() (or use the context manager) to release successful ownership.
+        """
+        from desktop.contracts import DataRoots
+
+        from .ownership import (
+            acquire_roots,
+            resolve_roots,
+            settings_lock,
+            settings_path,
         )
-        resolved_runs = default_runs_dir() if runs_dir is None else runs_dir
-        resolved_history = default_history_dir() if history_dir is None else history_dir
-        self.dir = resolved_runs.resolve()
-        self.history_dir = resolved_history.resolve()
-        self.dir.mkdir(parents=True, exist_ok=True)
-        if seed_default_history and self.history_dir != BUNDLED_HISTORY.resolve():
-            _seed_history(self.history_dir, BUNDLED_HISTORY)
-        self.lock = threading.RLock()
-        self.cycle = ActionPlanCycle(self)
-        self.jobs: queue.Queue[str | None] = queue.Queue()
-        self.process: subprocess.Popen | None = None
-        self.process_run: str | None = None
-        self._recover_interrupted()
-        self.worker = threading.Thread(target=self._worker, daemon=True, name="fsne-runs")
-        if start_worker:
-            self.worker.start()
+
+        with settings_lock(settings_path(), timeout=30):
+            resolved = resolve_roots()
+        roots = DataRoots(Path(runs_dir or resolved.roots.runs).absolute(),
+                          Path(history_dir or resolved.roots.history).absolute())
+        seed = history_dir is None and resolved.seed_default_history
+        owned_here = leases is None
+        held = acquire_roots(roots) if owned_here else leases
+        created_owner = None
+        try:
+            if held.roots != roots:
+                raise ValueError("injected leases do not match requested roots")
+            if runs_dir is None or history_dir is None:
+                with settings_lock(settings_path(), timeout=30):
+                    current = resolve_roots()
+                    if ((runs_dir is None and current.roots.runs != roots.runs)
+                            or (history_dir is None and current.roots.history != roots.history)):
+                        raise RunError("Storage settings changed during startup; retry")
+            held.verify_roots()
+            self.dir = roots.runs.resolve()
+            self.history_dir = roots.history.resolve()
+            self._private_cache = cache_dir is None
+            self.cache_dir = cache_dir or self.dir / ".fsne-cache"
+            self.dir.mkdir(parents=True, exist_ok=True)
+            held.verify_roots()
+            if seed and self.history_dir != BUNDLED_HISTORY.resolve():
+                _seed_history(self.history_dir, BUNDLED_HISTORY)
+                held.verify_roots()
+            from desktop.processes import create_child_owner
+
+            from .lifecycle import create_lifecycle
+
+            self.lifecycle = lifecycle or create_lifecycle()
+            if child_owner is None:
+                created_owner = create_child_owner()
+                self.child_owner = created_owner
+            else:
+                self.child_owner = child_owner
+            self._owns_child_owner = child_owner is None
+            self._admission = threading.Condition()
+            self._root_active = 0
+            self._switching = False
+            self._request = threading.local()
+            self.lock = threading.RLock()
+            self.cycle = ActionPlanCycle(self)
+            self.jobs: queue.Queue[str | None] = queue.Queue()
+            self._job_operations = {}
+            self.process = None
+            self.process_run: str | None = None
+            self._recover_interrupted()
+            self.worker = threading.Thread(target=self._worker, daemon=True, name="fsne-runs")
+            if start_worker:
+                self.worker.start()
+            self.leases = held
+            self._closed = False
+        except BaseException:
+            if created_owner is not None:
+                created_owner.close()
+            if owned_here:
+                held.close()
+            raise
 
     def _recover_interrupted(self) -> None:
         for meta in self.list():
@@ -189,31 +241,187 @@ class Store:
                 return True
             return any(m["status"] in {"queued", "running"} for m in self.list())
 
-    def reconfigure(self, runs_dir: Path, history_dir: Path, *, seed_history: bool = False) -> None:
-        """Switch active runs and history folders live while idle."""
-        with self.lock:
-            if self.is_busy():
+    def reconfigure(self, runs_dir: Path, history_dir: Path, *, seed_history: bool = False,
+                    save=None, expected_settings=None) -> None:
+        """Drain root-bound work, retain old leases, then switch under replacement leases."""
+        from desktop.contracts import ContractError, DataRoots
+
+        from .ownership import settings_lock, settings_path
+
+        roots = DataRoots(runs_dir.expanduser().absolute(), history_dir.expanduser().absolute())
+        with self.lock, self._admission:
+            if self._switching:
+                raise RunError("Storage is already changing")
+            if self.is_busy() or self._job_operations or any(op.kind == "pipeline" for op in self.lifecycle.operations()):
                 raise RunError("Wait for the active run to finish or cancel it before changing storage folders.")
-            new_runs = runs_dir.expanduser().resolve()
-            new_history = history_dir.expanduser().resolve()
-            if new_runs == new_history or new_runs.is_relative_to(new_history) or new_history.is_relative_to(new_runs):
-                raise RunError("Working runs and settled history must be separate, non-nested folders.")
-            try:
-                new_runs.mkdir(parents=True, exist_ok=True)
-                new_history.mkdir(parents=True, exist_ok=True)
-            except OSError as exc:
-                raise RunError(f"Could not create folder: {exc.strerror or exc}") from exc
-            if seed_history and new_history != BUNDLED_HISTORY.resolve():
-                _seed_empty_history(new_history, BUNDLED_HISTORY)
-            self.dir = new_runs
-            self.history_dir = new_history
+            self._switching = True
+            self._admission.notify_all()
+        try:
+            with self._admission:
+                own = 1 if getattr(self._request, "operation", None) is not None else 0
+                if not self._admission.wait_for(lambda: self._root_active <= own, timeout=3):
+                    raise RunError("Storage is busy; retry after current requests finish.")
+            with self.lock:
+                if self.is_busy():
+                    raise RunError("Wait for the active run to finish or cancel it before changing storage folders.")
+                with settings_lock(settings_path(), timeout=0):
+                    from .storage import load_settings
+
+                    if expected_settings is not None and load_settings() != expected_settings:
+                        raise RunError("Storage settings changed; reload and retry")
+                    replacement = self.leases.prepare_replacement(roots)
+                    with replacement:
+                        self._apply_replacement(roots, replacement, seed_history, save)
+        except ContractError as exc:
+            if exc.code == "unsupported_root":
+                raise RunError(str(exc)) from exc
+            raise
+        finally:
+            with self._admission:
+                self._switching = False
+                self._admission.notify_all()
+
+    def _apply_replacement(self, roots, replacement, seed_history, save) -> None:
+        op = getattr(self._request, "operation", None)
+        if op is not None and op.cancel_event.is_set():
+            raise RunError("Storage change cancelled")
+        replacement.verify_roots()
+        roots.runs.mkdir(parents=True, exist_ok=True)
+        roots.history.mkdir(parents=True, exist_ok=True)
+        replacement.verify_roots()
+        from .storage import _can_write_directory
+
+        if not _can_write_directory(roots.runs) or not _can_write_directory(roots.history):
+            raise RunError("FSNE cannot write to the selected storage folders")
+        if seed_history and roots.history.resolve() != BUNDLED_HISTORY.resolve():
+            _seed_empty_history(roots.history, BUNDLED_HISTORY)
+            replacement.verify_roots()
+        if op is not None and op.cancel_event.is_set():
+            raise RunError("Storage change cancelled")
+        old = self.dir, self.history_dir, self.cache_dir
+        self.dir, self.history_dir = roots.runs.resolve(), roots.history.resolve()
+        if self._private_cache:
+            self.cache_dir = self.dir / ".fsne-cache"
+        try:
             self._recover_interrupted()
+            replacement.verify_roots()
+            if save is not None:
+                request_op = getattr(self._request, "operation", None)
+                if request_op is not None:
+                    request_op.enter_publication()
+                save()
+        except BaseException:
+            self.dir, self.history_dir, self.cache_dir = old
+            raise
+        self.leases = replacement.commit()
 
     def close(self) -> None:
         """Finish accepted jobs and then stop the worker."""
+        if self._closed:
+            return
+        self.lifecycle.request_stop(confirm_active=True)
         self.jobs.put(None)
         if self.worker.is_alive():
             self.worker.join()
+        else:
+            for run_id, op in list(self._job_operations.items()):
+                with self.lock:
+                    if self.get(run_id)["status"] == "queued":
+                        self.update(run_id, status="cancelled", step=None, error="Cancelled during shutdown")
+                op.close()
+                del self._job_operations[run_id]
+                with self._admission:
+                    self._root_active -= 1
+                    self._admission.notify_all()
+        with self._admission:
+            while self._root_active:
+                self._admission.wait()
+        if self._owns_child_owner:
+            self.child_owner.close()
+        else:
+            self.child_owner.cancel_all()
+        self.leases.close()
+        self._closed = True
+
+    @contextmanager
+    def operation(self, kind: str, *, run_id: str | None = None):
+        """Pin current roots while an admitted operation and its response complete."""
+        op = self.lifecycle.admit(kind, run_id=run_id)
+        try:
+            with self._admission:
+                if self._switching:
+                    raise RunError("Storage is changing; retry the request")
+                self._root_active += 1
+            self._request.operation = op
+            self._request.cancel_ref = [op, threading.Event()]
+            try:
+                from src.saved_reports import publication_hook
+
+                self.leases.verify_roots()
+                with publication_hook(self.publication):
+                    yield op
+            finally:
+                current = self._request.operation
+                self._request.operation = None
+                self._request.cancel_ref = None
+                if current is not op and current is not None:
+                    current.close()
+                with self._admission:
+                    self._root_active -= 1
+                    self._admission.notify_all()
+        finally:
+            op.close()
+
+    @contextmanager
+    def publication(self):
+        """Bound one lazy cache replacement, retaining admission between writes."""
+        op = getattr(self._request, "operation", None)
+        if op is None:
+            if self.lifecycle.cancel_event.is_set():
+                raise InterruptedError("operation cancelled before publication")
+            yield
+            return
+        self.leases.verify_roots()
+        summary = next((item for item in self.lifecycle.operations() if item.operation_id == op.operation_id), None)
+        if summary is None:
+            raise InterruptedError("operation no longer admitted")
+        if summary.phase == "publishing":
+            yield
+            return
+        op.enter_publication()
+        try:
+            yield
+        finally:
+            self.continue_after_publication(summary.kind, summary.run_id)
+
+    def continue_after_publication(self, kind: str, run_id: str | None):
+        """Finish bounded publication before starting cancellable follow-up work."""
+        from desktop.contracts import ContractError
+
+        previous = getattr(self._request, "operation", None)
+        if previous is None:
+            return None
+        try:
+            following = self.lifecycle.admit(kind, run_id=run_id)
+        except ContractError as exc:
+            if exc.code == "stopping":
+                previous.cancel_event.set()
+                raise InterruptedError("operation cancelled after publication") from exc
+            raise
+        self._request.operation = following
+        previous.close()
+        cancel_ref = getattr(self._request, "cancel_ref", None)
+        if cancel_ref is not None:
+            cancel_ref[0] = following
+            if cancel_ref[1].is_set():
+                following.cancel_event.set()
+        return following
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, traceback):
+        self.close()
 
     # ---- storage -------------------------------------------------------
     def path(self, run_id: str) -> Path:
@@ -294,7 +502,6 @@ class Store:
             return meta
 
     def save_file(self, run_id: str, slot: str, filename: str, stream, length: int) -> dict:
-        # Serialize replacement with start(): a worker never reads a partial input.
         with self.lock:
             meta = self.get(run_id)
             if meta["status"] != "draft":
@@ -307,20 +514,27 @@ class Store:
                 raise RunError(f"{label}: expected {' / '.join(allowed)}, got {ext or 'no extension'}")
             if not 0 < length <= MAX_UPLOAD:
                 raise RunError(f"{label}: file is empty or larger than {MAX_UPLOAD >> 20} MB")
-            folder = self.path(run_id) / "input"
-            with tempfile.TemporaryDirectory(dir=self.path(run_id)) as staging:
-                tmp = Path(staging) / f"{stem}{ext}"
-                remaining = length
-                with tmp.open("wb") as out:
-                    while remaining:
-                        chunk = stream.read(min(1 << 20, remaining))
-                        if not chunk:
-                            break
-                        out.write(chunk)
-                        remaining -= len(chunk)
-                if remaining:
-                    raise RunError(f"{label}: upload was cut short")
-                report_date = validate_upload(slot, Path(staging))
+            run = self.path(run_id)
+            original = json.dumps(meta, sort_keys=True)
+        op = getattr(self._request, "operation", None)
+        with tempfile.TemporaryDirectory(dir=run) as staging:
+            tmp = Path(staging) / f"{stem}{ext}"
+            remaining = length
+            with tmp.open("wb") as out:
+                while remaining:
+                    if op is not None and op.cancel_event.is_set():
+                        raise RunError("Upload cancelled")
+                    chunk = stream.read(min(1 << 20, remaining))
+                    if not chunk:
+                        raise RunError(f"{label}: upload was cut short")
+                    out.write(chunk)
+                    remaining -= len(chunk)
+            report_date = validate_upload(slot, Path(staging))
+            with self.lock:
+                meta = self.get(run_id)
+                if json.dumps(meta, sort_keys=True) != original or self.path(run_id) != run:
+                    raise RunError("Run changed during upload; retry")
+                folder = run / "input"
                 automatic = slot == "secondary" and report_date and (
                     not meta.get("report_date") or meta.get("configuration_source") == "secondary"
                 )
@@ -333,6 +547,8 @@ class Store:
                     write_configuration(tmp, report_date)
                 if automatic and report_date:
                     write_configuration(Path(staging) / "config.xlsx", report_date)
+                if op is not None:
+                    op.enter_publication()
                 for old in folder.glob(f"{stem}.*"):
                     old.unlink()
                 tmp.replace(folder / f"{stem}{ext}")
@@ -345,13 +561,13 @@ class Store:
                         "name": "Detected from secondary sales", "size": (folder / "config.xlsx").stat().st_size,
                         "generated": True,
                     }
-            meta["files"][slot] = {"name": filename[:255], "size": length}
-            if report_date and (slot == "config" or automatic):
-                meta["report_date"] = report_date
-                meta["fsne_month"] = report_date[:7]
-                meta["configuration_source"] = "secondary" if automatic else "workbook"
-            self._write(meta)
-            return meta
+                meta["files"][slot] = {"name": filename[:255], "size": length}
+                if report_date and (slot == "config" or automatic):
+                    meta["report_date"] = report_date
+                    meta["fsne_month"] = report_date[:7]
+                    meta["configuration_source"] = "secondary" if automatic else "workbook"
+                self._write(meta)
+                return meta
 
     def configure(
         self, run_id: str, report_date: str = "", label: str | None = None, *, fsne_month: str | None = None,
@@ -414,24 +630,44 @@ class Store:
             # Freeze the chosen sources at acceptance, before a queued run can
             # race a settlement/reopen. Later changes flag this dependency.
             sources = self.path(run_id) / "history-source"
-            sources.mkdir(exist_ok=True)
-            for old in sources.iterdir():
-                old.unlink()
-            dependencies = []
-            for dt, source in sorted(by_date.items()):
-                if dt[:7] >= meta["report_date"][:7]:
-                    continue
-                copy_saved_report(source, sources / (dt + ".xlsx"))
-                dependencies.append({"report_date": dt, "source": str(source)})
-            meta["history_dependencies"] = dependencies
-            if label is not None:
-                meta["label"] = label.strip()[:80] or "Untitled run"
-            if started_by is not None:
-                meta["started_by"] = started_by[:255] or "local"
-            meta.update(status="queued", step="Waiting for a free worker", run_date=date.today().isoformat())
-            self._write(meta)
-            self.jobs.put(run_id)
-            return meta
+            with tempfile.TemporaryDirectory(prefix=".history-source-", dir=self.path(run_id)) as directory:
+                staged = Path(directory) / "history-source"
+                staged.mkdir()
+                dependencies = []
+                for dt, source in sorted(by_date.items()):
+                    if dt[:7] >= meta["report_date"][:7]:
+                        continue
+                    copy_saved_report(source, staged / (dt + ".xlsx"))
+                    dependencies.append({"report_date": dt, "source": str(source)})
+                meta["history_dependencies"] = dependencies
+                if label is not None:
+                    meta["label"] = label.strip()[:80] or "Untitled run"
+                if started_by is not None:
+                    meta["started_by"] = started_by[:255] or "local"
+                op = self.lifecycle.admit("pipeline", run_id=run_id)
+                with self._admission:
+                    if self._switching:
+                        op.close()
+                        raise RunError("Storage is changing; retry the request")
+                    self._root_active += 1
+                try:
+                    request_op = getattr(self._request, "operation", None)
+                    if request_op is not None:
+                        request_op.enter_publication()
+                    if sources.exists():
+                        shutil.rmtree(sources)
+                    staged.replace(sources)
+                    meta.update(status="queued", step="Waiting for a free worker", run_date=date.today().isoformat())
+                    self._write(meta)
+                    self._job_operations[run_id] = op
+                    self.jobs.put(run_id)
+                    return meta
+                except BaseException:
+                    op.close()
+                    with self._admission:
+                        self._root_active -= 1
+                        self._admission.notify_all()
+                    raise
 
     def archive(self, run_id: str, archived: bool) -> dict:
         meta = self.get(run_id)
@@ -447,9 +683,9 @@ class Store:
             if meta["status"] == "queued":
                 return self.update(run_id, status="cancelled", step=None, error=None)
             meta = self.update(run_id, cancel_requested=True, step="Cancelling")
-            if self.process_run == run_id and self.process and self.process.poll() is None:
-                with suppress(ProcessLookupError):
-                    self.process.terminate()  # It may have exited since poll().
+            op = self._job_operations.get(run_id)
+            if op is not None:
+                op.cancel_event.set()
             return meta
 
     def delete(self, run_id: str) -> None:
@@ -501,9 +737,10 @@ class Store:
             meta = self.get(run_id)
             if meta["status"] != "ok":
                 raise RunError("That run has no completed report")
-            if not meta.get("run_date"):
+            run_date = meta.get("run_date")
+            if not run_date:
                 started = datetime.fromisoformat(meta.get("started") or meta["created"])
-                self.update(run_id, run_date=started.astimezone().date().isoformat())
+                run_date = started.astimezone().date().isoformat()
             run = self.path(run_id)
             target = run / "output" / "action_plan.xlsx"
             plans = plan_notes.read(run)
@@ -516,10 +753,21 @@ class Store:
                 if not parquet.is_file():
                     raise RunError("This run's source report is missing; calculate it again to export an action plan.")
                 paths = sorted((run / "history").glob("saved-*.xlsx"))
-                write_action_plan(pl.read_parquet(parquet), meta["report_date"], target,
-                                  {} if meta.get("history_override") else history_by_date(paths),
-                                  entries=plan_notes.entries(run, plans))
-                self.update(run_id, action_plan_format=2, action_plan_notes=noted)
+                with tempfile.TemporaryDirectory(prefix=".export-", dir=target.parent) as directory:
+                    staged = Path(directory) / target.name
+                    write_action_plan(pl.read_parquet(parquet), meta["report_date"], staged,
+                                      {} if meta.get("history_override") else history_by_date(paths),
+                                      entries=plan_notes.entries(run, plans))
+                    op = getattr(self._request, "operation", None)
+                    if op is not None:
+                        op.enter_publication()
+                    staged.replace(target)
+                    self.update(run_id, run_date=run_date, action_plan_format=2, action_plan_notes=noted)
+            elif not meta.get("run_date"):
+                op = getattr(self._request, "operation", None)
+                if op is not None:
+                    op.enter_publication()
+                self.update(run_id, run_date=run_date)
             return target
 
     def plan_notes(self, run_id: str) -> dict:
@@ -572,6 +820,10 @@ class Store:
                         continue
                     if meta["status"] != "queued":
                         continue
+                    op = self._job_operations.get(run_id)
+                    if op is not None and op.cancel_event.is_set():
+                        self.update(run_id, status="cancelled", step=None, error="Cancelled during shutdown")
+                        continue
                     self.update(run_id, status="running", started=_now())
                 rows = self._execute(run_id)
                 with self.lock:
@@ -580,16 +832,25 @@ class Store:
             except Exception as exc:  # noqa: BLE001 - persist any pipeline failure and keep the worker alive
                 with self.lock:
                     meta = self.get(run_id)
-                    if meta.get("cancel_requested"):
-                        self.update(run_id, status="cancelled", step=None, error=None, seconds=round(time.monotonic() - began))
+                    operation = self._job_operations.get(run_id)
+                    if meta.get("cancel_requested") or (operation is not None and operation.cancel_event.is_set()):
+                        self.update(run_id, status="cancelled", step=None, error="Cancelled during shutdown" if self.lifecycle.cancel_event.is_set() else None, seconds=round(time.monotonic() - began))
                         continue
                     msg = (str(exc) or exc.__class__.__name__) if isinstance(exc, RunError) else pipeline_message(str(exc), meta.get("step"))
                     with (self.path(run_id) / "log.txt").open("a") as log:
                         traceback.print_exc(file=log)
                     self.update(run_id, status="bad", step=None, error=msg, seconds=round(time.monotonic() - began))
+            finally:
+                op = self._job_operations.pop(run_id, None)
+                if op is not None:
+                    op.close()
+                    with self._admission:
+                        self._root_active -= 1
+                        self._admission.notify_all()
 
     def _check_cancel(self, run_id: str) -> None:
-        if self.get(run_id).get("cancel_requested"):
+        op = self._job_operations.get(run_id)
+        if self.get(run_id).get("cancel_requested") or (op is not None and op.cancel_event.is_set()):
             raise RunError("Run cancelled")
 
     def _step(self, run_id: str, n: int, total: int, text: str) -> None:
@@ -600,27 +861,37 @@ class Store:
 
     def _sh(self, run_id: str, *cmd: str) -> None:
         run = self.path(run_id)
-        with (run / "log.txt").open("a") as log:
-            log.write("$ " + " ".join(cmd) + "\n")
+        with (run / "log.txt").open("ab") as log:
+            log.write(("$ " + " ".join(cmd) + "\n").encode("utf-8"))
             log.flush()
+            from desktop.contracts import ChildSpec
+
             with self.lock:
                 self._check_cancel(run_id)
                 env = {**os.environ, "PYTHONWARNINGS": "ignore::FutureWarning"}
-                self.process = subprocess.Popen([sys.executable, *cmd], cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, env=env)
-                self.process_run = run_id
-                proc = self.process
+                proc = self.child_owner.start(ChildSpec([sys.executable, *cmd], ROOT, env,
+                                                        stdout="file", stderr="file",
+                                                        stdout_file=log, stderr_file=log))
+                self.process, self.process_run = proc, run_id
+            deadline = time.monotonic() + 3600
             try:
-                proc.wait(timeout=3600)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait()
-                raise
+                while True:
+                    self._check_cancel(run_id)
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError("Pipeline step timed out")
+                    try:
+                        result = proc.wait(min(0.2, remaining))
+                        break
+                    except TimeoutError:
+                        continue
             finally:
+                proc.close()
                 with self.lock:
                     self.process = None
                     self.process_run = None
             self._check_cancel(run_id)
-        if proc.returncode:
+        if result.returncode:
             lines = [ln for ln in self.log(run_id).strip().splitlines() if ln.strip()]
             exceptions = [ln for ln in lines if re.match(r"^[\w.]+(?:Error|Exception):", ln)]
             detail = exceptions[-1] if exceptions else lines[-1] if lines else "see log"

@@ -36,11 +36,12 @@ def app():
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            yield store, server.server_port
+            yield store, server
         finally:
             server.shutdown()
             server.server_close()
             thread.join()
+            store.close()
 
 
 def request(port, method, path, body=None):
@@ -87,8 +88,9 @@ def download(port, run_id):
 
 
 def naming():
-    with app() as (store, port):
-        run_id, folder = seed(store)
+    with app() as (store, server):
+        port = server.server_port
+        run_id, _folder = seed(store)
         store.update(run_id, status="draft", files={k: {"name": "accepted"} for k in SLOTS})
 
         class RunDay(date):
@@ -97,26 +99,30 @@ def naming():
                 return cls(2026, 11, 10)
 
         with patch("server.runs.date", RunDay):
-            code, _, _ = request(port, "POST", f"/api/runs/{run_id}/start", {})
-        assert code == 200
+            code, _, content = request(port, "POST", f"/api/runs/{run_id}/start", {"override_unsettled": True})
+        assert code == 200, content
         store.update(run_id, status="ok")
         first, _, _ = download(port, run_id)
         assert first["Content-Disposition"] == 'attachment; filename="action_plan_to_tm_2026_11_10.xlsx"'
         store.update(run_id, created="2027-02-01T00:00:00+00:00", report_date="2026-08-30")
         second, _, _ = download(port, run_id)
         assert first == second
-        restarted = Store(store.dir, store.history_dir, start_worker=False)
-        assert restarted.get(run_id)["run_date"] == "2026-11-10"
         # Old metadata acquires a stable local run date from its saved start time.
         old_id, _ = seed(store)
         download(port, old_id)
         expected = date.fromisoformat(store.get(old_id)["run_date"]).strftime("%Y_%m_%d")
         assert f"action_plan_to_tm_{expected}.xlsx" in download(port, old_id)[0]["Content-Disposition"]
+        server.shutdown()
+        server.server_close()
+        store.close()
+        with Store(store.dir, store.history_dir, start_worker=False) as restarted:
+            assert restarted.get(run_id)["run_date"] == "2026-11-10"
     print("NAMING_REGRESSION_PASSED")
 
 
 def export():
-    with app() as (store, port):
+    with app() as (store, server):
+        port = server.server_port
         run_id, folder = seed(store)
         history(folder, "saved-0000.xlsx", "2026-06-30", ["new"], ["Too old"])
         history(folder, "saved-0001.xlsx", "2026-07-01", ["exact-1-2"], ["Earlier July"])
@@ -144,13 +150,16 @@ def export():
         assert code == 400 and b"unique" in content, content
         assert not (path / "output" / "action_plan.xlsx").exists()
         # A rejected duplicate can be corrected and retried without a partial file.
+        # Rewriting Excel does not invalidate its authoritative frozen Parquet.
+        (path / "history" / "saved-0000.parquet").unlink(missing_ok=True)
         history(path, "saved-0000.xlsx", "2026-07-31", ["exact-1-2"])
         assert download(port, duplicate)[2][0][-4:] == ("Sell", "Actionable", None, None)
     print("EXPORT_REGRESSION_PASSED")
 
 
 def deletion():
-    with app() as (store, port):
+    with app() as (store, server):
+        port = server.server_port
         ident, folder = seed(store)
         shared = store.history_dir
         shared.mkdir()
@@ -208,10 +217,13 @@ def deletion():
             store.update(ident, status=state)
             assert request(port, "POST", f"/api/runs/{ident}/delete", {})[0] == 400
             store.update(ident, status="cancelled")
-        restarted = Store(store.dir, shared, start_worker=False)
-        next_run = restarted.create("next")
-        assert int(next_run["id"][4:]) > int(ident[4:])
-        assert restarted.get(later)["status"] == "ok"
+        server.shutdown()
+        server.server_close()
+        store.close()
+        with Store(store.dir, shared, start_worker=False) as restarted:
+            next_run = restarted.create("next")
+            assert int(next_run["id"][4:]) > int(ident[4:])
+            assert restarted.get(later)["status"] == "ok"
     print("DELETION_REGRESSION_PASSED (Windows read-only rule emulated; native Windows still requires verification)")
 
 

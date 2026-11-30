@@ -1,0 +1,7 @@
+# C2 Windows runtime preparation
+
+Native slot released by t19y for C2. Preparation only: no C2 process tests or console-flash observations have run. Windows sandbox is `C:\Users\Syman\AppData\Local\Temp\fsne-wrapper-validation\C2`; only its own files and processes are authorized.
+
+On Windows 10 Pro 64-bit build 19045, official `https://www.python.org/ftp/python/3.14.10/python-3.14.10-embed-amd64.zip` was downloaded into the C2 sandbox. PowerShell `Get-FileHash -Algorithm SHA256` returned `90905e64a840557d8c1bc4f5b74db3d7ee85e3ffb217611cac1c7813acea4159`, matching `runtime/windows-x64.manifest.json`. The archive was extracted into `runtime\windows-x64`; `python314._pth` was replaced with the exact CRLF worktree version recorded in C1's runtime-preparation evidence. After ordinal sorting, hashing all filenames and file hashes as documented there produced aggregate SHA-256 `96a577f777b9e23fe7174595840b059cc796b9d876128f8e8a612fa1b54026dc` for 37 files, matching the manifest-derived aggregate. The bundled `python.exe -B` imported stdlib modules and reported `VERSION=3.14.10`, `ARCH=AMD64`, `STDLIB_OK`; command exited 0. No browser or unrelated process was started or stopped.
+
+Next: await the independent source review, fix its findings, then copy only the reviewed C2 source and frozen contract into the sandbox and execute the native procedure recorded in `portable-delivery.md`. G2 and G3 remain open.

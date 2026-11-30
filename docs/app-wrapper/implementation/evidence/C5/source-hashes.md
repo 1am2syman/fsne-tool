@@ -1,0 +1,38 @@
+# C5 source hashes and released-helper parity
+
+SHA-256 of C5 implementation and owned behavioral fixtures, after the Windows stalled-read fix:
+
+```text
+ea73e81f9418a35a867ae2610d3afb65fd223e9330497858c3a4d3c6dd10753c  start.py
+cceb6719b7ad34b4acc78ff3d707b7700dab9de695f1e5975236aeb4c367b26a  server/__main__.py
+8ffc158dbdb5d97f8c5ae4d304b2fdf77c2371e7003e1b6034ec3d3f2dacdc8d  server/app.py
+dc3478f6aa06695757fb4aaa5f0b8b70556d570573f19dcca5ca2016fb479bb2  server/runs.py
+37ee13ca5a12c9f3c0678864ee3e4e53a4cd8e835588be3cb7c286eb7b2a8dc2  server/action_plans.py
+6c2547c93bcf1ed6d2008728125d0614acd00542c91cd0c46bede0b93fbc796d  server/storage.py
+379bd693b9512072cee0af7c3bfc63954c6c70d415529bf89e0a4211e92a17bb  src/evolution.py
+bd36d3fd6a432a140c498b5f377db45a85be2c67131ba321f78b539de2688e74  src/saved_reports.py
+e07e2ac90abfa925179884ec622f844436c24d89904dd26fec7760245d42cb25  tests/test_server.py
+9b118aaa68543950670760ea08fbe90d180b83c7dbeebf66914830fbd3df2ccd  tests/test_storage_api.py
+c2ed7e892f749dbb7fcaa9b39c865e0d86011e315c97ec350129d7351373b852  tests/test_action_plans.py
+ba6f1d1626ab856c1403513828a1fee744f41650d9b775c484a368728ef7bbed  tests/test_runtime.py
+625f4f26279c7f6c80804af0117bb97f59558606c0747bc31b7249938e6a0f52  tests/test_form_config.py
+f5ee649c5b3b309665c9330e1f7e033f257b400bfa7cc7cf1be282bede700bc5  tests/test_fsne_month.py
+43e7fd709b023593180e6339547b781e4280e53ecfe80c1a746b046111f02637  tests/test_run_export_regression.py
+f265c5ef6f6e871aab1988c5047f8f2661cd8e811a46b46d669c1d39f8f7f312  tests/test_saved_report_cache.py
+acc87a339d79274405172bd135f831b05e9d81ab7e9e54c439dae3dbdd2befa3  tests/test_evolution.py
+```
+
+The following SHA-256 values match the C0/C2/C3/C4 releases in `.unlazy/fsne-browser/briefs/c5-release.md` exactly. They were consumed as same-worktree dependencies and not changed by C5:
+
+```text
+8ea7334862f77690ef278b45bea19034e9bcbb580213fa1f9ce667850bb640a1  desktop/contracts.py
+3cf166e1c6edce08063df0e5559edf815740c27fb7a26f99f038df59544b1427  desktop/processes.py
+639aa44868f53dd4e109e6167fae59853b6f848891328f394131de389b942791  desktop/windows_jobs.py
+2b86e189cc3371036765232aaf5b7b1bb30ab4811f3595fa58dbb413cec6d38a  server/ownership.py
+319705f39c1e8209ba31b5aec762dd842abdf92522c9df066100ef51bf995f6a  desktop/control.py
+c1ca26a45483f930a2f67a91820cb50dfb220637c77d67ed4d9b1b2bbdf78e7f  desktop/windows_pipe.py
+ad8ca97615ca769fa6dd6fd999502cf9e4ee7aed8c3c1f4d9579f188139168d6  desktop/instance.py
+f8c08631dc753675ce941a510c774da495ff6fee21aaaf0e6b8fd975d2154e7d  server/lifecycle.py
+```
+
+The native bundle manifest lists all copied sources, including the task-owned probe. Its SHA-256 is `3fa8da9d002ef29bd3e7501be1a090515e24fb054bf835d3cc270ee326d6d4ae`; the associated ZIP is `3d2c0e02a36c856a9851bd1e94096f48d315b54d5ee5580dae6d0be7d296442b` and runner `f42abcc2c22540ca052b8e5aa8c4f6d38871bcf35ecc39ac1c25b269083e4719`.

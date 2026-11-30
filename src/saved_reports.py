@@ -1,4 +1,6 @@
 """Reuse frozen Parquet records and repair Excel-only history on first use."""
+import contextlib
+import contextvars
 import shutil
 import tempfile
 import threading
@@ -7,6 +9,22 @@ from pathlib import Path
 import polars as pl
 
 _REPAIR_LOCK = threading.Lock()
+_PUBLICATION = contextvars.ContextVar("saved_report_publication", default=None)
+
+
+@contextlib.contextmanager
+def publication_hook(factory):
+    """Install an optional per-context publication boundary for lazy caches."""
+    token = _PUBLICATION.set(factory)
+    try:
+        yield
+    finally:
+        _PUBLICATION.reset(token)
+
+
+def publication_scope():
+    factory = _PUBLICATION.get()
+    return factory() if factory is not None else contextlib.nullcontext()
 
 
 def _parquet_record(path: Path) -> Path:
@@ -27,8 +45,9 @@ def _parquet_record(path: Path) -> Path:
                 frame.write_parquet(staged)
                 # Another publisher may have supplied the authoritative record
                 # while Excel was being parsed. Keep that record when present.
-                if not parquet.is_file():
-                    staged.replace(parquet)
+                with publication_scope():
+                    if not parquet.is_file():
+                        staged.replace(parquet)
     return parquet
 
 

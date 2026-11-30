@@ -8,8 +8,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
-import subprocess
 import sys
 import tempfile
 import uuid
@@ -118,24 +118,29 @@ def _in_git_repo(directory: Path) -> bool:
     return any((parent / ".git").exists() for parent in (resolved, *resolved.parents))
 
 
-def commit_history(history_dir: Path, paths: list[Path], message: str) -> dict:
-    """Commit only the exported history paths when history lives inside a Git repo."""
+def commit_history(history_dir: Path, paths: list[Path], message: str, *, owner, cancel_event) -> dict:
+    """Commit exported history using cancellable, noninteractive owned children."""
+    from desktop.contracts import ChildSpec
+    from desktop.processes import noninteractive_git_env
+
     if not _in_git_repo(history_dir):
         return {"ok": True, "skipped": True}
     try:
-        root = subprocess.run(["git", "-C", str(history_dir), "rev-parse", "--show-toplevel"],
-                              check=True, capture_output=True, text=True, timeout=30).stdout.strip()
+        git = shutil.which("git")
+        if git is None:
+            raise OSError("Git was not found")
+        def run(*args):
+            result = owner.run(ChildSpec([git, *args], history_dir.resolve(), noninteractive_git_env(os.environ),
+                                         stdout="capture", stderr="capture"), timeout=30, cancel_event=cancel_event)
+            if result.returncode:
+                raise RuntimeError((result.stderr or result.stdout or b"Git failed").decode(errors="replace").strip())
+            return (result.stdout or b"").decode(errors="replace").strip()
+        root = run("-C", str(history_dir), "rev-parse", "--show-toplevel")
         relative = [str(p.relative_to(Path(root).resolve())) for p in paths]
-        subprocess.run(["git", "-C", root, "add", "--", *relative], check=True,
-                       capture_output=True, text=True, timeout=30)
-        result = subprocess.run(["git", "-C", root, "commit", "--only", "-m", message, "--", *relative],
-                                check=False, capture_output=True, text=True, timeout=30)
-        if result.returncode:
-            return {"ok": False, "error": (result.stderr or result.stdout).strip()[-2000:]}
-        sha = subprocess.run(["git", "-C", root, "rev-parse", "HEAD"], check=True,
-                             capture_output=True, text=True, timeout=30).stdout.strip()
-        return {"ok": True, "sha": sha}
-    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        run("-C", root, "add", "--", *relative)
+        run("-C", root, "commit", "--only", "-m", message, "--", *relative)
+        return {"ok": True, "sha": run("-C", root, "rev-parse", "HEAD")}
+    except (OSError, ValueError, RuntimeError, TimeoutError, InterruptedError) as exc:
         return {"ok": False, "error": str(exc)[-2000:]}
 
 
@@ -157,24 +162,36 @@ class ActionPlanCycle:
         from .runs import MAX_UPLOAD
 
         with self.store.lock:
-            self.completed(run_id)
+            meta = self.completed(run_id)
             if Path(filename).suffix.lower() != ".xlsx" or not 0 < length <= MAX_UPLOAD:
                 raise RunError("Choose a nonempty .xlsx action plan, up to 1 GB")
             run = self.store.path(run_id)
-            with tempfile.TemporaryDirectory(dir=run) as directory:
-                path = Path(directory) / "plan.xlsx"
-                remaining = length
-                with path.open("wb") as handle:
-                    while remaining:
-                        chunk = stream.read(min(1 << 20, remaining))
-                        if not chunk:
-                            raise RunError("Action plan upload was cut short")
-                        handle.write(chunk)
-                        remaining -= len(chunk)
-                _, counts = check_plan(path, run / "output/inferred_report.parquet", self.store.get(run_id)["report_date"])
-                token = uuid.uuid4().hex
-                pending = {"token": token, "filename": Path(filename).name[:255], "counts": counts,
-                           "snapshot": digest(run / "history/snapshot.xlsx")}
+            revision = digest(run / "history/snapshot.xlsx")
+            original = json.dumps(meta, sort_keys=True)
+        op = getattr(self.store._request, "operation", None)
+        with tempfile.TemporaryDirectory(dir=run) as directory:
+            path = Path(directory) / "plan.xlsx"
+            remaining = length
+            with path.open("wb") as handle:
+                while remaining:
+                    if op is not None and op.cancel_event.is_set():
+                        raise RunError("Action plan upload cancelled")
+                    chunk = stream.read(min(1 << 20, remaining))
+                    if not chunk:
+                        raise RunError("Action plan upload was cut short")
+                    handle.write(chunk)
+                    remaining -= len(chunk)
+            _, counts = check_plan(path, run / "output/inferred_report.parquet", meta["report_date"])
+            token = uuid.uuid4().hex
+            pending = {"token": token, "filename": Path(filename).name[:255], "counts": counts,
+                       "snapshot": revision}
+            with self.store.lock:
+                current = self.completed(run_id)
+                if (self.store.path(run_id) != run or json.dumps(current, sort_keys=True) != original
+                        or digest(run / "history/snapshot.xlsx") != revision):
+                    raise RunError("Run changed during upload; check the file again")
+                if op is not None:
+                    op.enter_publication()
                 path.replace(run / "pending-plan.xlsx")
                 (run / "pending-plan.json").write_text(json.dumps(pending))
             return {"token": token, **counts}
@@ -189,45 +206,65 @@ class ActionPlanCycle:
                 raise RunError("Check the returned file before accepting it") from exc
             if token != pending["token"] or pending["snapshot"] != digest(run / "history/snapshot.xlsx"):
                 raise RunError("The plan check has expired. Check the file again")
-            entries, counts = check_plan(run / "pending-plan.xlsx", run / "output/inferred_report.parquet", meta["report_date"])
-            saved = report_frame(run / "output/inferred_report.parquet").join(entries, on="batch_index", validate="1:1", maintain_order="left")
-            self.rebuild(run_id, saved)
-            (run / "pending-plan.xlsx").replace(run / "accepted-plan.xlsx")
-            (run / "pending-plan.json").unlink()
-            return self.store.update(run_id, plan_state="plan_uploaded", plan_upload={
-                "time": now(), "revision": token, "uploader": user[:255], "filename": pending["filename"], "checks": counts,
-            })
-
-    def rebuild(self, run_id: str, saved: pl.DataFrame) -> None:
-        """Publish only after downstream calculations succeed; never recalculate report."""
-        from .runs import ROOT
-
-        run = self.store.path(run_id)
+            original = json.dumps(meta, sort_keys=True)
+            plan_digest = digest(run / "pending-plan.xlsx")
+        op = getattr(self.store._request, "operation", None)
         with tempfile.TemporaryDirectory(dir=run) as directory:
             stage = Path(directory)
             hist, out = stage / "history", stage / "output"
             shutil.copytree(run / "history", hist)
             shutil.copytree(run / "output", out)
             shutil.copyfile(run / "data.json", stage / "data.json")
-            saved.write_excel(hist / "snapshot.xlsx", worksheet="Sheet1", float_precision=15)
-            saved.write_parquet(hist / "snapshot.parquet")
-            commands = [["-m", "src", name, "--history-dir", str(hist), "--output", str(out / f"{name}.parquet")]
-                        for name in ("movement_series", "movement_parents")]
-            commands.append(["ui/build.py", "--data-dir", str(run / "input"), "--history-dir", str(hist),
-                             "--output-dir", str(out), "--payload", str(stage / "data.json"), "--frozen"])
-            for command in commands:
-                result = subprocess.run([sys.executable, *command], check=False, cwd=ROOT, capture_output=True, text=True, timeout=3600)
-                with (run / "log.txt").open("a") as log:
-                    log.write("\nAction plan rebuild: " + " ".join(command) + "\n" + result.stdout + result.stderr)
-                if result.returncode:
-                    raise RunError("Could not rebuild the action plan view. The accepted run is unchanged; see its log.")
-            # Readers use the same store lock. Replace the snapshot last only
-            # after all expensive work has passed.
-            for name in ("movement_series.parquet", "movement_parents.parquet"):
-                (out / name).replace(run / "output" / name)
-            (stage / "data.json").replace(run / "data.json")
-            (hist / "snapshot.xlsx").replace(run / "history/snapshot.xlsx")
-            (hist / "snapshot.parquet").replace(run / "history/snapshot.parquet")
+            entries, counts = check_plan(run / "pending-plan.xlsx", run / "output/inferred_report.parquet", meta["report_date"])
+            saved = report_frame(run / "output/inferred_report.parquet").join(entries, on="batch_index", validate="1:1", maintain_order="left")
+            self.rebuild(run_id, saved, stage, op)
+            with self.store.lock:
+                current = self.completed(run_id)
+                try:
+                    current_pending = json.loads((run / "pending-plan.json").read_text())
+                    valid = (current_pending == pending and digest(run / "pending-plan.xlsx") == plan_digest
+                             and digest(run / "history/snapshot.xlsx") == pending["snapshot"])
+                except (OSError, ValueError):
+                    valid = False
+                if self.store.path(run_id) != run or json.dumps(current, sort_keys=True) != original or not valid:
+                    raise RunError("The plan check has expired. Check the file again")
+                if op is not None:
+                    op.enter_publication()
+                for name in ("movement_series.parquet", "movement_parents.parquet"):
+                    (out / name).replace(run / "output" / name)
+                (stage / "data.json").replace(run / "data.json")
+                (hist / "snapshot.xlsx").replace(run / "history/snapshot.xlsx")
+                (hist / "snapshot.parquet").replace(run / "history/snapshot.parquet")
+                (run / "pending-plan.xlsx").replace(run / "accepted-plan.xlsx")
+                (run / "pending-plan.json").unlink()
+                return self.store.update(run_id, plan_state="plan_uploaded", plan_upload={
+                    "time": now(), "revision": token, "uploader": user[:255], "filename": pending["filename"], "checks": counts,
+                })
+
+    def rebuild(self, run_id: str, saved: pl.DataFrame, stage: Path, op) -> None:
+        """Build a private replacement; the caller revalidates before publication."""
+        from desktop.contracts import ChildSpec
+
+        from .runs import ROOT
+
+        run = self.store.path(run_id)
+        hist, out = stage / "history", stage / "output"
+        saved.write_excel(hist / "snapshot.xlsx", worksheet="Sheet1", float_precision=15)
+        saved.write_parquet(hist / "snapshot.parquet")
+        commands = [["-m", "src", name, "--history-dir", str(hist), "--output", str(out / f"{name}.parquet")]
+                    for name in ("movement_series", "movement_parents")]
+        commands.append(["ui/build.py", "--data-dir", str(run / "input"), "--history-dir", str(hist),
+                         "--output-dir", str(out), "--payload", str(stage / "data.json"), "--frozen"])
+        for command in commands:
+            result = self.store.child_owner.run(
+                ChildSpec([sys.executable, *command], ROOT, dict(os.environ), stdout="capture", stderr="capture"),
+                timeout=3600, cancel_event=op.cancel_event if op is not None else None,
+            )
+            with (run / "log.txt").open("a") as log:
+                log.write("\nAction plan rebuild: " + " ".join(command) + "\n"
+                          + (result.stdout or b"").decode(errors="replace") + (result.stderr or b"").decode(errors="replace"))
+            if result.returncode:
+                raise RunError("Could not rebuild the action plan view. The accepted run is unchanged; see its log.")
 
     def settlement_check(self, run_id: str) -> dict:
         meta = self.completed(run_id)
@@ -252,7 +289,6 @@ class ActionPlanCycle:
 
             replaced = [p for p in history.glob("*.xlsx")
                         if next(iter(history_by_date([p])))[:7] == check["month"] and p != target]
-            self.store.freeze_history_links([target, *replaced])
             # Prepare both formats before replacing either published file.
             parquet = target.with_suffix(".parquet")
             with tempfile.TemporaryDirectory(dir=history) as directory:
@@ -263,6 +299,10 @@ class ActionPlanCycle:
                 originals = [p for p in (target, parquet) if p.exists()]
                 for original in originals:
                     shutil.copyfile(original, stage / (original.name + ".backup"))
+                op = getattr(self.store._request, "operation", None)
+                if op is not None:
+                    op.enter_publication()
+                self.store.freeze_history_links([target, *replaced])
                 try:
                     (stage / target.name).replace(target)
                     (stage / parquet.name).replace(parquet)
@@ -285,7 +325,22 @@ class ActionPlanCycle:
                     if other["plan_state"] == "settled":
                         fields.update(plan_state="plan_uploaded" if other.get("plan_upload") else "provisional", superseded_by=run_id)
                     self.store.update(other["id"], **fields)
-            settlement["commit"] = commit_history(history, [target, parquet, *replaced, *replaced_parquets], f"Settle {check['month']} ({run_id})")
+        followup = self.store.continue_after_publication("settlement commit", run_id)
+        if followup is None and self.store.lifecycle.cancel_event.is_set():
+            return self.store.get(run_id)
+        pending_settlement = dict(settlement)
+        settlement["commit"] = commit_history(history, [target, parquet, *replaced, *replaced_parquets],
+                                              f"Settle {check['month']} ({run_id})", owner=self.store.child_owner,
+                                              cancel_event=self.store.lifecycle.cancel_event)
+        with self.store.lock:
+            current = self.store.get(run_id)
+            if current.get("plan_state") != "settled" or current.get("settlement") != pending_settlement:
+                return current
+            if followup is not None:
+                try:
+                    followup.enter_publication()
+                except InterruptedError:
+                    return current
             return self.store.update(run_id, settlement=settlement)
 
     def reopen(self, run_id: str, confirm: bool, user: str) -> dict:
@@ -294,6 +349,9 @@ class ActionPlanCycle:
             if confirm is not True:
                 raise RunError("Confirm reopening this month and removing its settled history")
             target = self.store.history_dir / meta["settlement"]["history_file"]
+            op = getattr(self.store._request, "operation", None)
+            if op is not None:
+                op.enter_publication()
             self.store.freeze_history_links([target])
             target.unlink(missing_ok=True)
             parquet = target.with_suffix(".parquet")
@@ -313,5 +371,19 @@ class ActionPlanCycle:
                     dependencies = [{"report_date": dt} for dt in dates]
                 if any(d["report_date"][:7] == month for d in dependencies):
                     self.store.update(other["id"], out_of_date={"month": month, "reopened_run": run_id, "time": now()})
-            reopened["commit"] = commit_history(self.store.history_dir, removed, f"Reopen {month} ({run_id})")
+        followup = self.store.continue_after_publication("reopen commit", run_id)
+        if followup is None and self.store.lifecycle.cancel_event.is_set():
+            return self.store.get(run_id)
+        pending_reopened = dict(reopened)
+        reopened["commit"] = commit_history(self.store.history_dir, removed, f"Reopen {month} ({run_id})",
+                                            owner=self.store.child_owner, cancel_event=self.store.lifecycle.cancel_event)
+        with self.store.lock:
+            current = self.store.get(run_id)
+            if current.get("reopened") != pending_reopened:
+                return current
+            if followup is not None:
+                try:
+                    followup.enter_publication()
+                except InterruptedError:
+                    return current
             return self.store.update(run_id, reopened=reopened)

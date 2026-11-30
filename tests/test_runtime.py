@@ -11,9 +11,11 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import start
+from desktop.contracts import ChildResult
 
 ROOT = Path(__file__).resolve().parent.parent
 RUNTIME = ROOT / "runtime" / "windows-x64"
@@ -100,9 +102,10 @@ class BundledRuntimeTests(unittest.TestCase):
 
             calls: list[list[str]] = []
 
-            def fake_run(cmd, **kwargs):
+            def fake_run(spec, **kwargs):
+                cmd = spec.argv
                 calls.append(cmd)
-                self.assertEqual(kwargs["env"]["UV_PYTHON_DOWNLOADS"], "never")
+                self.assertEqual(spec.env["UV_PYTHON_DOWNLOADS"], "never")
                 if cmd[1] == "export":
                     Path(cmd[cmd.index("--output-file") + 1]).write_text("demo==1.0\n", encoding="utf-8")
                 elif cmd[1] == "pip":
@@ -114,28 +117,67 @@ class BundledRuntimeTests(unittest.TestCase):
                     target = Path(cmd[cmd.index("--target") + 1])
                     (target / "demo").mkdir(parents=True, exist_ok=True)
                     (target / "demo" / "__init__.py").write_text(lock_file.read_text(encoding="utf-8"), encoding="utf-8")
-                return subprocess.CompletedProcess(cmd, 0)
+                return ChildResult(0)
 
-            with patch("start.shutil.which", return_value="/usr/bin/uv"), patch("start.subprocess.run", side_effect=fake_run):
-                start.ensure_packages(lock_file, packages_dir, python_version="3.14")
+            owner = SimpleNamespace(run=fake_run)
+            with patch("start.shutil.which", return_value="/usr/bin/uv"):
+                start.ensure_packages(lock_file, packages_dir, python_version="3.14", child_owner=owner)
                 self.assertEqual(len(calls), 2)
                 self.assertEqual((packages_dir / "demo" / "__init__.py").read_text(encoding="utf-8"), "version = 1\n")
 
                 # Second call with unchanged lock file skips uv completely.
-                start.ensure_packages(lock_file, packages_dir, python_version="3.14")
+                start.ensure_packages(lock_file, packages_dir, python_version="3.14", child_owner=owner)
                 self.assertEqual(len(calls), 2)
 
                 # Changing uv.lock triggers atomic re-install.
                 lock_file.write_text("version = 2\n", encoding="utf-8")
-                start.ensure_packages(lock_file, packages_dir, python_version="3.14")
+                start.ensure_packages(lock_file, packages_dir, python_version="3.14", child_owner=owner)
                 self.assertEqual(len(calls), 4)
                 self.assertEqual((packages_dir / "demo" / "__init__.py").read_text(encoding="utf-8"), "version = 2\n")
 
-            # Missing uv fails cleanly without clobbering existing packages.
+            # A failed install preserves the previous installation and removes staging.
             lock_file.write_text("version = 3\n", encoding="utf-8")
-            with patch("start.shutil.which", return_value=None), self.assertRaisesRegex(RuntimeError, "uv is required"):
-                start.ensure_packages(lock_file, packages_dir, python_version="3.14")
+            def failing_run(spec, **kwargs):
+                if spec.argv[1] == "export":
+                    return fake_run(spec, **kwargs)
+                return ChildResult(1, b"", b"offline")
+            with patch("start.shutil.which", return_value="/usr/bin/uv"), self.assertRaisesRegex(RuntimeError, "offline"):
+                start.ensure_packages(lock_file, packages_dir, python_version="3.14",
+                                      child_owner=SimpleNamespace(run=failing_run))
             self.assertEqual((packages_dir / "demo" / "__init__.py").read_text(encoding="utf-8"), "version = 2\n")
+            self.assertFalse(list(temp.glob(".fsne-packages-new-*")))
+
+            # Missing uv fails cleanly without clobbering existing packages.
+            with patch("start.shutil.which", return_value=None), self.assertRaisesRegex(RuntimeError, "uv is required"):
+                start.ensure_packages(lock_file, packages_dir, python_version="3.14", child_owner=owner)
+            self.assertEqual((packages_dir / "demo" / "__init__.py").read_text(encoding="utf-8"), "version = 2\n")
+
+    def test_failed_install_and_failed_restore_retains_last_good_packages(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            lock_file = root / "uv.lock"
+            lock_file.write_text("new lock")
+            packages = root / ".fsne-packages"
+            packages.mkdir()
+            (packages / "known-good").write_text("preserve")
+            rename = Path.rename
+
+            def fail_publish_and_restore(path, target):
+                if path.name.startswith((".fsne-packages-new-", ".fsne-packages-old-")):
+                    raise PermissionError("injected rename failure")
+                return rename(path, target)
+
+            def run(spec, **kwargs):
+                if spec.argv[1] == "export":
+                    Path(spec.argv[spec.argv.index("--output-file") + 1]).write_text("test")
+                return ChildResult(0)
+
+            with (patch("start.shutil.which", return_value="uv"), patch.object(Path, "rename", fail_publish_and_restore),
+                  self.assertRaisesRegex(PermissionError, "injected rename failure")):
+                start.ensure_packages(lock_file, packages, python_version="3.14", child_owner=SimpleNamespace(run=run))
+            retained = list(root.glob(".fsne-packages-old-*"))
+            self.assertEqual(len(retained), 1)
+            self.assertEqual((retained[0] / "known-good").read_text(), "preserve")
 
     @unittest.skipUnless(sys.platform == "win32", "Executing the Windows interpreter requires Windows")
     def test_bundled_interpreter_runs_start_py_and_imports_dependencies(self):

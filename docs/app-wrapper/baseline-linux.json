@@ -1,0 +1,62 @@
+{
+  "recorded_utc": "2026-11-29T05:53:34Z",
+  "source_commit": "8e3404a5d6e52a30584a9ae984fdbbbd0cd48c18",
+  "python": "3.11.16 (main, Sep 24 2026, 17:56:40) [Clang 22.1.3 ]",
+  "platform": "linux",
+  "method": "Five sequential fresh CLI server processes; filesystem caches not flushed; no renderer; isolated empty runs/history/settings; POLARS_MAX_THREADS=2; no dependency provisioning or baseline history seeding.",
+  "limitations": "Linux diagnostic baseline only. Not Windows, not native shell/WebView2 timings, not a cold boot, not a populated report or full first-install measurement.",
+  "samples": [
+    {
+      "process_to_announcement_ms": 902.178,
+      "process_to_empty_runs_response_ms": 904.381,
+      "empty_workspace_get_ms": [
+        36.073,
+        11.241
+      ],
+      "empty_workspace_html_bytes": 563857,
+      "server_rss_kib_after_empty_workspace": 64892
+    },
+    {
+      "process_to_announcement_ms": 787.354,
+      "process_to_empty_runs_response_ms": 788.43,
+      "empty_workspace_get_ms": [
+        33.79,
+        10.31
+      ],
+      "empty_workspace_html_bytes": 563861,
+      "server_rss_kib_after_empty_workspace": 65316
+    },
+    {
+      "process_to_announcement_ms": 764.853,
+      "process_to_empty_runs_response_ms": 765.848,
+      "empty_workspace_get_ms": [
+        32.688,
+        9.951
+      ],
+      "empty_workspace_html_bytes": 563861,
+      "server_rss_kib_after_empty_workspace": 65220
+    },
+    {
+      "process_to_announcement_ms": 786.735,
+      "process_to_empty_runs_response_ms": 787.741,
+      "empty_workspace_get_ms": [
+        37.826,
+        10.321
+      ],
+      "empty_workspace_html_bytes": 563861,
+      "server_rss_kib_after_empty_workspace": 65068
+    },
+    {
+      "process_to_announcement_ms": 802.97,
+      "process_to_empty_runs_response_ms": 803.998,
+      "empty_workspace_get_ms": [
+        36.111,
+        10.331
+      ],
+      "empty_workspace_html_bytes": 563861,
+      "server_rss_kib_after_empty_workspace": 65112
+    }
+  ],
+  "median_process_to_empty_runs_response_ms": 788.43,
+  "median_server_rss_kib_after_empty_workspace": 65112
+}

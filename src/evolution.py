@@ -32,7 +32,7 @@ from pathlib import Path
 import polars as pl
 
 from .io import EXCEL_SUFFIXES, resolve_path
-from .saved_reports import read_saved_report
+from .saved_reports import publication_scope, read_saved_report
 from .stock_categories import CATEGORIES as STOCK_CATEGORIES
 from .stock_categories import category
 
@@ -138,7 +138,8 @@ def load_history(history_dir: str | Path, cache_dir: Path | None = None) -> pl.D
     if not paths:
         raise FileNotFoundError(f"No saved reports in {history_dir}")
     cache = cache_dir or _cache_dir()
-    cache.mkdir(parents=True, exist_ok=True)
+    with publication_scope():
+        cache.mkdir(parents=True, exist_ok=True)
     frames = []
     for path in paths:
         if path.with_suffix(".parquet").is_file():
@@ -151,16 +152,20 @@ def load_history(history_dir: str | Path, cache_dir: Path | None = None) -> pl.D
             continue
         frame = _normalise(read_saved_report(path))
         tmp = target.with_suffix(f".{os.getpid()}.tmp")
-        frame.write_parquet(tmp, compression="zstd")
-        tmp.replace(target)
+        try:
+            frame.write_parquet(tmp, compression="zstd")
+            with publication_scope():
+                tmp.replace(target)
+                for stale in cache.glob(f"{owner}-{path.stem}-*.parquet"):
+                    if stale != target:
+                        with contextlib.suppress(FileNotFoundError, PermissionError):
+                            stale.unlink(missing_ok=True)
+        finally:
+            tmp.unlink(missing_ok=True)
         frames.append(frame)
-        for stale in cache.glob(f"{owner}-{path.stem}-*.parquet"):
-            if stale != target:
-                with contextlib.suppress(FileNotFoundError, PermissionError):
-                    stale.unlink(missing_ok=True)
     for old in cache.glob("*.parquet"):  # this module's own files from before the per-path prefix: <report stem>-<20 hex>.parquet
         if re.fullmatch(r"\d{4}_\d{2}_\d{2}-[0-9a-f]{20}\.parquet", old.name):
-            with contextlib.suppress(FileNotFoundError, PermissionError):
+            with publication_scope(), contextlib.suppress(FileNotFoundError, PermissionError):
                 old.unlink(missing_ok=True)
     history = pl.concat(frames, how="vertical_relaxed").filter(pl.col("date").is_not_null() & (pl.col("batch") != ""))
     return history
@@ -862,14 +867,22 @@ def split_detail(payload: dict) -> dict:
 def _write_gz(path: Path, payload: dict) -> None:
     raw = json.dumps(payload, separators=(",", ":"), allow_nan=False).encode()
     tmp = path.with_suffix(f".{os.getpid()}.{threading.get_ident()}.tmp")
-    tmp.write_bytes(gzip.compress(raw, compresslevel=4, mtime=0))
-    tmp.replace(path)
+    try:
+        tmp.write_bytes(gzip.compress(raw, compresslevel=4, mtime=0))
+        with publication_scope():
+            tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def _write_text_atomic(path: Path, text: str) -> None:
     tmp = path.with_suffix(f".{os.getpid()}.{threading.get_ident()}.tmp")
-    tmp.write_text(text)
-    tmp.replace(path)
+    try:
+        tmp.write_text(text)
+        with publication_scope():
+            tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 _LOCK = threading.Lock()  # short critical sections only: manifest reset and the per-key lock table
@@ -956,9 +969,10 @@ def _prune_scopes(root: Path, keep: Path) -> None:
 def _lease_cache(out: Path):
     """Keep current files leased; a new input signature never replaces old files."""
     with _LOCK:
-        out.mkdir(parents=True, exist_ok=True)
-        with contextlib.suppress(PermissionError):
-            os.utime(out, None)  # retention hint, not a prerequisite for reading a graph
+        with publication_scope():
+            out.mkdir(parents=True, exist_ok=True)
+            with contextlib.suppress(PermissionError):
+                os.utime(out, None)  # retention hint, not a prerequisite for reading a graph
         _ACTIVE_SCOPES[out] = _ACTIVE_SCOPES.get(out, 0) + 1
     try:
         yield out
@@ -967,7 +981,11 @@ def _lease_cache(out: Path):
             _ACTIVE_SCOPES[out] -= 1
             if not _ACTIVE_SCOPES[out]:
                 del _ACTIVE_SCOPES[out]
-            _prune_scopes(out.parent, keep=out)
+            try:
+                with publication_scope():
+                    _prune_scopes(out.parent, keep=out)
+            except InterruptedError:
+                pass  # Retention cleanup is optional during shutdown.
 
 
 @contextlib.contextmanager

@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import hashlib
-import importlib
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -32,6 +30,8 @@ def ensure_packages(
     *,
     python_version: str | None = None,
     python_platform: str = "x86_64-pc-windows-msvc",
+    child_owner,
+    cancel_event=None,
 ) -> Path:
     """Install locked dependencies from uv.lock into .fsne-packages via uv."""
     if not lock_file.is_file():
@@ -54,22 +54,30 @@ def ensure_packages(
     staging = Path(tempfile.mkdtemp(prefix=".fsne-packages-new-", dir=packages_dir.parent))
     req_dir = Path(tempfile.mkdtemp(prefix=".fsne-req-", dir=packages_dir.parent))
     backup: Path | None = None
+    installed = False
+    from desktop.contracts import ChildSpec
+
     env = {**os.environ, "UV_PYTHON_DOWNLOADS": "never"}
+
+    def run_uv(argv):
+        return child_owner.run(
+            ChildSpec(argv, lock_file.parent.resolve(), env, stdout="capture", stderr="capture"),
+            cancel_event=cancel_event,
+        )
+
     try:
         req_file = req_dir / "requirements.txt"
-        export = subprocess.run(
+        export = run_uv(
             [
                 uv, "export", "--frozen", "--no-emit-project", "--no-dev",
                 "--no-header", "--no-annotate", "--output-file", str(req_file),
-            ],
-            check=False,
-            cwd=lock_file.parent,
-            env=env,
+            ]
         )
         if export.returncode != 0:
-            raise RuntimeError("uv export failed. Check the messages above.")
+            detail = (export.stderr or export.stdout or b"").decode(errors="replace")[-2000:]
+            raise RuntimeError(f"uv export failed: {detail}")
 
-        install = subprocess.run(
+        install = run_uv(
             [
                 uv, "pip", "install",
                 # The bundled runtime is not registered or necessarily on PATH.
@@ -81,20 +89,21 @@ def ensure_packages(
                 "--require-hashes",
                 "--only-binary", ":all:",
                 "-r", str(req_file),
-            ],
-            check=False,
-            cwd=lock_file.parent,
-            env=env,
+            ]
         )
         if install.returncode != 0:
-            raise RuntimeError("uv pip install failed. Check the messages above.")
+            detail = (install.stderr or install.stdout or b"").decode(errors="replace")[-2000:]
+            raise RuntimeError(f"uv pip install failed: {detail}")
 
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError("Dependency provisioning cancelled")
         (staging / STAMP_NAME).write_text(fingerprint + "\n", encoding="utf-8")
         if packages_dir.exists():
             backup = Path(tempfile.mkdtemp(prefix=".fsne-packages-old-", dir=packages_dir.parent))
             backup.rmdir()
             packages_dir.rename(backup)
         staging.rename(packages_dir)
+        installed = True
     except BaseException:
         if backup is not None and backup.exists() and not packages_dir.exists():
             backup.rename(packages_dir)
@@ -104,7 +113,8 @@ def ensure_packages(
             shutil.rmtree(staging, ignore_errors=True)
         if req_dir.exists():
             shutil.rmtree(req_dir, ignore_errors=True)
-        if backup is not None and backup.exists():
+        # If restoration failed, retain the only known-good installation.
+        if installed and backup is not None and backup.exists():
             shutil.rmtree(backup, ignore_errors=True)
     return packages_dir
 
@@ -121,18 +131,9 @@ def main() -> None:
     if root_str not in sys.path:
         sys.path.insert(0, root_str)
 
-    if _using_bundled_runtime():
-        packages = ensure_packages()
-        packages_str = str(packages)
-        if packages_str not in sys.path:
-            sys.path.insert(0, packages_str)
-        # Clear cached missing-directory finders created before .fsne-packages existed.
-        sys.path_importer_cache.clear()
-        importlib.invalidate_caches()
-
     from server.__main__ import main as server_main
 
-    server_main()
+    server_main(provision=_using_bundled_runtime())
 
 
 if __name__ == "__main__":

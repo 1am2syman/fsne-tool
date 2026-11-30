@@ -4,7 +4,6 @@ import http.client
 import io
 import json
 import runpy
-import subprocess
 import sys
 import tempfile
 import threading
@@ -15,6 +14,7 @@ from unittest.mock import patch
 
 import polars as pl
 
+from desktop.contracts import ChildResult
 from server.app import make_server
 from server.runs import Store
 from src.not_actionables import cohort, monthly
@@ -161,20 +161,21 @@ class RunLifecycleTests(unittest.TestCase):
         returned.write_excel(self.root / 'returned.xlsx')
         content = (self.root / 'returned.xlsx').read_bytes()
         checked = self.store.cycle.check(self.run_id, 'returned.xlsx', io.BytesIO(content), len(content))
-        real_run = subprocess.run
+        real_run = self.store.child_owner.run
 
-        def calculate(command, **kwargs):
+        def calculate(spec, **kwargs):
+            command = list(spec.argv)
             if command[1] != 'ui/build.py':
-                return real_run(command, **kwargs)
+                return real_run(spec, **kwargs)
             # Run the real frozen dashboard builder in-process; unrelated rescue
             # and Sankey views are isolated so the test needs no sales workbook.
             with patch.object(sys, 'argv', command[1:]), \
                  patch('ui.rescue_data.build_pages', return_value={}), \
                  patch('src.evolution.build_all', return_value={'cached': True}):
                 runpy.run_path('ui/build.py', run_name='__main__')
-            return subprocess.CompletedProcess(command, 0, '', '')
+            return ChildResult(0, b'', b'')
 
-        with patch('server.action_plans.subprocess.run', side_effect=calculate):
+        with patch.object(self.store.child_owner, 'run', side_effect=calculate):
             meta = self.store.cycle.accept(self.run_id, checked['token'], 'test')
         result = json.loads((self.run_dir / 'data.json').read_text())
         data = result['NOTACTIONABLES']

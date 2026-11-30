@@ -27,21 +27,29 @@ Every URL is relative to the page, so the app works under a path prefix such as
 from __future__ import annotations
 
 import gzip
+import io
 import json
 import logging
 import re
+import select
+import socket
+import threading
+import time
 import zlib
+from contextlib import contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 import polars as pl
 
+from desktop.contracts import ContractError
 from src import evolution
 from src.movement import read_raw_reports
 from src.saved_reports import read_saved_report
 from ui.filter_data import enrich_payload
-from ui.movement_data import METHOD as MOVEMENT_METHOD, SCOPE as MOVEMENT_SCOPE
+from ui.movement_data import METHOD as MOVEMENT_METHOD
+from ui.movement_data import SCOPE as MOVEMENT_SCOPE
 from ui.not_actionables_data import COLS as NOT_ACTIONABLE_COLS
 from ui.not_actionables_data import build_payload as not_actionables_payload
 from ui.render import extract_legacy, render
@@ -91,10 +99,85 @@ def _length(header: str | None) -> int:
     return int(header) if header and header.isdigit() else 0
 
 
-def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770) -> ThreadingHTTPServer:
+class _RequestReader(io.RawIOBase):
+    """Poll socket input so ordinary shutdown can interrupt a stalled request."""
+
+    def __init__(self, connection: socket.socket, store: Store):
+        super().__init__()
+        self.connection = connection
+        self.store = store
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer) -> int:
+        deadline = time.monotonic() + 120
+        while True:
+            op = getattr(self.store._request, "operation", None)
+            if self.store.lifecycle.cancel_event.is_set() or (op is not None and op.cancel_event.is_set()):
+                if op is not None:
+                    raise InterruptedError("Request cancelled")
+                return 0
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Request read timed out")
+            readable, _, _ = select.select([self.connection], [], [], min(0.2, remaining))
+            if readable:
+                return self.connection.recv_into(buffer)
+
+
+class AppServer(ThreadingHTTPServer):
+    allow_reuse_address = False
+    daemon_threads = False
+    block_on_close = True
+
+    def __init__(self, *args, **kwargs):
+        self._connections = set()
+        self._connections_lock = threading.Lock()
+        super().__init__(*args, **kwargs)
+
+    def process_request(self, request, client_address):
+        with self._connections_lock:
+            self._connections.add(request)
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            with self._connections_lock:
+                self._connections.discard(request)
+            raise
+
+    def shutdown_request(self, request):
+        with self._connections_lock:
+            self._connections.discard(request)
+        super().shutdown_request(request)
+
+    def interrupt_connections(self):
+        with self._connections_lock:
+            connections = tuple(self._connections)
+        for connection in connections:
+            with suppress(OSError):
+                connection.shutdown(socket.SHUT_RDWR)
+
+
+
+def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770, *, listener=None) -> AppServer:
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         server_version = "fsne"
+
+        def setup(self) -> None:
+            super().setup()
+            self.connection.settimeout(120)
+            self.rfile.close()
+            self.rfile = io.BufferedReader(_RequestReader(self.connection, store))
+
+        def handle_one_request(self) -> None:
+            try:
+                super().handle_one_request()
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError) as exc:
+                # Header/keep-alive reads also use _RequestReader, outside dispatch.
+                self.close_connection = True
+                logging.getLogger(__name__).info("HTTP client disconnected: %s", type(exc).__name__)
 
         # ---- helpers ---------------------------------------------------
         def _send(self, status: int, body: bytes, ctype: str, extra: dict | None = None) -> None:
@@ -163,7 +246,7 @@ def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770) -> Thre
                 run = store.path(run_id)
                 history, data, out = run / "history", run / "input", run / "output" / "evolution"
             else:
-                history, data, out = store.history_dir, ROOT / "sample_input", ROOT / "output" / "evolution"
+                history, data, out = store.history_dir, ROOT / "sample_input", store.cache_dir / "evolution"
             try:
                 if lens == "filters":
                     return self._json(evolution.filter_options(history, data, out, filters, as_of=as_of))
@@ -201,9 +284,53 @@ def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770) -> Thre
         def _user(self) -> str:
             return self.headers.get("Tailscale-User-Name") or self.headers.get("Tailscale-User-Login") or "local"
 
+        @contextmanager
+        def _watch_disconnect(self):
+            """Cancel staging if a client leaves while a child is running."""
+            done = threading.Event()
+            cancel_ref = store._request.cancel_ref
+
+            def cancel():
+                cancel_ref[1].set()
+                cancel_ref[0].cancel_event.set()
+
+            def watch():
+                while not done.is_set():
+                    try:
+                        readable, _, _ = select.select([self.connection], [], [], 0.2)
+                        if readable and not self.connection.recv(1, socket.MSG_PEEK):
+                            cancel()
+                            return
+                        if readable:
+                            done.wait(0.1)
+                    except OSError:
+                        cancel()
+                        return
+
+            watcher = threading.Thread(target=watch, name="fsne-disconnect")
+            watcher.start()
+            try:
+                yield
+            finally:
+                done.set()
+                watcher.join()
+
         def _dispatch(self, method: str) -> None:
+            try:
+                with store.operation(f"HTTP {method}"):
+                    return self._dispatch_admitted(method)
+            except ContractError as exc:
+                return self._error(503, str(exc))
+            except RunError as exc:
+                return self._error(400, str(exc))
+
+        def _dispatch_admitted(self, method: str) -> None:
             parsed = urlsplit(self.path)
             url, query = parsed.path, parsed.query
+            if url == "/fsne":
+                return self._send(308, b"", "text/plain", {"Location": "fsne/" + ("?" + query if query else "")})
+            if url.startswith("/fsne/"):
+                url = url[len("/fsne"):]
             try:
                 if method in {"POST", "PUT"}:
                     origin = self.headers.get("Origin")
@@ -235,13 +362,19 @@ def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770) -> Thre
                     return self._json(storage.browse_directory(params.get("path", [""])[0], params.get("kind", ["runs"])[0]))
                 if url == "/api/storage/mkdir" and method == "POST":
                     body = self._body_json()
-                    return self._json(storage.create_subfolder(str(body.get("parent", "")), str(body.get("name", ""))))
+                    with store.lock:
+                        store._request.operation.enter_publication()
+                        return self._json(storage.create_subfolder(str(body.get("parent", "")), str(body.get("name", "")),
+                                                                   leases=store.leases))
                 if url == "/api/storage/pick" and method == "POST":
                     body = self._body_json()
-                    chosen = storage.pick_folder_windows(
-                        str(body.get("initial_path", "")),
-                        str(body.get("title", "Select folder")),
-                    )
+                    with self._watch_disconnect():
+                        chosen = storage.pick_folder_windows(
+                            str(body.get("initial_path", "")),
+                            str(body.get("title", "Select folder")),
+                            owner=store.child_owner,
+                            cancel_event=store._request.operation.cancel_event,
+                        )
                     return self._json({"path": chosen, "cancelled": chosen is None})
                 if url == "/api/slots" and method == "GET":
                     return self._json([{"slot": k, "label": v[0], "stem": v[1], "ext": v[2], "required": k != "config"} for k, v in SLOTS.items()])
@@ -250,6 +383,7 @@ def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770) -> Thre
                         return self._json(store.list())
                     if method == "POST":
                         body = self._body_json()
+                        store._request.operation.enter_publication()
                         return self._json(
                             store.create(
                                 str(body.get("label", "")),
@@ -268,20 +402,29 @@ def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770) -> Thre
                 if m:
                     return self._run_route(method, m["id"], m["rest"] or "", query)
                 return self._error(404, "Not found")
-            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError) as exc:
                 self.close_connection = True
+                logging.getLogger(__name__).info("HTTP client disconnected during %s %s: %s", method, url, type(exc).__name__)
                 return None
+            except ContractError as exc:
+                return self._error(503, str(exc))
             except RunError as exc:
                 status = 404 if str(exc) == "Unknown run" else 400
                 return self._error(status, str(exc))
             except PermissionError:
                 logging.getLogger(__name__).exception("File access denied during %s %s", method, url)
                 return self._error(500, "File access was denied. Check the FSNE command window for the file and operation. Close other FSNE instances and retry; if it persists, check folder permissions.")
-            except Exception as exc:  # Last resort: never leak a traceback to the page.
-                logging.getLogger(__name__).exception("Server error during %s %s", method, url)
-                return self._error(500, f"Server error: {exc.__class__.__name__}")
+            except Exception as exc:  # noqa: BLE001 - never leak a traceback to the page
+                return self._unexpected_error(method, url, exc)
+
+        def _unexpected_error(self, method: str, url: str, exc: Exception) -> None:
+            if isinstance(exc, InterruptedError):
+                return self._error(503, "Request cancelled during shutdown")
+            logging.getLogger(__name__).exception("Server error during %s %s", method, url)
+            return self._error(500, f"Server error: {exc.__class__.__name__}")
 
         def _update_storage(self, body: dict) -> dict:
+            settings_snapshot = storage.load_settings()
             status = storage.storage_status(store)
             base = runs_mod.default_data_dir()
             default_runs = (base / "runs").resolve()
@@ -289,7 +432,7 @@ def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770) -> Thre
 
             def resolve_slot(kind: str, field: str, current: Path, default_path: Path, locked: bool) -> tuple[Path, str | None]:
                 if field not in body:
-                    saved = storage.load_settings().get(field)
+                    saved = settings_snapshot.get(field)
                     return current, saved
                 raw = body.get(field)
                 if raw is None or (isinstance(raw, str) and not raw.strip()):
@@ -310,8 +453,8 @@ def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770) -> Thre
             new_runs, saved_runs = resolve_slot("runs", "runs_dir", store.dir, default_runs, status["runs"]["locked"])
             new_history, saved_history = resolve_slot("history", "history_dir", store.history_dir, default_history, status["history"]["locked"])
             seed = body.get("seed_history") is True
-            store.reconfigure(new_runs, new_history, seed_history=seed)
-            storage.save_settings(saved_runs, saved_history)
+            store.reconfigure(new_runs, new_history, seed_history=seed, expected_settings=settings_snapshot,
+                              save=lambda: storage.save_settings(saved_runs, saved_history))
             return storage.storage_status(store)
 
         def _page(self, query: str) -> None:
@@ -332,22 +475,20 @@ def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770) -> Thre
             legacy = run / "index.html"
             with store.lock:
                 meta = store.get(run_id)
-                if not payload.exists() and legacy.exists():
+                converting = not payload.exists() and legacy.exists()
+                if converting:
                     try:
                         data = extract_legacy(legacy.read_text())
                     except (ValueError, KeyError) as exc:
                         raise RunError("Could not read this older run's dashboard data") from exc
-                    tmp = run / "data.json.tmp"
-                    tmp.write_text(json.dumps(data, separators=(",", ":")))
-                    tmp.replace(payload)
-                    legacy.unlink()
-                if not payload.exists():
-                    return self._error(404, "Results data not found")
-                try:
-                    data = json.loads(payload.read_text())
-                except (OSError, ValueError) as exc:
-                    raise RunError("Could not read this run's dashboard data") from exc
-                changed = False
+                else:
+                    if not payload.exists():
+                        return self._error(404, "Results data not found")
+                    try:
+                        data = json.loads(payload.read_text())
+                    except (OSError, ValueError) as exc:
+                        raise RunError("Could not read this run's dashboard data") from exc
+                changed = converting
                 if 'SERIES' in data and (
                     data['SERIES'].get('scope') != MOVEMENT_SCOPE
                     or data['SERIES'].get('method') != MOVEMENT_METHOD
@@ -381,14 +522,20 @@ def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770) -> Thre
                     )
                     changed = True
                 if changed:
+                    encoded = json.dumps(data, separators=(',', ':'), allow_nan=False)
+                    store._request.operation.enter_publication()
                     tmp = run / 'data.json.tmp'
-                    tmp.write_text(json.dumps(data, separators=(',', ':'), allow_nan=False))
+                    tmp.write_text(encoded)
                     tmp.replace(payload)
+                    if converting:
+                        legacy.unlink()
             return self._send(200, render(data, meta).encode(), "text/html; charset=utf-8")
 
         def _run_route(self, method: str, run_id: str, rest: str, query: str = "") -> None:
             body = self._body_json() if method == "POST" else {}
             store.get(run_id)
+            if method == "POST" and rest not in {"start", "action-plan/accept", "settle", "reopen"}:
+                store._request.operation.enter_publication()
             if rest.startswith("evolution/") and method in {"GET", "HEAD"}:
                 return self._evolution(run_id, rest[len("evolution/"):], query)
             if not rest and method == "GET":
@@ -428,7 +575,8 @@ def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770) -> Thre
                     _length(self.headers.get("Content-Length")),
                 ))
             if rest == "action-plan/accept" and method == "POST":
-                return self._json(store.cycle.accept(run_id, str(body.get("token", "")), self._user()))
+                with self._watch_disconnect():
+                    return self._json(store.cycle.accept(run_id, str(body.get("token", "")), self._user()))
             if rest == "settlement-check" and method == "GET":
                 with store.lock:
                     return self._json(store.cycle.settlement_check(run_id))
@@ -463,7 +611,13 @@ def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770) -> Thre
         def log_message(self, format: str, *args: object) -> None:  # Base-class signature; keep request logs quiet.
             return None
 
-    ThreadingHTTPServer.allow_reuse_address = True
-    ThreadingHTTPServer.daemon_threads = True
-    return ThreadingHTTPServer((host, port), Handler)
+    if listener is None:
+        return AppServer((host, port), Handler)
+    server = AppServer((host, port), Handler, bind_and_activate=False)
+    server.socket.close()
+    server.socket = listener
+    server.server_address = listener.getsockname()
+    server.server_name = host
+    server.server_port = server.server_address[1]
+    return server
 

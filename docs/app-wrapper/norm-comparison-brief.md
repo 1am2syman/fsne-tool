@@ -1,0 +1,15 @@
+# Follow-up: compare the existing Norm launcher
+
+The user now explicitly authorizes studying `/home/acer_vps/GitHub/norm-tool-release` and passing its launcher implementation to the same three reviewers. Their question: can all three weigh in, and why is the current FSNE proposal superior to Norm's? Do not assume it is superior. Evaluate evidence and revise your conclusion if warranted.
+
+Read-only reference checkout: `/home/acer_vps/GitHub/norm-tool-release`, clean at commit `7aa1f2210a29dc252b3a0b37c4066b165b1549f5` when parent checked. Read its source/tests/docs only; DO NOT modify it, install packages there, run its app/server, contact its agents, or inspect its other worktrees. User authorized comparison, not integration. Keep all new reports in this FSNE worktree. No nested agents.
+
+Reference entrypoints: norm_desktop.py, norm_windows_shell.py, start_norm_web_gui.bat, norm_web.py (desktop start/singleton/marker/security/quit/lifecycle parts), relevant tests/test_norm_desktop.py, tests/test_norm_windows_shell.py, tests/test_norm_web_quit.py, tests/test_norm_web_security.py, tests/test_norm_web_recovery.py, README/docs. Check pyproject for dependencies/runtime. Read enough to understand actual semantics, not just README claims.
+
+Existing FSNE recommendation is docs/app-wrapper/proposal.md; reconciliation is review-synthesis.md. Core requirements remain real Desktop/Start icons and user taskbar pinning; X leaves hidden server and accepted calculations running; reopen works from icons/pin even after Quit; explicit Quit stops owned backend tree; preserve data, no arbitrary port-owner kill.
+
+Norm appears to implement existing-Python stdlib shortcut adapter + Edge/Chrome --app browser, known-folder shortcuts targeting .venv/Scripts/pythonw.exe, APP_ID browser-like initial value, startup lock/server marker/probe, and best-effort shortcut identity healing including pinned shortcut IDs. Investigate carefully: what makes pin relaunch work, what is brittle, what is already stronger than an unimplemented proposal? Distinguish launcher-generated pins vs pinning the running browser window, close vs hide, persistent backend vs renderer lifetime, quit auth/drain, Job ownership/descendant cleanup, data leases, and startup/total memory evidence.
+
+Produce a concise but substantive independent comparison with source path:line citations, Norm strengths, FSNE architecture's actual advantages and costs, concrete observed gaps vs untested Windows risks, what to reuse conceptually, revised recommendation, and what evidence could overturn it. Explicitly distinguish code and platform-mocked tests from real Windows validation. No framework benchmarks invented. Need not do broad web research again; fetch primary docs only to resolve consequential disagreements.
+
+Your ONLY writable report: Opus -> docs/app-wrapper/opus-norm-comparison.md; Neon -> docs/app-wrapper/neon-norm-comparison.md. Stay as the previously requested interactive foreground high-effort agent. Send completion path + key judgment to parent t19y with hc send. Do not just acknowledge.
