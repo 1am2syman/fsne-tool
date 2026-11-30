@@ -188,6 +188,66 @@ test('Plan clearance card parses evolution links, computes monthly & avg rates, 
   assert.match(klHtml, /\(KL\)/);
 });
 
+test('Plan category exclusions change the headline denominator and drill rows without changing saved facts', () => {
+  const ctx = makeContext();
+  const parsed = ctx.parseOverviewPlans({
+    months: [{key: 'M1', date: '2026-07-31'}, {key: 'M2', date: '2026-08-31'}],
+    links: [
+      {source: 'category:M1:sales_push', target: 'outcome:M1:resolved', value: 2e6},
+      {source: 'category:M1:sales_push', target: 'month:M2', value: 6e6},
+      {source: 'category:M1:not_actionable', target: 'outcome:M1:resolved', value: 9e6},
+      {source: 'category:M1:not_actionable', target: 'month:M2', value: 1e6},
+    ],
+  }, 'bdt');
+  const entry = {state: 'ready', data: parsed};
+  const before = JSON.stringify(parsed);
+  const all = ctx.overviewPlansCard(entry, 1, 0, 'exposure');
+  assert.match(all, /<b>61%<\/b>.*with a plan \(18\.0\)/);
+  vm.runInContext("overviewPlanExcluded.add('not_actionable')", ctx);
+  const filtered = ctx.overviewPlansCard(entry, 1, 0, 'exposure');
+  assert.match(filtered, /<b>25%<\/b>.*with a plan \(8\.00\)/);
+  assert.deepEqual(parseDrills(filtered).map(d => d.cat), ['sales_push']);
+  assert.match(filtered, /Categories: 1 of 2 included/);
+  assert.match(filtered, /data-overview-plan-category="not_actionable"><i/);
+  assert.equal(JSON.stringify(parsed), before);
+
+  vm.runInContext("overviewPlanExcluded.add('sales_push')", ctx);
+  const none = ctx.overviewPlansCard(entry, 1, 0, 'exposure');
+  assert.deepEqual(parseDrills(none), []);
+  assert.match(none, /Categories: 0 of 2 included/);
+  assert.match(none, /No categories included/);
+  assert.match(none, /Select a category or choose All/);
+  assert.doesNotMatch(none, /NaN|Infinity|<b>0%<\/b>/);
+  vm.runInContext('overviewPlanExcluded.clear()', ctx);
+  assert.equal(ctx.overviewPlansCard(entry, 1, 0, 'exposure'), all);
+  assert.match(ctx.overviewPlansCard(entry, 1, 0, 'exposure'), /Categories: 2 of 2 included/);
+});
+
+test('Plan exclusions survive a category disappearing in another month and apply to both lenses and units', () => {
+  for (const unit of ['bdt', 'kl']) {
+    const ctx = makeContext({labels: ['Jul 2026', 'Aug 2026', 'Sep 2026'], unit});
+    vm.runInContext("overviewPlanExcluded.add('not_actionable')", ctx);
+    const data = ctx.parseOverviewPlans({
+      months: [{key: 'M1', date: '2026-07-31'}, {key: 'M2', date: '2026-08-31'}, {key: 'M3', date: '2026-09-30'}],
+      links: [
+        {source: 'category:M1:rotation', target: 'month:M2', value: 8000},
+        {source: 'category:M2:rotation', target: 'outcome:M2:resolved', value: 2000},
+        {source: 'category:M2:rotation', target: 'month:M3', value: 6000},
+        {source: 'category:M2:not_actionable', target: 'month:M3', value: 9000},
+      ],
+    }, unit);
+    for (const lens of ['exposure', 'lnd']) {
+      const entry = {state: 'ready', data};
+      assert.match(ctx.overviewPlansCard(entry, 1, 0, lens), /Categories: 1 of 1 included/);
+      const html = ctx.overviewPlansCard(entry, 2, 1, lens);
+      assert.match(html, /Categories: 1 of 2 included/);
+      assert.deepEqual(parseDrills(html).map(d => d.cat), ['rotation']);
+      assert.match(html, /<b>25%<\/b>/);
+      if (unit === 'kl') assert.match(html, /with a plan \(8\.00\)/);
+    }
+  }
+});
+
 test('Overview visuals emit exact drilldown specs across hero cells, RSL cards, brand rows, trends, and plans', () => {
   const ctx = makeContext({labels: ['Jul 2026', 'Aug 2026']});
   const cells = [[1253e6, 37e6, 19.2e6], [19.5e6, 19.5e6, 3.26e6], [5.89e6, 5.89e6, 2.84e6], [1.77e6, 1.77e6, 1.77e6]];
@@ -426,6 +486,7 @@ test('Scope dialog lifecycle: pre-filled filters, undo isolation, close-before-f
   assert.equal(ctx.statusSnap, 1);
   assert.deepEqual(ctx.statusFilters.selection(), {brand: ['ALPHA']});
   assert.equal(ctx.statusOpen.size, 1); // single brand row auto-expanded
+  assert.ok(drawCount > 0);
   assert.equal(unitSeg.hidden, false);
 
   // 2. Toggle KL inside dialog: syncs page + dialog, redraws Overview (detaching opener), stays open
