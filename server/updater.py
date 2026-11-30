@@ -196,16 +196,24 @@ class AppControl:
                   "port": self.config.port, "host": self.config.host, "instance": self.instance,
                   "runsDir": str(self.runs_dir), "historyDir": str(self.history_dir)}
         (job / "config.json").write_text(json.dumps(config, ensure_ascii=True), encoding="utf-8")
+        # A shortcut's PATH need not include Windows PowerShell's subdirectory.
+        powershell = "powershell.exe"
+        if windows := os.environ.get("SYSTEMROOT"):
+            powershell = str(Path(windows) / "System32/WindowsPowerShell/v1.0/powershell.exe")
         proc = None
         ready = False
         try:
             with (job / "helper.log").open("wb") as log:
-                proc = subprocess.Popen(
-                    ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(job / "update.ps1")],
-                    cwd=job, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                    # CREATE_NO_WINDOW + CREATE_NEW_PROCESS_GROUP survives backend exit.
-                    creationflags=0x08000200 if os.name == "nt" else 0,
-                )
+                try:
+                    proc = subprocess.Popen(
+                        [powershell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(job / "update.ps1")],
+                        cwd=job, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                        # CREATE_NO_WINDOW + CREATE_NEW_PROCESS_GROUP survives backend exit.
+                        creationflags=0x08000200 if os.name == "nt" else 0,
+                    )
+                except OSError as exc:
+                    log.write(f"Could not start Windows PowerShell: {exc}\n".encode())
+                    raise
             deadline = time.monotonic() + 10
             while time.monotonic() < deadline:
                 if (job / "ready").exists():
@@ -215,14 +223,14 @@ class AppControl:
                     break
                 time.sleep(0.05)
         except OSError as exc:
-            raise UpdateError("Could not start the updater. FSNE is still open; quit and run update.bat instead.") from exc
+            raise UpdateError(f"Could not start the updater: {exc}. FSNE is still open. Update logs: {job}") from exc
         finally:
             # A failed handshake must never leave an armed helper behind for a later Quit.
             if proc is not None and not ready:
                 if proc.poll() is None:
                     proc.kill()
                 proc.wait(timeout=5)
-        raise UpdateError("The updater did not become ready. FSNE is still open; quit and run update.bat instead.")
+        raise UpdateError(f"The updater did not become ready. FSNE is still open. Update logs: {job}")
 
 
 def verify_update() -> None:
