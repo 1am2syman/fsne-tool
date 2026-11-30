@@ -4,6 +4,8 @@ pushd "%~dp0"
 if errorlevel 1 goto folder_error
 
 if not exist "runtime\windows-x64\python.exe" goto runtime_error
+rem Best effort: create the FSNE Desktop/Start shortcuts if they are missing or stale; never block starting.
+"runtime\windows-x64\python.exe" -B -m desktop.registration --register >nul 2>&1
 "runtime\windows-x64\python.exe" -B "start.py" --port 8770 --open-browser %*
 set "FSNE_EXIT=%errorlevel%"
 popd
