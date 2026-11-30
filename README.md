@@ -92,7 +92,7 @@ In **brand-status** and **town-status**, **Exposure** mode treats each cell as 1
 
 The status tables are built to scroll smoothly on slow machines. Their rows have no hover highlight, the RSL bars and the Exposure-mode L&D segment are drawn as cell backgrounds rather than layered elements, and the cell tooltip pauses while the table scrolls and returns on the next pointer movement. Keep new cell decorations as backgrounds of the value cell: positioned children in every cell make each scroll frame re-test thousands of boxes under the pointer.
 
-In **rescue**, **rebalance** and **loading-watch**, right-click an **Exposure** or **LND FC** cell and choose **Show evolution**. The chart carries the row scope, units, report date and the report’s RSL group (3M–6M, 6M–10M or >10M). The same action works on Exposure/LND RSL cells and totals in **brand-status** and **town-status**. Within the Sankey, right-click a category or band and choose **Show RSL evolution**, or right-click an RSL group or band and choose **Show category evolution**. You can drill further within either selected view; **Back** restores the preceding graph, and Close returns to the report. Keyboard menus use **Shift+F10**. Any node or band also offers **Show data**, a full-screen brand-status view (Brand → Parent → Town by default, reorderable) limited to the rows behind that selection, at that node's snapshot month and scaled to the traced amount; see `docs/inventory-evolution.md`.
+In **rescue**, **rebalance** and **loading-watch**, right-click an **Exposure** or **LND FC** cell and choose **Show evolution**. The chart carries the row scope, units, report date and the report’s RSL group (3M–6M, 6M–10M or >10M). The same action works on Stock, Exposure and LND RSL cells and totals in **brand-status** and **town-status**. Stock opens closing-stock evolution by RSL, preserving Good stock and Unclassified within the selected categories; totals retain the selected RSL groups. Within the Sankey, right-click a category or band and choose **Show RSL evolution**, or right-click an RSL group or band and choose **Show category evolution**. You can drill further within either selected view; **Back** restores the preceding graph, and Close returns to the report. Keyboard menus use **Shift+F10**. Any node or band also offers **Show data**, a full-screen brand-status view (Brand → Parent → Town by default, reorderable) limited to the rows behind that selection, at that node's snapshot month and scaled to the traced amount; see `docs/inventory-evolution.md`.
 
 Evolution reads frozen snapshots, so its endpoint can differ from a report forecast refreshed from current rates. See [Inventory evolution](docs/inventory-evolution.md) for scopes, lenses, units, CSV export, API routes, caching and validation.
 
@@ -102,6 +102,12 @@ The server binds to localhost. Large HTML dashboards are gzip-compressed when th
 
 Press `[` or choose **Collapse** to shrink the sidebar to its icon rail; the width stays fixed and the choice is remembered. The collapsed rail keeps the main report shortcuts under **Reports**: **O** overview, **S** total-stock-movement, **T** town-status, **B** brand-status, a Sankey icon for inventory-evolution and **N** not-actionables. Other reports and action plans are reachable from the expanded sidebar.
 
+## BDT display units
+
+Every monetary report has a **BDT / KL** switch. Selecting BDT reveals a **Cr / Lac** child toggle inside the selected BDT segment: 1 Cr = 10,000,000 BDT and 1 Lac = 100,000 BDT. Cr is the default; the browser remembers your choice across reports, chart overlays and reloads. Selecting KL hides the sub-toggle and retains the BDT preference for when you switch back. Sales-push quantities remain in KL.
+
+The setting changes displayed amounts, chart axes, tooltips and unit labels. Saved calculations, prices, percentages, DOH and filter thresholds retain their original values. Report CSV files retain base BDT/KL columns; inventory-evolution CSV follows the selected display scale with an explicit `amount_cr_bdt`, `amount_lac_bdt` or `amount_kl` column.
+
 ## Report filters
 
 Detailed reports use three connected value filters: **Brand**, **Parent SKU**, and **Town**. Open a dropdown, search names or parent codes, and check the values to include. **(Select All)** toggles the displayed values; during search it applies to the search results. **Add current selection to filter** combines search results with the previous selection. **OK** applies changes; **Cancel**, Escape or clicking outside discards them. An empty selection cannot be applied. Use **Clear filter from…** for one field or the × button to clear the three fields.
@@ -110,7 +116,7 @@ Values within a field combine with OR; fields combine with AND. Each dropdown of
 
 In **total-stock-movement**, **Mitigation category** is a searchable checkbox dropdown of saved mitigation statuses, including **(Blanks)** for unlabelled stock. It combines with Brand, Parent SKU, Town and RSL; totals, the waterfall, quick filter and CSV follow the selection in both units. Each comparison assigns surviving batches to their later-month status and exited batches to their opening status, so changing a status alone does not create a reduction or new inclusion. Existing completed runs acquire this filter from their private snapshots on first load after restarting the server.
 
-In **total-stock-movement**, **Total stock** replaces percentages in the earlier-month columns with saved closing stock amounts in M BDT or KL. The table layout, latest-month breakdown, stock overview and reduction average stay the same. Amounts follow the existing filters and parent expansion.
+In **total-stock-movement**, **Total stock** replaces percentages in the earlier-month columns with saved closing stock amounts in the selected Cr/Lac BDT scale or KL. The table layout, latest-month breakdown, stock overview and reduction average stay the same. Amounts follow the existing filters and parent expansion.
 
 Town-level stock movement and action-plan cohort projections are derived from saved snapshots. Opening an older completed run adds these derived fields without changing its frozen report calculations or prices. After updating, restart the app server and refresh the browser to load both the filter data support and the new controls.
 
@@ -237,7 +243,7 @@ uv run --with pytest python -m pytest -q tests/test_fsne_month.py tests/test_for
 uv run python -m unittest tests.test_saved_report_cache tests.test_history_parquet -v
 uv run python -m unittest tests.test_action_plans -v
 POLARS_MAX_THREADS=2 uv run python -m pytest tests/test_filter_data.py tests/test_movement.py tests/test_server.py -q
-node --unhandled-rejections=strict --test tests/overview.test.cjs tests/report_filters.test.cjs tests/quick_filter.test.cjs tests/doh_summary.test.cjs tests/status_cells.test.cjs tests/stock_categories.test.cjs tests/evolution_page.test.cjs tests/evolution_layout.test.cjs
+node --unhandled-rejections=strict --test tests/bdt_units.test.cjs tests/overview.test.cjs tests/report_filters.test.cjs tests/quick_filter.test.cjs tests/doh_summary.test.cjs tests/status_cells.test.cjs tests/stock_categories.test.cjs tests/evolution_page.test.cjs tests/evolution_layout.test.cjs
 uvx ruff check src tests ui server
 uvx pyright --project pyrightconfig.json
 ```

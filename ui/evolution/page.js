@@ -14,7 +14,7 @@
     { id: 'rsl', key: 'rsl_group_total_closing_stock_bdt', short: 'RSL', label: 'RSL Group — Total Closing Stock', dimension: 'rsl_group', policy: 'included' },
     { id: 'cohort', key: 'over_10m_exposure_cohort_bdt', short: '>10M cohort', label: 'Exposure Originating in >10M Cohort', dimension: 'mitigation_category', policy: 'excluded' },
   ];
-  const state = { lens: 'exposure', unit: 'bdt', hide10: false, gap: GAP.start, asOf: null, reportUnits: false };
+  const state = { lens: 'exposure', unit: 'bdt', hide10: false, gap: GAP.start, asOf: null, bdtScale: 'cr' };
   const cache = new Map();
   const filters = { town: [], parent: [], material: [], brand: [], rsl: [], category: [] };
   let reportScope = {}, filterSeq = 0, materialLabels = {};
@@ -44,6 +44,8 @@
     return { ...base, key: `selected_${rsl ? 'rsl' : 'category'}_${base.key}`, dimension: drill.dimension,
       label: `${base.id === 'rsl' ? 'Closing stock' : base.short} — Selected ${rsl ? 'RSL' : 'category'} evolution` };
   };
+  const displayUnit = payload => state.unit === 'kl' ? { div: payload.unit_div, label: payload.unit_label }
+    : { div: state.bdtScale === 'lac' ? 1e5 : 1e7, label: state.bdtScale === 'lac' ? 'Lac BDT' : 'Cr BDT' };
   const refHeight = () => Math.max(760, Math.floor(Math.min(innerHeight * 0.84, 920) * 64) / 64);
   const clampGap = (v) => Math.max(GAP.min, Math.min(GAP.max, Math.round(+v || GAP.start)));
 
@@ -256,7 +258,7 @@
     DATASETS.default_metric = lens.key;
     Object.assign(host, {
       layoutHeight: refHeight(),
-      unit: state.reportUnits && state.unit === 'bdt' ? { div: 1e6, label: 'M BDT' } : { div: payload.unit_div, label: payload.unit_label },
+      unit: displayUnit(payload),
       includeOver10: Boolean(drill) || !state.hide10, spacing: state.gap,
       drillDepth: drill ? drill.path.length : 0,
     });
@@ -364,10 +366,18 @@
     if (mySeq === lockSeq) syncSelection();
   }
 
-  function setUnit(unit) {
-    if (unit === state.unit) return;
+  function setUnit(unit, bdtScale = state.bdtScale) {
+    if (unit === state.unit && bdtScale === state.bdtScale) return;
+    const scaleOnly = unit === state.unit;
     state.unit = unit;
-    if (mounted && env) { clearLock(); draw(); }
+    state.bdtScale = bdtScale === 'lac' ? 'lac' : 'cr';
+    if (mounted && env) {
+      if (scaleOnly && current) {
+        host.unit = displayUnit(current.payload);
+        keepingLock(() => ctrl.render());
+        drawNote(current.payload);
+      } else { clearLock(); draw(); }
+    }
   }
 
   function clearLock() {
@@ -383,7 +393,7 @@
     const digits = state.unit === 'kl' ? 6 : 9;
     const quote = (v) => (/[",\n]/.test(v) ? '"' + String(v).replace(/"/g, '""') + '"' : v);
     const months = new Map(data.nodes.map((n) => [n.id, n.month || '']));
-    const header = ['lens', 'unit', ...Object.keys(filters).map(key => key + '_filter'), 'as_of', 'selection_id', 'selection_month', 'selection_path', 'month', 'source_id', 'source', 'target_id', 'target', state.unit === 'kl' ? 'amount_kl' : state.reportUnits ? 'amount_m_bdt' : 'amount_cr_bdt'];
+    const header = ['lens', 'unit', ...Object.keys(filters).map(key => key + '_filter'), 'as_of', 'selection_id', 'selection_month', 'selection_path', 'month', 'source_id', 'source', 'target_id', 'target', state.unit === 'kl' ? 'amount_kl' : state.bdtScale === 'lac' ? 'amount_lac_bdt' : 'amount_cr_bdt'];
     const lines = [header.join(',')].concat(data.links.map((l) => [
       activeLens().label, state.unit, ...Object.entries(filters).map(([key, values]) => drill && key === 'rsl' ? 'All (selection anchored in ' + (values.join('; ') || 'All') + ')' : values.join('; ') || 'All'), state.asOf || '', current.payload.selection?.id || '', current.payload.selection?.date || '', drill ? JSON.stringify(drill.path) : '', months.get(l.source) || months.get(l.target), l.source, labels.get(l.source), l.target, labels.get(l.target), (l.value / host.unit.div).toFixed(digits),
     ].map(quote).join(',')));
@@ -497,7 +507,7 @@
     ++seq;
     drill = structuredClone(scope.drill || null);
     clearLock();
-    ['lens', 'unit', 'hide10', 'gap', 'asOf', 'reportUnits'].forEach(key => { state[key] = scope[key]; });
+    ['lens', 'unit', 'hide10', 'gap', 'asOf'].forEach(key => { state[key] = scope[key]; });
     reportScope = structuredClone(scope.bounds || {});
     Object.keys(filters).forEach(key => { filters[key] = [...(scope.filters[key] || [])]; });
     loadFilters();
@@ -514,6 +524,7 @@
       if (options.scope) restoreScope({ ...state, hide10: false, ...options.scope, bounds: options.scope.filters || {} });
       else loadFilters();
       state.unit = options.unit || state.unit;
+      state.bdtScale = options.bdtScale === 'lac' ? 'lac' : 'cr';
       updateFilterLabels();
       $('#evTip').style.opacity = 0;
       return draw();

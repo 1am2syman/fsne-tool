@@ -689,8 +689,9 @@ tbody td.hmc:hover .hm{filter:brightness(.95)}
 .rh-crumb svg{width:13px;height:13px}
 .rh h1{flex:none;font:400 23px/1 var(--serif);letter-spacing:-.015em;white-space:nowrap}
 .rh-range{flex:none;padding:2px 6px;border-radius:5px;background:var(--sunken);color:var(--ink2);font:500 11px var(--mono)}
-.rh-end{flex:none;margin-left:auto;display:flex;align-items:center;gap:10px}
-.rh-meta{color:var(--ink3);font-size:12px;white-space:nowrap}
+.rh-end{flex:0 1 auto;min-width:0;margin-left:auto;display:flex;align-items:center;gap:10px}
+.rh-end>:not(.rh-meta){flex:none}
+.rh-meta{min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--ink3);font-size:12px;white-space:nowrap}
 /* Plan flag: one sentence from the server, styled in parts. Clipped parts stay in the text but take no room. */
 #planFlag{--tone:var(--warn);flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink3);font-size:12px;line-height:22px}
 #planFlag[data-state=plan_uploaded]{--tone:var(--accent)}
@@ -797,6 +798,10 @@ tbody td.hmc:hover .hm{filter:brightness(.95)}
 #unitTools{display:flex;align-items:center;gap:6px}
 #unitTools[hidden]{display:none}
 #unitTools>.l{font-size:12px;color:var(--ink3)}
+.bdt-scale[hidden]{display:none}
+.bdt-option{display:inline-flex;align-items:center;height:24px;border:1px solid transparent;border-radius:6px}
+.bdt-option[data-active=true]{background:var(--seg-pill-bg);border-color:rgba(18,21,40,.1);box-shadow:var(--seg-pill-shadow)}
+.bdt-scale{display:inline-flex;align-items:center;gap:1px;flex:none;margin-right:2px;padding:1px;border-radius:4px;background:var(--seg-track)}
 :is(#reportUnit,#overviewMonths,.ov-bd-seg,.ov-pl-seg,#scopeDialogUnit){gap:2px;padding:2px;border:1px solid var(--seg-track-border);border-radius:8px;background:var(--seg-track);box-shadow:var(--seg-track-shadow)}
 :is(#reportUnit,#overviewMonths,.ov-bd-seg,.ov-pl-seg,#scopeDialogUnit) button{min-width:0;height:24px;padding:0 10px;border:1px solid transparent;border-radius:6px;color:var(--ink2);font-size:12px;font-weight:500}
 :is(#reportUnit,#overviewMonths,.ov-bd-seg,.ov-pl-seg,#scopeDialogUnit) button:hover{background:none;color:var(--ink)}
@@ -804,6 +809,9 @@ tbody td.hmc:hover .hm{filter:brightness(.95)}
 [data-theme=dark] :is(#reportUnit,#overviewMonths,.ov-bd-seg,.ov-pl-seg,#scopeDialogUnit) button[aria-pressed=true]{border-color:rgba(255,255,255,.08)}
 :is(#reportUnit,#overviewMonths,.ov-bd-seg,.ov-pl-seg,#scopeDialogUnit) button:focus-visible{outline:none;box-shadow:var(--ring)}
 :is(#overviewMonths,.ov-bd-seg,.ov-pl-seg) button:disabled{opacity:.4;cursor:default}
+:is(#reportUnit,#mvUnit,#scopeDialogUnit,#evoDialogUnit) .bdt-option>[data-unit]{height:22px;background:none;border-color:transparent;box-shadow:none}
+:is(#reportUnit,#mvUnit,#scopeDialogUnit,#evoDialogUnit) .bdt-option>[data-unit]:focus-visible{box-shadow:var(--ring)}
+:is(#reportUnit,#mvUnit,#scopeDialogUnit,#evoDialogUnit) .bdt-scale button{min-width:0;height:18px;padding:0 5px;border-radius:3px;font-size:10px}
 /* Notes: matching 30px sculpted toolbar button with popover. */
 .movement-notes{position:relative;flex:none}
 .movement-notes>summary{list-style:none;display:inline-flex;align-items:center;gap:6px;height:var(--h);padding:0 10px;border-radius:8px;border:1px solid var(--btn-sec-border);border-bottom-color:var(--btn-sec-border-b);background:var(--btn-sec-bg);box-shadow:var(--btn-sec-shadow);color:var(--ink);font-weight:550;white-space:nowrap;cursor:pointer;transition:all .14s}
@@ -1788,7 +1796,7 @@ button.doh-value:focus-visible{outline:2px solid var(--accent);outline-offset:3p
     <div class="rh-end">
       <span class="rh-meta"><span id="reportIdentity"><!--REPORT_IDENTITY-->Sample</span><span id="repSep"> · </span><span id="repRun"><!--REPORT_SNAPSHOT--></span><span id="repDate" hidden></span></span>
       <div class="seg" id="overviewMonths" role="group" aria-label="Month"></div>
-      <div id="unitTools"><span class="l" id="unitLabel">Display</span><div class="seg" id="reportUnit" role="group" aria-label="Report unit"><button type="button" data-unit="bdt" aria-label="Value in million BDT" title="Value in million BDT" aria-pressed="true">BDT</button><button type="button" data-unit="kl" aria-label="Volume in KL" title="Volume in KL" aria-pressed="false">KL</button></div></div>
+      <div id="unitTools"><span class="l" id="unitLabel">Display</span><div class="seg" id="reportUnit" role="group" aria-label="Report unit"><button type="button" data-unit="bdt" aria-label="Value in BDT" title="Value in BDT" aria-pressed="true">BDT</button><button type="button" data-unit="kl" aria-label="Volume in KL" title="Volume in KL" aria-pressed="false">KL</button></div></div>
       <button class="btn" id="qfGuideBtn" type="button" aria-haspopup="dialog" aria-expanded="false" title="Quick filter guide (?)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16l-6 7.5V19l-4 1.5v-8z"/></svg>Quick filter<kbd>?</kbd></button>
       <button class="btn" id="exportBtn"><svg viewBox="0 0 24 24"><path d="M12 4v11m0 0l-4-4m4 4l4-4M5 19h14"/></svg>Export CSV</button>
     </div>
@@ -1879,7 +1887,7 @@ button.doh-value:focus-visible{outline:2px solid var(--accent);outline-offset:3p
         <div class="mb"><button aria-pressed="false" data-m="stock">Total stock</button></div>
       </div>
       <i class="vr" aria-hidden="true"></i>
-      <div class="seg" id="mSize" aria-label="Brand size"><button aria-pressed="true" data-s="0">All brands</button><button aria-pressed="false" data-s="500000">Stock ≥ 0.5M</button></div>
+      <div class="seg" id="mSize" aria-label="Brand size"><button aria-pressed="true" data-s="0">All brands</button><button aria-pressed="false" data-s="500000">Stock ≥ 0.05 Cr BDT</button></div>
       <details class="ms" id="mRsl"><summary class="btn" id="mRslLbl" aria-label="Filter by remaining shelf life">RSL: All</summary><div class="ms-pop" id="mRslPop"></div></details>
       <i class="vr" aria-hidden="true"></i>
       <select id="mSort" aria-label="Sort brands" class="btn">
@@ -1887,7 +1895,7 @@ button.doh-value:focus-visible{outline:2px solid var(--accent);outline-offset:3p
         <option value="grow:-1">Stock growth · most first</option><option value="brand:1">Brand A–Z</option></select>
       <span class="sp"></span>
       <span class="meta scale" id="mScale"></span>
-      <details class="movement-notes"><summary title="Notes · amounts in M BDT">Notes</summary><div class="note" id="mNote"></div></details>
+      <details class="movement-notes"><summary title="Notes · amounts in Cr BDT">Notes</summary><div class="note" id="mNote"></div></details>
     </div>
     <div data-sheet="mT"></div>
   </div>
@@ -1905,7 +1913,7 @@ button.doh-value:focus-visible{outline:2px solid var(--accent);outline-offset:3p
       <button class="btn primary" id="rNotesBtn" type="button" title="Note new action plans for batches without a last-month plan">New plans<b id="rNotesN"></b></button>
       <span class="sp"></span>
       <span class="meta" id="rCount"></span>
-      <details class="movement-notes"><summary title="Notes · amounts in M BDT">Notes</summary><div class="note" id="rcNote"></div></details>
+      <details class="movement-notes"><summary title="Notes · amounts in Cr BDT">Notes</summary><div class="note" id="rcNote"></div></details>
     </div>
     <div data-sheet="rT"></div>
     </div>
@@ -1920,7 +1928,7 @@ button.doh-value:focus-visible{outline:2px solid var(--accent);outline-offset:3p
         <select class="btn" id="naRsl" aria-label="Not-actionables RSL"></select>
         <select class="btn" id="naSort" aria-label="Sort not-actionables"><option value="stock:-1">Stock · high to low</option><option value="stock:1">Stock · low to high</option><option value="n:-1">Batches · most first</option><option value="name:1">A–Z</option></select>
         <span class="sp"></span><span class="meta" id="naCount" aria-live="polite"></span>
-        <details class="movement-notes"><summary>Notes</summary><div class="note"><span>Only batches marked Not actionable in the selected month's snapshot, across every RSL band.</span><span>Pre-action plan view uses carried statuses. Accepted action plans replace them; Final view uses the settled snapshot.</span><span>Stock retains the saved month's quantities and prices. BDT amounts are in millions.</span><span>Brand → Parent SKU → Town → Batch. Batch rows show their actual SKU; select a cell to read its full text in the formula bar.</span><span>Table totals and CSV follow Brand, Parent SKU, Town and RSL filters.</span><span>CSV exports matching batches, stock in both units and their saved status and remarks.</span></div></details>
+        <details class="movement-notes"><summary>Notes</summary><div class="note"><span>Only batches marked Not actionable in the selected month's snapshot, across every RSL band.</span><span>Pre-action plan view uses carried statuses. Accepted action plans replace them; Final view uses the settled snapshot.</span><span>Stock retains the saved month's quantities and prices. BDT amounts follow the Cr/Lac display setting.</span><span>Brand → Parent SKU → Town → Batch. Batch rows show their actual SKU; select a cell to read its full text in the formula bar.</span><span>Table totals and CSV follow Brand, Parent SKU, Town and RSL filters.</span><span>CSV exports matching batches, stock in both units and their saved status and remarks.</span></div></details>
       </div>
       <div data-sheet="naT"></div>
     </div>
@@ -1937,7 +1945,7 @@ button.doh-value:focus-visible{outline:2px solid var(--accent);outline-offset:3p
       <select id="sSort" class="btn" aria-label="Sort towns"><option value="total:-1">Selected metric · high to low</option><option value="total:1">Selected metric · low to high</option><option value="name:1">Town A–Z</option></select>
       <span class="sp"></span>
       <span class="meta" id="sCount"></span>
-      <details class="movement-notes"><summary title="Notes · amounts in M BDT">Notes</summary><div class="note"><span id="sScopeNote" hidden></span><span id="sCategoryNote">All stock categories · latest saved snapshot each month</span><span id="sHierarchyNote">▸ Town → Brand → Parent</span><span>Exposure: each cell is 100% of its exposure, shown in light red; its red portion is LND ÷ that cell’s exposure. &lt;3M stays unshaded. LND mode shows plain values. Stock mode keeps its RSL colours.</span><span>RSL group filters hide deselected columns. Totals, percentages, trends, monthly charts and DOH use only selected RSL groups.</span><span>In Stock mode only, each &gt;10M bar represents 100% of its stock: light red tail = Exposure, dark red tip = LND, both divided by that cell’s stock. Hover for values and denominators.</span><span>Click a value or trend for monthly RSL history</span></div></details>
+      <details class="movement-notes"><summary title="Notes · amounts in Cr BDT">Notes</summary><div class="note"><span id="sScopeNote" hidden></span><span id="sCategoryNote">All stock categories · latest saved snapshot each month</span><span id="sHierarchyNote">▸ Town → Brand → Parent</span><span>Exposure: each cell is 100% of its exposure, shown in light red; its red portion is LND ÷ that cell’s exposure. &lt;3M stays unshaded. LND mode shows plain values. Stock mode keeps its RSL colours.</span><span>RSL group filters hide deselected columns. Totals, percentages, trends, monthly charts and DOH use only selected RSL groups.</span><span>In Stock mode only, each &gt;10M bar represents 100% of its stock: light red tail = Exposure, dark red tip = LND, both divided by that cell’s stock. Hover for values and denominators.</span><span>Click a value or trend for monthly RSL history</span></div></details>
     </div>
     <div data-sheet="sT"></div>
   </div>
@@ -1950,7 +1958,7 @@ button.doh-value:focus-visible{outline:2px solid var(--accent);outline-offset:3p
   <div class="sheetm mvsheet" role="dialog" aria-modal="true" aria-labelledby="mvTitle">
     <header>
       <div class="mv-head-left"><div class="mv-eyebrow" id="mvEyebrow"></div><h2 id="mvTitle"></h2><p class="lead" id="mvSub"></p></div>
-      <div class="mv-head-right"><div class="mv-unit-seg" id="mvUnit" role="group" aria-label="Chart unit"><button type="button" data-unit="bdt" aria-pressed="true">M BDT</button><button type="button" data-unit="kl" aria-pressed="false">KL</button></div><button class="btn sm ghost" data-mvclose aria-label="Close" id="mvClose">✕</button></div>
+      <div class="mv-head-right"><div class="mv-unit-seg" id="mvUnit" role="group" aria-label="Chart unit"><button type="button" data-unit="bdt" aria-pressed="true">BDT</button><button type="button" data-unit="kl" aria-pressed="false">KL</button></div><button class="btn sm ghost" data-mvclose aria-label="Close" id="mvClose">✕</button></div>
     </header>
     <div id="mvBody"></div><div id="mvFoot"></div>
   </div>
@@ -1986,11 +1994,11 @@ button.doh-value:focus-visible{outline:2px solid var(--accent);outline-offset:3p
 </div>
 <div id="reportEvolutionMenu" role="menu" aria-label="Cell actions" hidden><button type="button" role="menuitem" id="showCellEvolution">Show evolution</button></div>
 <dialog id="scopeDialog" aria-labelledby="scopeDialogTitle" aria-describedby="scopeDialogScope">
-  <header class="evo-dialog-head"><div><h2 id="scopeDialogTitle">Show data</h2><p id="scopeDialogScope"></p></div><span class="sp"></span><div class="scope-dialog-actions"><div class="seg" id="scopeDialogUnit" role="group" aria-label="Report unit" hidden><button type="button" data-unit="bdt" aria-label="Value in million BDT" title="Value in million BDT" aria-pressed="true">BDT</button><button type="button" data-unit="kl" aria-label="Volume in KL" title="Volume in KL" aria-pressed="false">KL</button></div><button class="btn" id="scopeDialogClose" type="button" aria-label="Close data view">Back to chart</button></div></header>
+  <header class="evo-dialog-head"><div><h2 id="scopeDialogTitle">Show data</h2><p id="scopeDialogScope"></p></div><span class="sp"></span><div class="scope-dialog-actions"><div class="seg" id="scopeDialogUnit" role="group" aria-label="Report unit" hidden><button type="button" data-unit="bdt" aria-label="Value in BDT" title="Value in BDT" aria-pressed="true">BDT</button><button type="button" data-unit="kl" aria-label="Volume in KL" title="Volume in KL" aria-pressed="false">KL</button></div><button class="btn" id="scopeDialogClose" type="button" aria-label="Close data view">Back to chart</button></div></header>
   <div id="scopeDialogBody"></div>
 </dialog>
 <dialog id="evoDialog" aria-labelledby="evoDialogTitle" aria-describedby="evoDialogScope">
-  <header class="evo-dialog-head"><div><h2 id="evoDialogTitle">Inventory evolution</h2><p id="evoDialogScope"></p></div><span class="sp"></span><button class="btn" id="evoDialogExport" type="button">Export CSV</button><button class="btn" id="evoDialogClose" type="button" aria-label="Close inventory evolution">Back to report</button></header>
+  <header class="evo-dialog-head"><div><h2 id="evoDialogTitle">Inventory evolution</h2><p id="evoDialogScope"></p></div><span class="sp"></span><div class="seg" id="evoDialogUnit" role="group" aria-label="Evolution unit"><button type="button" data-unit="bdt" aria-pressed="true">BDT</button><button type="button" data-unit="kl" aria-pressed="false">KL</button></div><button class="btn" id="evoDialogExport" type="button">Export CSV</button><button class="btn" id="evoDialogClose" type="button" aria-label="Close inventory evolution">Back to report</button></header>
   <div id="evoDialogBody"></div>
 </dialog>
 <div class="toast" id="toast" role="status"></div>
@@ -2019,10 +2027,35 @@ Object.defineProperty(Element.prototype,'html',{set(h){const r=document.createRa
   fr.querySelectorAll('*').forEach(n=>[...n.attributes].forEach(a=>/^on/i.test(a.name)&&n.removeAttribute(a.name)));this.replaceChildren(fr)}});
 $$('[data-sheet]').forEach(el=>{el.className='sheet';el.html=`<div class="fx"><span class="nb">A1</span><span class="fi">ƒx</span><span class="fv"></span></div><div class="tw" tabindex="0"><table id="${el.dataset.sheet}"><thead></thead><tbody></tbody><tfoot></tfoot></table></div>`});
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
-let reportUnit='bdt';
-const unitLabel=()=>reportUnit==='bdt'?'M BDT':'KL', unitDivisor=()=>reportUnit==='bdt'?1e6:1;
+let reportUnit='bdt',bdtScale=localStorage.fsneBdtScale==='lac'?'lac':'cr';
+const bdtDivisor=()=>bdtScale==='lac'?1e5:1e7,bdtLabel=()=>bdtScale==='lac'?'Lac BDT':'Cr BDT';
+const unitLabel=()=>reportUnit==='bdt'?bdtLabel():'KL', unitDivisor=()=>reportUnit==='bdt'?bdtDivisor():1;
 const amount=(v,d=2)=>v==null?f(null):f(v/unitDivisor(),d);
 const f=(n,d=0)=>n==null?'<span style="color:var(--line2)">–</span>':Number(n).toLocaleString('en-US',{minimumFractionDigits:d,maximumFractionDigits:d});
+// Every monetary view shares one preference; frozen amounts always remain in base BDT.
+const unitControls='#reportUnit,#mvUnit,#scopeDialogUnit,#evoDialogUnit';
+$$(unitControls).forEach(control=>{
+  const bdt=control.querySelector('[data-unit="bdt"]'),option=document.createElement('div');option.className='bdt-option';
+  const scale=document.createElement('div');scale.className='bdt-scale';scale.dataset.for=control.id;
+  scale.setAttribute('role','group');scale.setAttribute('aria-label','BDT scale');
+  scale.html='<button type="button" data-bdt-scale="cr" title="Crore · 1 Cr = 10,000,000 BDT">Cr</button><button type="button" data-bdt-scale="lac" title="Lac · 1 Lac = 100,000 BDT">Lac</button>';
+  control.prepend(option);option.append(bdt,scale);
+  $$('button',scale).forEach(button=>button.onclick=()=>applyBdtScale(button.dataset.bdtScale));
+});
+function syncUnitControls(){
+  $$(unitControls).forEach(control=>{
+    control.querySelector('.bdt-option').dataset.active=String(reportUnit==='bdt');
+    $$('[data-unit]',control).forEach(b=>{
+      b.setAttribute('aria-pressed',String(b.dataset.unit===reportUnit));
+      if(b.dataset.unit==='bdt'){b.title='Value in '+bdtLabel();b.setAttribute('aria-label',b.title)}
+    });
+  });
+  $$('.bdt-scale').forEach(control=>{
+    control.hidden=reportUnit!=='bdt';
+    $$('button',control).forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.bdtScale===bdtScale)));
+  });
+}
+syncUnitControls();
 let tt;const toast=m=>{const t=$('#toast');t.textContent=m;t.classList.add('on');clearTimeout(tt);tt=setTimeout(()=>t.classList.remove('on'),2200)};
 
 /* shell */
@@ -2070,7 +2103,7 @@ function openEvolution(scope,onDrillChange){
     if(request!==evoRequest||(scope&&!$('#evoDialog').open))return;
     const evolution=window.FSNE.evolution;
     if(scope)evoPrevious=evolution.captureScope();
-    return evolution.open({showData:showScopedData,onDrillChange:onDrillChange||null,root:$('#evPanel'),unit:reportUnit,scope,parents:Object.fromEntries(SERIES.brands.flatMap(b=>(b.p||[]).map(p=>[String(p.c),p.d+' · '+p.c]))),api:path=>rcApi(RUN_ID?'runs/'+RUN_ID+'/'+path:path)});
+    return evolution.open({showData:showScopedData,onDrillChange:onDrillChange||null,root:$('#evPanel'),unit:reportUnit,bdtScale,scope,parents:Object.fromEntries(SERIES.brands.flatMap(b=>(b.p||[]).map(p=>[String(p.c),p.d+' · '+p.c]))),api:path=>rcApi(RUN_ID?'runs/'+RUN_ID+'/'+path:path)});
   }).catch(e=>{if(scope)$('#evoDialogScope').textContent='Could not load evolution: '+e.message;else toast(e.message)});
 }
 const ACTION_PLANS=['rescue','rebalance','loading-watch'];
@@ -2153,6 +2186,7 @@ function closeEvolutionMenu(restore=false){
 }
 function showEvolutionMenu(td,x,y){
   if(!evolutionCells.has(td))return;
+  statusTip.hidden=true;
   evoMenuCell=td;const menu=$('#reportEvolutionMenu');menu.hidden=false;
   menu.style.left=Math.max(8,Math.min(x,innerWidth-menu.offsetWidth-8))+'px';
   menu.style.top=Math.max(8,Math.min(y,innerHeight-menu.offsetHeight-8))+'px';
@@ -2181,12 +2215,12 @@ function openEvolutionDialog(scope,{title='Inventory evolution',subtitle='',clos
   $('#evoDialogScope').textContent=subtitle;
   $('#evoDialogClose').textContent=closeLabel;
   dialog.showModal();$('#evoDialogClose').focus({preventScroll:true});
-  openEvolution({...scope,reportUnits:true},onDrillChange);
+  openEvolution(scope,onDrillChange);
 }
 function showCellEvolution(){
   const scope=evolutionCells.get(evoMenuCell);if(!scope)return;
   const opener=evoMenuCell.closest('.tw');closeEvolutionMenu();
-  const measure=scope.lens==='lnd'?'LND FC':'Exposure';
+  const measure=scope.lens==='rsl'?'Closing stock':scope.lens==='lnd'?'LND FC':'Exposure';
   const subtitle=[measure,scope.label,scope.filters?.category?.join(' + '),scope.asOf,unitLabel()].filter(Boolean).join(' · ');
   openEvolutionDialog(scope,{title:'Inventory evolution',subtitle,closeLabel:'Back to report',opener});
 }
@@ -2241,7 +2275,7 @@ $$('#rslSeg button').forEach(c=>c.onclick=()=>{rsl=c.textContent;pg=0;$$('#rslSe
 function drawB(){
   const filtered=batchFilters.rows(),measures=batchFilters.active||rsl!=='All'?Object.fromEntries(['total_closing_stock','exposure','rotation_req','lnd_fc'].flatMap(k=>['bdt','kl'].map(u=>[k+'_'+u,filtered.reduce((s,r)=>s+(r[k+'_'+u]||0),0)]))):MEASURES;
   bcols.filter(c=>['stock','exposure','lnd'].includes(c.k)).forEach(c=>c.h=({stock:'Stock',exposure:'Exposure',lnd:'Liq. forecast'}[c.k])+' ('+unitLabel()+')');
-  $$('#r-batch .stat').forEach((el,i)=>{const stem=['total_closing_stock','exposure','rotation_req','lnd_fc'][i],other=reportUnit==='bdt'?'kl':'bdt';el.querySelector('.v').html=amount(measures[stem+'_'+reportUnit],1)+'<i>'+unitLabel()+'</i>';el.querySelector('.d').textContent=f(measures[stem+'_'+other]/(other==='bdt'?1e6:1),1)+' '+(other==='bdt'?'M BDT':'KL');el.title=[el.querySelector('small'),el.querySelector('.v'),el.querySelector('.d')].map(n=>n.textContent).join(' · ')});
+  $$('#r-batch .stat').forEach((el,i)=>{const stem=['total_closing_stock','exposure','rotation_req','lnd_fc'][i],other=reportUnit==='bdt'?'kl':'bdt';el.querySelector('.v').html=amount(measures[stem+'_'+reportUnit],1)+'<i>'+unitLabel()+'</i>';el.querySelector('.d').textContent=f(measures[stem+'_'+other]/(other==='bdt'?bdtDivisor():1),1)+' '+(other==='bdt'?bdtLabel():'KL');el.title=[el.querySelector('small'),el.querySelector('.v'),el.querySelector('.d')].map(n=>n.textContent).join(' · ')});
   const rows=filtered.map(r=>({...r,stock:r['total_closing_stock_'+reportUnit],exposure:r['exposure_'+reportUnit],lnd:r['lnd_fc_'+reportUnit]})).sort(cmp(bs.k,bs.d));
   table({t:'#bT',cols:bcols,rows:rows.slice(pg*PS,pg*PS+PS),sort:bs,onSort:k=>{bs=bs.k===k?{k,d:-bs.d}:{k,d:-1};drawB()},onSelect:(r,c)=>{if(bcols[c].k==='doh')openBatchDoh(r,$('#bT').closest('.tw'))}});
   $('#bCount').textContent=rows.length?`${pg*PS+1}–${Math.min(rows.length,pg*PS+PS)} of ${rows.length}`:'0 results';
@@ -2504,7 +2538,7 @@ function drawDetail(){
   const b0=B.find(x=>x.brand===sel.brand);if(!b0)return;
   const b=sel.code?b0.kids.find(k=>k.code===sel.code):b0;if(!b)return;
   const mv=$('#mv');mv.dataset.mode='waterfall';
-  $$('#mvUnit button').forEach(btn=>btn.setAttribute('aria-pressed',btn.dataset.unit===reportUnit));
+  $$('#mvUnit [data-unit]').forEach(btn=>btn.setAttribute('aria-pressed',btn.dataset.unit===reportUnit));
   const unit=unitLabel(),div=unitDivisor(),ms=b.m.map(wfMonthMetrics);
   const activeIdx=Math.max(0,Math.min(NM-1,sel.mi));
   const am=ms[activeIdx],mLbl=SERIES.labels[activeIdx];
@@ -2857,7 +2891,7 @@ const ovMonthName=i=>OVERVIEW_MONTH_NAMES[ovMon(i)]||STATUS.labels[i];
 const ovIsoMon=iso=>OVERVIEW_MONTH_LIST[Number(String(iso||'').slice(5,7))-1]||'';
 const ovIsoLong=iso=>OVERVIEW_MONTH_NAMES[ovIsoMon(iso)]||ovIsoMon(iso);
 const ovLabelYm=label=>{const [mon,yr]=String(label||'').split(' '),idx=OVERVIEW_MONTH_LIST.indexOf(mon);return yr&&idx>=0?yr+'-'+String(idx+1).padStart(2,'0'):null};
-// Adaptive precision keeps 1,235 and 0.11 equally readable in M BDT or KL.
+// Adaptive precision keeps large and small amounts readable in the selected unit.
 function ovNum(v){
   if(v==null||!isFinite(v))return '–';
   const x=v/unitDivisor(),a=Math.abs(x);
@@ -3239,7 +3273,7 @@ function selectOverviewMonth(i){if(i===overviewMonth)return;overviewMonth=i;draw
 function buildOverviewPlanScope(spec,unit,gap){
   const lens=spec.lens||overviewPlanLens;
   const emptyFilters={town:[],parent:[],material:[],brand:[],rsl:[],category:[]};
-  const parentScope={lens,unit,hide10:false,gap,asOf:null,reportUnits:true,drill:null,bounds:{},filters:emptyFilters};
+  const parentScope={lens,unit,hide10:false,gap,asOf:null,drill:null,bounds:{},filters:emptyFilters};
   const drill={id:spec.node,label:spec.name,dimension:'rsl_group',path:[{node:spec.node}],trail:[spec.prevLabel+' '+spec.name],parent:{scope:parentScope,id:spec.node,x:0,y:0}};
   return {lens,unit,asOf:null,filters:emptyFilters,drill};
 }
@@ -3257,7 +3291,7 @@ function openOverviewPlanEvolution(spec,opener){
         $('#evoDialogScope').textContent=[lensName,unitLabel()].filter(Boolean).join(' · ');
       }else if(activeDrill.id===spec.node&&activeDrill.path.length===1){
         $('#evoDialogTitle').textContent=initialTitle;
-        $('#evoDialogScope').textContent=initialSub;
+        $('#evoDialogScope').textContent=[meas,spec.prevLong+' plan',unitLabel()].filter(Boolean).join(' · ');
       }else{
         $('#evoDialogTitle').textContent=activeDrill.label+' · Inventory evolution';
         $('#evoDialogScope').textContent=[lensName,activeDrill.trail.join(' → '),unitLabel()].filter(Boolean).join(' · ');
@@ -3532,9 +3566,10 @@ function drawStatus(){
   table({t:'#sT',cols,rows:flat,sort:statusSort,groups:[{span:1,label:statusHierarchy()}, {span:selected.length+1,label:STATUS.labels[statusEnd()]+' · '+statusMetricNames[statusMetric]+' · '+unitLabel()},{span:3,label:statusMetricLabel()+' overview'}],
     onSort:k=>{statusSort=statusSort.k===k?{k,d:-statusSort.d}:{k,d:k==='name'?1:-1};$('#sSort').value='';drawStatus()},foot,
     onSelect:(n,c)=>cols[c].k==='doh'?openStatusDoh(n,$('#sT').closest('.tw')):openStatusChart(n),emptyMsg:'No records match the selected filters. Clear a filter to see more records.'});
-  if(!statusScope&&statusSnap==null&&(statusMetric===1||statusMetric===2)){
+  if(!statusScope&&statusSnap==null){
     const date=new Date('1 '+STATUS.labels.at(-1)+' UTC');date.setUTCMonth(date.getUTCMonth()+1,0);
-    const lens=statusMetric===1?'exposure':'lnd';
+    // Closing stock uses the RSL lens so Good stock and Unclassified remain included.
+    const lens=['rsl','exposure','lnd'][statusMetric];
     const specs=[...selected.map((g,i)=>({column:i+1,lens,scope:n=>({filters:{...statusEvolutionFilters(n,statusView),rsl:[normalizeEvolutionRsl(g)]},asOf:date.toISOString().slice(0,10),label:n.name+' · '+g})})),
       {column:selected.length+1,lens,scope:n=>({filters:statusEvolutionFilters(n,statusView),asOf:date.toISOString().slice(0,10),label:n.name})}];
     bindEvolutionCells('#sT',flat,specs,all);
@@ -3638,7 +3673,7 @@ function closeStatusScope(){
 function syncScopeDialogControls(request){
   const unitSeg=$('#scopeDialogUnit');
   unitSeg.hidden=!request.showUnit;
-  $$('button',unitSeg).forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.unit===reportUnit)));
+  $$('[data-unit]',unitSeg).forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.unit===reportUnit)));
   $('#scopeDialogClose').textContent=request.closeLabel||'Back to chart';
 }
 /* request: traced ({lens,title,scope,snapshot:'YYYY-MM-DD',group,leaves}) or direct ({title,plainTitle,snapshotIndex,metric,order,filters,rsl,note}). */
@@ -3688,28 +3723,38 @@ $('#scopeDialogClose').onclick=()=>{const d=$('#scopeDialog');d.close();closeSco
 $('#scopeDialog').addEventListener('close',()=>{if(!$('#scopeDialog').open)closeScopedData()});
 // Escape belongs to an open chart, DOH or help sheet first; only a bare overlay closes the dialog.
 $('#scopeDialog').addEventListener('keydown',e=>{if(e.key==='Escape'&&SCOPE_MODALS.some(id=>!$(id).hidden))e.preventDefault()},true);
-$$('#scopeDialogUnit button').forEach(button=>button.onclick=()=>{if(button.dataset.unit!==reportUnit)applyReportUnit(button.dataset.unit,false)});
+$$('#scopeDialogUnit [data-unit]').forEach(button=>button.onclick=()=>{if(button.dataset.unit!==reportUnit)applyReportUnit(button.dataset.unit,false)});
 
 function applyReportUnit(unit,keepWaterfall){
   if(!$('#doh').hidden)closeDohExplanation();
   reportUnit=unit;
-  $$('#reportUnit button,#mvUnit button,#scopeDialogUnit button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.unit===unit));
+  syncUnitControls();
   if(!keepWaterfall){$('#mv').hidden=true;sel=null}
-  $$('#r-move .movement-notes summary,#r-status .movement-notes summary,#r-plan .movement-notes summary').forEach(el=>el.title='Notes · amounts in '+unitLabel());
-  statusMetricNames=['stock','exposure','lnd'].map(name=>name+'-'+reportUnit);
-  $$('#sMetric option').forEach(o=>o.textContent=statusMetricNames[+o.value]);
-  const size=$$('#mSize button')[1];size.dataset.s=reportUnit==='bdt'?'500000':'0.5';size.textContent='Stock ≥ '+(reportUnit==='bdt'?'0.5M BDT':'0.5 KL');
-  if(minStock)minStock=+size.dataset.s;
+  syncReportUnitLabels();
   buildData();drawB();drawNote();drawScale();drawM();drawTransfer();drawRescue();
   if(statusSaved)drawStatus();
   else setStatusView(curRep==='status'?'status':'town');
   if(curRep==='overview')drawOverview();
   if(curRep==='not-actionables')drawNotActionables();
-  if(curRep==='evolution'&&window.FSNE&&window.FSNE.evolution)window.FSNE.evolution.setUnit(reportUnit);
+  if((curRep==='evolution'||$('#evoDialog').open)&&window.FSNE?.evolution)window.FSNE.evolution.setUnit(reportUnit,bdtScale);
   if(keepWaterfall&&sel){B.some(x=>x.brand===sel.brand)?drawDetail():($('#mv').hidden=true,sel=null)}
 }
-$$('#reportUnit button').forEach(button=>button.onclick=()=>applyReportUnit(button.dataset.unit,false));
-$$('#mvUnit button').forEach(button=>button.onclick=()=>applyReportUnit(button.dataset.unit,true));
+function syncReportUnitLabels(){
+  if($('#evoDialog').open){const label=$('#evoDialogScope');label.textContent=label.textContent.replace(/(?:Cr BDT|Lac BDT|KL)$/,unitLabel())}
+  $$('#r-move .movement-notes summary,#r-status .movement-notes summary,#r-plan .movement-notes summary').forEach(el=>el.title='Notes · amounts in '+unitLabel());
+  statusMetricNames=['stock','exposure','lnd'].map(name=>name+'-'+reportUnit);
+  $$('#sMetric option').forEach(o=>o.textContent=statusMetricNames[+o.value]);
+  const size=$$('#mSize button')[1];size.dataset.s=reportUnit==='bdt'?'500000':'0.5';size.textContent='Stock ≥ '+(reportUnit==='bdt'?f(500000/bdtDivisor(),bdtScale==='cr'?2:0)+' '+bdtLabel():'0.5 KL');
+  if(minStock)minStock=+size.dataset.s;
+}
+function applyBdtScale(scale){
+  if(!['cr','lac'].includes(scale)||scale===bdtScale)return;
+  bdtScale=scale;localStorage.fsneBdtScale=scale;
+  applyReportUnit(reportUnit,$('#mv').dataset.mode==='waterfall'&&!$('#mv').hidden);
+}
+$$('#reportUnit [data-unit]').forEach(button=>button.onclick=()=>applyReportUnit(button.dataset.unit,false));
+$$('#evoDialogUnit [data-unit]').forEach(button=>button.onclick=()=>applyReportUnit(button.dataset.unit,false));
+$$('#mvUnit [data-unit]').forEach(button=>button.onclick=()=>applyReportUnit(button.dataset.unit,true));
 
 /* metric help overlay: definitions + waterfall with dummy data */
 const DUMMY={lm:100,cleared:30,carried:70,added:25,now:95};
@@ -4270,6 +4315,7 @@ function exportNotActionables(){
   a.download=`not-actionables-${m.date}.csv`;a.click();URL.revokeObjectURL(a.href);toast(`Exported ${rows.length} batches`);
 }
 
+syncReportUnitLabels();
 $('#exportBtn').onclick=()=>curRep==='evolution'?toast(window.FSNE&&window.FSNE.evolution&&window.FSNE.evolution.exportCsv()?'Exported flows':'Nothing to export'):curRep==='transfer'?exportTransfer():curRep==='salespush'?exportSP():curRep==='not-actionables'?exportNotActionables():curRep==='move'?exportMovement():ACTION_PLANS.includes(curRep)?exportRescue():toast('Export is not connected yet');
 })();
 </script>

@@ -394,8 +394,8 @@ test('Scope dialog lifecycle: pre-filled filters, undo isolation, close-before-f
     unitLabel: () => ctx.reportUnit === 'bdt' ? 'M BDT' : 'KL',
     $: sel => bySel[sel] || fakeEl(sel),
     $$: (sel, root) => {
-      if (root === unitSeg && sel === 'button') return unitButtons;
-      if (sel === '#scopeDialogUnit button') return unitButtons;
+      if (root === unitSeg && sel === '[data-unit]') return unitButtons;
+      if (sel === '#scopeDialogUnit [data-unit]') return unitButtons;
       if (sel === '#reportUnit button,#mvUnit button,#scopeDialogUnit button') return [...reportUnitButtons, ...unitButtons];
       if (sel === '#mSize button') return [fakeEl(), fakeEl('size1', {dataset: {s: '500000'}})];
       return [];
@@ -405,6 +405,9 @@ test('Scope dialog lifecycle: pre-filled filters, undo isolation, close-before-f
     drawOverview() { overviewRedraws++; },
     closeDohExplanation() { dohEl.hidden = true; },
     openEvolutionDialog(scope, opts) { evoDialogCall = {scope, opts}; },
+    syncUnitControls() {
+      [...reportUnitButtons, ...unitButtons].forEach(b => b.setAttribute('aria-pressed', b.dataset.unit === ctx.reportUnit));
+    },
     window: {},
   });
   // Create a real FSNEFilters.Group backed by our stub document.
@@ -431,7 +434,7 @@ test('Scope dialog lifecycle: pre-filled filters, undo isolation, close-before-f
   const drillStart = template.indexOf('function buildOverviewPlanScope(');
   const drillSlice = template.slice(drillStart, template.indexOf("document.addEventListener('click',e=>{", drillStart));
   const scopeStart = template.indexOf('const SCOPE_MODALS=');
-  const scopeSlice = template.slice(scopeStart, template.indexOf("$$('#reportUnit button').forEach", scopeStart));
+  const scopeSlice = template.slice(scopeStart, template.indexOf("$$('#reportUnit [data-unit]').forEach", scopeStart));
   ctx.drawStatus = () => { drawCount++; ctx.statusRoot = ctx.filteredStatusTree(); };
   vm.runInContext(focusSlice, ctx);
   vm.runInContext(statusSlice, ctx);
