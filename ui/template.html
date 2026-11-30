@@ -1327,138 +1327,177 @@ button.doh-value:focus-visible{outline:2px solid var(--accent);outline-offset:3p
 #reportEvolutionMenu button{width:100%;border:0;background:transparent;color:var(--ink);padding:9px 12px;border-radius:5px;text-align:left;font:500 13px var(--font);cursor:pointer}
 #reportEvolutionMenu button:is(:hover,:focus-visible){background:var(--accent-soft);outline:2px solid var(--accent);outline-offset:-2px}
 
-/* Storage view: horizontal topology ribbon + twin architectural directory folios + command dock. */
+/* Storage view: Explorer window (tabs, address bar, contents list, info pane, status bar) + apply confirmation. */
 .st-nav-dot{width:6px;height:6px;border-radius:50%;background:var(--accent);margin-left:auto;opacity:0;transform:scale(.5);transition:opacity .15s,transform .15s}
 .st-nav-dot.on{opacity:1;transform:scale(1)}
 .rail .st-nav-dot{display:none}
-#v-storage{max-width:1160px;margin:0 auto;--st-lift:0 1px 2px rgba(18,21,40,.04),0 14px 34px -22px rgba(18,21,40,.18)}
-[data-theme=dark] #v-storage{--st-lift:0 1px 0 rgba(255,255,255,.04)}
-#v-storage>.head{align-items:flex-end;margin-bottom:20px}
-#v-storage>.head h1{font-size:34px;letter-spacing:-.02em}
-#v-storage .st-head-right{display:flex;align-items:center;gap:10px}
-#v-storage .st-hpill{display:inline-flex;align-items:center;gap:7px;height:28px;padding:0 12px;border-radius:999px;font:500 12px/1 var(--mono);border:1px solid transparent}
+#v-storage{max-width:1180px;margin:0 auto}
+#v-storage>.head{align-items:flex-end;margin-bottom:16px}
+#v-storage>.head h1{font-size:32px;letter-spacing:-.02em}
+#v-storage .st-head-right{display:flex;align-items:center;gap:8px}
+#v-storage .st-hpill{display:inline-flex;align-items:center;gap:7px;height:28px;padding:0 12px;border-radius:999px;font:500 12px/1 var(--mono);white-space:nowrap;border:1px solid transparent;transition:background .15s,color .15s}
 #v-storage .st-hpill::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor}
 #v-storage .st-hpill.is-ok{background:var(--ok-bg);color:var(--ok);border-color:color-mix(in srgb,var(--ok) 22%,transparent)}
 #v-storage .st-hpill.is-dirty{background:var(--accent-soft);color:var(--accent);border-color:color-mix(in srgb,var(--accent) 28%,transparent)}
 #v-storage .st-hpill.is-warn{background:color-mix(in srgb,var(--warn) 15%,transparent);color:var(--warn);border-color:color-mix(in srgb,var(--warn) 28%,transparent)}
 #v-storage .st-hpill.is-bad{background:var(--bad-bg);color:var(--bad);border-color:color-mix(in srgb,var(--bad) 28%,transparent)}
-#stNotice{margin:0 0 16px;padding:11px 16px;border-radius:11px;background:var(--ok-bg);border:1px solid color-mix(in srgb,var(--ok) 24%,transparent);color:var(--ok);font-size:13px;font-weight:500}
-#stError{margin:0 0 16px;padding:11px 16px;border-radius:11px;background:var(--bad-bg);border:1px solid color-mix(in srgb,var(--bad) 26%,transparent);color:var(--bad);font-size:13px;font-weight:500}
+#stNotice{margin:0 0 12px;padding:9px 14px;border-radius:10px;background:var(--ok-bg);border:1px solid color-mix(in srgb,var(--ok) 24%,transparent);color:var(--ok);font-size:13px;font-weight:500}
+#stError{margin:0 0 12px;padding:9px 14px;border-radius:10px;background:var(--bad-bg);border:1px solid color-mix(in srgb,var(--bad) 26%,transparent);color:var(--bad);font-size:13px;font-weight:500}
 #stNotice[hidden],#stError[hidden]{display:none}
-/* Top horizontal Storage Topology Ribbon */
-#v-storage .st-ribbon{display:grid;grid-template-columns:1.1fr 1.4fr 1fr 1fr;background:var(--surface);border:1px solid var(--line);border-radius:16px;box-shadow:var(--st-lift);margin-bottom:20px;overflow:hidden}
-#v-storage .st-rib-cell{padding:15px 20px;border-right:1px solid var(--line);min-width:0;display:flex;flex-direction:column;gap:4px}
-#v-storage .st-rib-cell:last-child{border-right:0}
-#v-storage .st-rib-k{font:600 10.5px/1.2 var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--ink3);display:flex;align-items:center;justify-content:space-between;gap:8px}
-#v-storage .st-rib-v{font:600 19px/1.2 var(--font);letter-spacing:-.02em;color:var(--ink);display:flex;align-items:center;gap:8px;white-space:nowrap}
-#v-storage .st-rib-dot{width:8px;height:8px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 3px var(--ok-bg);flex:none}
-#v-storage .st-rib-dot.is-git{background:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
-#v-storage .st-rib-v .mono{font-size:20px;font-weight:600}
-#v-storage .st-rib-v small{font:450 12px var(--font);color:var(--ink3);letter-spacing:0}
-#v-storage .st-rib-sub{font:450 11.5px/1.3 var(--mono);color:var(--ink3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#stCopySettings{border:0;background:none;color:var(--accent);font:500 11px var(--font);padding:0;text-transform:none;letter-spacing:0}
-#stCopySettings:hover{text-decoration:underline;text-underline-offset:3px}
-/* Symmetrical Twin Architectural Directory Folios */
-#v-storage .st-folios{display:grid;grid-template-columns:1fr 1fr;gap:20px;align-items:stretch}
-#v-storage .st-card{position:relative;display:flex;flex-direction:column;background:var(--surface);border:1px solid var(--line);border-radius:18px;padding:22px 24px 20px;box-shadow:var(--st-lift);overflow:hidden;transition:border-color .15s,box-shadow .15s}
-#v-storage .st-card::before{content:"";position:absolute;left:0;right:0;top:0;height:3px;background:var(--st-accent,var(--line2));transition:background .18s}
-#v-storage #stCard-runs{--st-accent:var(--accent)}
-#v-storage #stCard-history{--st-accent:var(--ok)}
-#v-storage .st-card[data-status=create]::before{background:var(--warn)}
-#v-storage .st-card[data-status=bad]{border-color:color-mix(in srgb,var(--bad) 50%,var(--line))}
-#v-storage .st-card[data-status=bad]::before{background:var(--bad)}
-#v-storage .st-card:focus-within{border-color:var(--line2)}
-#v-storage .st-card-h{display:grid;grid-template-columns:40px minmax(0,1fr) auto;gap:13px;align-items:start}
-#v-storage .st-ico{width:40px;height:40px;border-radius:11px;background:var(--sunken);border:1px solid var(--line);display:grid;place-items:center;color:var(--ink2)}
-#v-storage .st-ico svg{width:18px;height:18px}
-#v-storage #stCard-runs .st-ico{background:var(--accent-soft);border-color:color-mix(in srgb,var(--accent) 22%,transparent);color:var(--accent)}
-#v-storage #stCard-history .st-ico{background:var(--ok-bg);border-color:color-mix(in srgb,var(--ok) 22%,transparent);color:var(--ok)}
-#v-storage .st-card[data-status=create] .st-ico{background:color-mix(in srgb,var(--warn) 14%,transparent);border-color:color-mix(in srgb,var(--warn) 30%,transparent);color:var(--warn)}
-#v-storage .st-card[data-status=bad] .st-ico{background:var(--bad-bg);border-color:color-mix(in srgb,var(--bad) 30%,transparent);color:var(--bad)}
-#v-storage .st-card-h h2{font:600 16px/1.2 var(--font);letter-spacing:-.015em}
-#v-storage .st-card-h p{color:var(--ink3);font-size:12.5px;line-height:1.45;margin-top:3px}
-#v-storage .st-src{display:inline-flex;align-items:center;height:23px;padding:0 9px;border-radius:999px;font:500 11px/1 var(--mono);white-space:nowrap}
-#v-storage .st-src.is-def{background:var(--sunken);color:var(--ink2);border:1px solid var(--line)}
-#v-storage .st-src.is-custom{background:var(--accent-soft);color:var(--accent)}
-#v-storage .st-src.is-lock{background:color-mix(in srgb,var(--warn) 16%,transparent);color:var(--warn)}
-/* Interactive Path Trail + right-aligned path utilities above input */
-#v-storage .st-trail-row{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:18px;min-height:26px}
-#v-storage .st-trail{display:flex;align-items:center;gap:2px;flex-wrap:wrap;min-width:0}
-#v-storage .st-trail-seg{border:0;background:none;padding:2px 6px;border-radius:6px;font:500 11.5px var(--mono);color:var(--ink3);transition:background .1s,color .1s}
-#v-storage button.st-trail-seg:hover{background:var(--sunken);color:var(--ink)}
-#v-storage .st-trail-seg.is-cur{color:var(--ink);background:var(--sunken)}
-#v-storage .st-trail-sep,#v-storage .st-trail-ell{color:var(--ink3);font-size:11px;padding:0 1px;user-select:none}
-#v-storage .st-trail-empty{font-size:11.5px;color:var(--ink3)}
-/* Fused Option-1 path input + Browse composite */
-#v-storage .st-input-row{display:flex;align-items:stretch;margin-top:8px;border:1px solid var(--inp-border);border-top-color:var(--inp-border-t);border-radius:10px;background:var(--inp-bg);box-shadow:var(--inp-shadow);overflow:hidden;transition:border-color .14s,box-shadow .14s}
+
+/* Explorer window: tabs + address bar, contents list + info pane, status bar */
+#v-storage .st-win{display:flex;flex-direction:column;background:var(--surface);border:1px solid var(--line);border-radius:16px;box-shadow:0 1px 2px rgba(18,21,40,.04),0 14px 34px -22px rgba(18,21,40,.18);overflow:hidden}
+#v-storage .st-bar{display:flex;align-items:center;gap:14px;padding:11px 14px;border-bottom:1px solid var(--line);background:linear-gradient(180deg,var(--surface),var(--hover))}
+#v-storage .st-seg{display:flex;padding:3px;gap:2px;background:var(--seg-track);border:1px solid var(--seg-track-border);border-radius:12px;box-shadow:var(--seg-track-shadow);flex:none}
+#v-storage .st-tab{display:grid;grid-template-columns:18px minmax(0,1fr);grid-template-rows:auto auto;column-gap:9px;align-items:center;text-align:left;height:46px;padding:0 14px 0 11px;border:0;background:none;border-radius:9px;color:var(--ink2);width:196px;position:relative;cursor:pointer}
+#v-storage .st-tab>svg{grid-row:1/3;width:17px;height:17px}
+#v-storage .st-tab .nm{font-weight:550;font-size:13.5px;line-height:1.15;display:flex;align-items:center;gap:7px;align-self:end}
+#v-storage .st-tab .c{font:500 11px var(--mono);color:var(--ink3);background:rgba(18,21,40,.06);border-radius:5px;padding:0 6px}
+#v-storage .st-tab .pth{font:450 10.5px/1.2 var(--mono);color:var(--ink3);white-space:nowrap;align-self:start;margin-top:2px;overflow:hidden;text-overflow:ellipsis}
+#v-storage .st-tab[data-state=new] .pth{color:var(--accent);font-weight:500}
+#v-storage .st-tab[data-state=bad] .pth{color:var(--bad);font-weight:500}
+#v-storage .st-tab[data-state=new]::after,#v-storage .st-tab[data-state=bad]::after{content:"";position:absolute;top:8px;right:8px;width:7px;height:7px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+#v-storage .st-tab[data-state=bad]::after{background:var(--bad);box-shadow:0 0 0 3px var(--bad-bg)}
+#v-storage .st-tab[aria-selected=true]{background:var(--seg-pill-bg);color:var(--ink);box-shadow:var(--seg-pill-shadow)}
+#v-storage .st-tab[data-k=runs][aria-selected=true]>svg{color:var(--accent)}
+#v-storage .st-tab[data-k=history][aria-selected=true]>svg{color:var(--ok)}
+#v-storage .st-tab:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+
+#v-storage .st-addr{position:relative;flex:1;min-width:0;display:none}
+#v-storage .st-win[data-tab=runs] .st-addr[data-k=runs],#v-storage .st-win[data-tab=history] .st-addr[data-k=history]{display:flex}
+#v-storage .st-input-row{display:flex;align-items:stretch;flex:1;min-width:0;border:1px solid var(--inp-border);border-top-color:var(--inp-border-t);border-radius:10px;background:var(--inp-bg);box-shadow:var(--inp-shadow);overflow:hidden;transition:border-color .14s,box-shadow .14s}
 #v-storage .st-input-row:hover{border-color:color-mix(in srgb,var(--ink) 30%,var(--line2))}
 #v-storage .st-input-row:focus-within{border-color:var(--accent);box-shadow:var(--ring),var(--inp-shadow)}
-#v-storage .st-card[data-status=bad] .st-input-row{border-color:var(--bad);background:color-mix(in srgb,var(--bad-bg) 32%,var(--surface))}
-#v-storage .st-card[data-status=bad] .st-input-row:focus-within{box-shadow:0 0 0 3px color-mix(in srgb,var(--bad) 18%,transparent),var(--inp-shadow)}
-#v-storage .st-input{flex:1;min-width:0;height:40px;padding:0 13px;border:0;border-radius:0;background:transparent;color:var(--ink);font:450 12.5px var(--mono);outline:0;box-shadow:none}
+#v-storage .st-addr[data-status=bad] .st-input-row{border-color:var(--bad);background:color-mix(in srgb,var(--bad) 4%,var(--inp-bg))}
+#v-storage .st-input{flex:1;min-width:0;height:40px;padding:0 12px;border:0;border-radius:0;background:transparent;box-shadow:none;font:450 12.5px var(--mono);color:var(--ink);outline:0;text-overflow:ellipsis}
 #v-storage .st-input:disabled{opacity:.58;cursor:not-allowed}
-#v-storage .st-browse-btn{height:40px;padding:0 15px;border:0;border-left:1px solid var(--line);border-radius:0;background:color-mix(in srgb,var(--sunken) 65%,var(--surface));box-shadow:inset 0 1px 0 rgba(255,255,255,.7);font-size:12.5px;font-weight:550;color:var(--ink)}
-[data-theme=dark] #v-storage .st-browse-btn{box-shadow:inset 0 1px 0 rgba(255,255,255,.05)}
+#v-storage .st-addr[data-trail=on]:not(:focus-within) .st-input{color:transparent}
+#v-storage .st-browse-btn{height:40px;padding:0 14px;border:0;border-left:1px solid var(--line);border-radius:0;background:color-mix(in srgb,var(--sunken) 65%,var(--surface));box-shadow:none;font-size:12.5px;color:var(--ink)}
+#v-storage .st-browse-btn svg{width:15px;height:15px}
 #v-storage .st-browse-btn:hover:not(:disabled){background:var(--sunken);border-left-color:var(--line2);box-shadow:none}
 #v-storage .st-browse-btn:active:not(:disabled){transform:none;background:color-mix(in srgb,var(--ink) 8%,var(--sunken))}
 #v-storage .st-browse-btn:focus-visible{box-shadow:inset 0 0 0 2px var(--accent)}
 #v-storage .st-browse-btn[hidden]{display:none}
-#v-storage .st-meta-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:14px;padding-top:12px;border-top:1px solid var(--line);min-height:33px}
-#v-storage .st-tel{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;font-size:12.5px;color:var(--ink2);min-width:0}
-#v-storage .st-tel-main{display:flex;align-items:center;gap:8px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#v-storage .st-tel b{color:var(--ink);font-weight:600}
-#v-storage .st-tel-bad{color:var(--bad);font-weight:500}
+#v-storage .st-trail{position:absolute;left:6px;top:0;bottom:0;display:flex;align-items:center;gap:1px;pointer-events:none;max-width:calc(100% - 120px);overflow:hidden}
+#v-storage .st-addr:focus-within .st-trail,#v-storage .st-addr[data-trail=off] .st-trail{display:none}
+#v-storage .st-trail-seg{border:0;background:none;padding:3px 6px;border-radius:6px;font:500 12px var(--mono);color:var(--ink3);white-space:nowrap;pointer-events:auto;cursor:pointer}
+#v-storage span.st-trail-seg{cursor:default}
+#v-storage button.st-trail-seg:hover{background:var(--sunken);color:var(--ink)}
+#v-storage .st-trail-seg.is-cur{color:var(--ink);font-weight:600}
+#v-storage .st-trail-sep,#v-storage .st-trail-ell{color:var(--ink3);font-size:11px;padding:0 1px;user-select:none}
+
+/* one-line message strip: invalid path, new folder, inside Git */
+#v-storage .st-tel{display:none;align-items:center;gap:8px;padding:8px 18px;font-size:12.5px;color:var(--ink2);border-bottom:1px solid var(--line);background:color-mix(in srgb,var(--warn) 8%,var(--surface))}
+#v-storage .st-tel[data-tone=bad]{background:var(--bad-bg);color:var(--bad);font-weight:500}
+#v-storage .st-tel[data-tone=git]{background:var(--accent-soft);color:var(--accent)}
+#v-storage .st-win[data-tab=runs] .st-tel[data-k=runs]:not([hidden]),#v-storage .st-win[data-tab=history] .st-tel[data-k=history]:not([hidden]){display:flex}
 #v-storage .st-dot{width:7px;height:7px;border-radius:50%;background:var(--ink3);flex:none}
 #v-storage .st-dot.is-ok{background:var(--ok)}
 #v-storage .st-dot.is-warn{background:var(--warn)}
 #v-storage .st-dot.is-bad{background:var(--bad)}
-#v-storage .st-chip{display:inline-flex;align-items:center;height:21px;padding:0 8px;border-radius:6px;background:var(--sunken);color:var(--ink3);font:500 10.5px var(--mono);flex:none;white-space:nowrap}
-#v-storage .st-chip.is-git{background:var(--accent-soft);color:var(--accent)}
-#v-storage .st-utils{display:flex;align-items:center;gap:2px;flex:none}
-#v-storage .st-utils .btn.sm{height:24px;padding:0 8px;font-size:11.5px;border-radius:6px}
-/* Runs directory blueprint & History 12-Month Calendar Matrix */
-#v-storage .st-folio-foot{margin-top:auto;padding-top:16px}
-#v-storage .st-bp-wrap{padding:13px 15px 14px;border-radius:12px;background:var(--canvas);border:1px solid var(--line)}
-#v-storage .st-bp-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;font-size:11.5px;color:var(--ink3)}
-#v-storage .st-bp-head b{font:600 11px var(--mono);color:var(--accent);background:var(--accent-soft);padding:2px 7px;border-radius:5px}
-#v-storage .st-bp-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
-#v-storage .st-bp-cell{display:flex;flex-direction:column;gap:2px;padding:7px 9px;border-radius:7px;border:1px solid var(--line);background:var(--surface);box-shadow:0 1px 2px rgba(18,21,40,.03)}
-#v-storage .st-bp-cell code{font:600 11px var(--mono);color:var(--ink)}
-#v-storage .st-bp-cell span{font-size:11px;color:var(--ink3)}
-#v-storage .st-bp-note{margin-top:9px;font-size:11.5px;color:var(--ink3)}
-#v-storage .st-cal-wrap{padding:13px 15px 14px;border-radius:12px;background:var(--canvas);border:1px solid var(--line)}
-#v-storage .st-cal-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;font-size:11.5px;color:var(--ink3)}
-#v-storage .st-cal-head b{font:600 11.5px var(--mono);color:var(--ink2)}
-#v-storage .st-cal{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px}
-#v-storage .st-mcell{display:flex;align-items:center;justify-content:space-between;padding:6px 8px;border-radius:7px;border:1px dashed var(--line2);background:transparent;font:500 11px var(--mono);color:var(--ink3)}
-#v-storage .st-mcell i{width:6px;height:6px;border-radius:50%;background:var(--line2)}
-#v-storage .st-mcell.is-hit{border-style:solid;border-color:color-mix(in srgb,var(--ok) 32%,var(--line));background:var(--surface);color:var(--ink);box-shadow:0 1px 2px rgba(18,21,40,.04)}
-#v-storage button.st-mcell{cursor:pointer;font-family:var(--mono);text-align:left}
+
+#v-storage .st-body{height:clamp(300px,calc(100vh - 372px),452px);display:grid;grid-template-columns:minmax(0,1fr) 288px}
+#v-storage .st-pane{display:none;min-height:0;min-width:0}
+#v-storage .st-win[data-tab=runs] .st-pane[data-k=runs],#v-storage .st-win[data-tab=history] .st-pane[data-k=history]{display:flex;flex-direction:column}
+#v-storage .st-thead{display:grid;grid-template-columns:30px minmax(0,1.3fr) 1fr 90px 1.2fr;gap:12px;padding:9px 20px;border-bottom:1px solid var(--line);font:600 10.5px var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--ink3);background:var(--hover)}
+#v-storage .st-thead span:nth-child(4){text-align:right}
+#v-storage .st-thead span:nth-child(5){padding-left:14px}
+#v-storage .st-list{flex:1;min-height:0;overflow-y:auto;scrollbar-width:thin}
+#v-storage .st-li{display:grid;grid-template-columns:30px minmax(0,1.3fr) 1fr 90px 1.2fr;gap:12px;align-items:center;padding:0 20px;height:44px;border-bottom:1px solid var(--line);font-size:13px;width:100%;text-align:left;background:none;border-left:0;border-right:0;border-top:0;color:inherit}
+#v-storage .st-li:hover{background:var(--hover)}
+#v-storage .st-li-ico{color:var(--ink3);display:grid}
+#v-storage .st-pane[data-k=history] .st-li-ico{color:var(--ok)}
+#v-storage .st-li b{font:600 12.5px var(--mono)}
+#v-storage .st-li-m{color:var(--ink2)}
+#v-storage .st-li-s{text-align:right;color:var(--ink2);font-size:12px;font-family:var(--mono)}
+#v-storage .st-li-n{color:var(--ink3);font-size:12px;display:flex;align-items:center;gap:6px;padding-left:14px;white-space:nowrap}
+#v-storage .st-li-n::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--ok);flex:none}
+#v-storage .st-li-n[data-tone=warn]::before{background:var(--warn)}
+#v-storage .st-li-n[data-tone=bad]::before{background:var(--bad)}
+#v-storage .st-li-n[data-tone=mute]::before{background:var(--line2)}
+#v-storage .st-rg>.st-li{cursor:pointer}
+#v-storage .st-rg .st-li-ico svg{width:15px;height:15px;transition:transform .15s}
+#v-storage .st-rg[data-open=true] .st-li-ico svg{transform:rotate(90deg);color:var(--accent)}
+#v-storage .st-rg[data-open=true]>.st-li{background:var(--hover)}
+#v-storage .st-kids{display:none;background:var(--hover)}
+#v-storage .st-rg[data-open=true] .st-kids{display:block}
+#v-storage .st-kid{display:grid;grid-template-columns:30px minmax(0,1.3fr) 1fr 90px 1.2fr;gap:12px;align-items:center;padding:0 20px;height:32px;font-size:12px;color:var(--ink3);border-bottom:1px solid var(--line)}
+#v-storage .st-kid b{display:flex;align-items:center;gap:7px;padding-left:12px;font:500 12px var(--mono);color:var(--ink2);grid-column:2}
+#v-storage .st-kid b svg{width:13px;height:13px;color:var(--ink3)}
+#v-storage .st-kid .mono{text-align:right;font-size:11.5px;color:var(--ink2);grid-column:4}
+#v-storage .st-empty{display:grid;place-items:center;text-align:center;color:var(--ink3);font-size:13px;min-height:200px;padding:0 30px}
+#v-storage .st-more{padding:10px 20px;font-size:12px;color:var(--ink3)}
+#v-storage .st-live{margin:8px 20px 14px;padding:9px 13px;border-radius:10px;background:var(--accent-soft);color:var(--ink2);font-size:12px;display:flex;gap:9px;align-items:center;border:1px solid color-mix(in srgb,var(--accent) 16%,transparent)}
+#v-storage .st-live svg{color:var(--accent);width:14px;height:14px}
+
+#v-storage .st-info{border-left:1px solid var(--line);background:var(--hover);padding:16px 18px 14px;display:flex;flex-direction:column;gap:14px;min-height:0}
+#v-storage .st-info .st-pane{gap:14px}
+#v-storage .st-info h3{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:9px;font:500 12px var(--font);color:var(--ink3)}
+#v-storage .st-info h3 b{font:600 11.5px var(--mono);color:var(--ink2)}
+#v-storage .st-stats{display:grid;background:var(--surface);border:1px solid var(--line);border-radius:10px}
+#v-storage .st-stats div{display:flex;justify-content:space-between;padding:9px 12px;font-size:12.5px;color:var(--ink2);border-top:1px solid var(--line)}
+#v-storage .st-stats div:first-child{border-top:0}
+#v-storage .st-stats b{font:600 12.5px var(--mono);color:var(--ink)}
+#v-storage .st-cal{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px}
+#v-storage .st-mcell{display:flex;align-items:center;justify-content:space-between;padding:6px 7px;border-radius:8px;border:1px dashed var(--line2);background:transparent;font:500 11px var(--mono);color:var(--ink3);text-align:left}
+#v-storage .st-mcell i{width:6px;height:6px;border-radius:50%;background:var(--line2);flex:none}
+#v-storage .st-mcell.is-hit{border:1px solid color-mix(in srgb,var(--ok) 30%,var(--line));background:var(--surface);color:var(--ink);box-shadow:0 1px 2px rgba(18,21,40,.04);cursor:pointer}
+#v-storage .st-mcell.is-hit i{background:var(--ok);box-shadow:0 0 0 2px var(--ok-bg)}
 #v-storage button.st-mcell:hover{border-color:var(--accent);background:var(--accent-soft)}
 #v-storage button.st-mcell:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
-#v-storage .st-mcell.is-hit i{background:var(--ok);box-shadow:0 0 0 2px var(--ok-bg)}
-#v-storage .st-seed{display:flex;align-items:center;gap:10px;margin-top:10px;padding:10px 13px;border-radius:10px;background:var(--accent-soft);border:1px solid color-mix(in srgb,var(--accent) 22%,transparent);color:var(--ink);font-size:12.5px;cursor:pointer}
+#v-storage .st-seed{display:flex;align-items:flex-start;gap:9px;padding:8px 11px;border-radius:9px;background:var(--accent-soft);border:1px solid color-mix(in srgb,var(--accent) 22%,transparent);font-size:12px;line-height:1.4;cursor:pointer}
 #v-storage .st-seed[hidden]{display:none}
-#v-storage .st-seed input{margin:0;flex:none}
-/* Bottom Command Dock */
-#v-storage .st-dock{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-top:20px;padding:14px 20px;border-radius:14px;background:var(--surface);border:1px solid var(--line);box-shadow:var(--st-lift);transition:border-color .15s,background .15s}
-#v-storage .st-dock[data-state=dirty]{border-color:color-mix(in srgb,var(--accent) 45%,var(--line));background:color-mix(in srgb,var(--accent) 4%,var(--surface))}
-#v-storage .st-dock[data-state=bad]{border-color:color-mix(in srgb,var(--bad) 45%,var(--line))}
-#v-storage .st-dock-msg{display:flex;align-items:center;gap:10px;min-width:0;font-size:13px;color:var(--ink2)}
-#v-storage .st-dock-dot{width:8px;height:8px;border-radius:50%;background:var(--ok);flex:none}
+#v-storage .st-seed input{margin:2px 0 0;flex:none}
+#v-storage .st-vb{display:flex;gap:6px}
+#v-storage .st-vb .btn{flex:1;padding:0 8px}
+#v-storage .st-kv{margin-top:auto;display:grid;gap:9px;padding-top:12px;border-top:1px solid var(--line);font-size:12.5px}
+#v-storage .st-kv div{display:flex;justify-content:space-between;align-items:center;gap:8px;color:var(--ink2)}
+#v-storage .st-kv b{font-weight:600;color:var(--ink);display:flex;gap:6px;align-items:center}
+#v-storage .st-kv b svg{width:15px;height:15px;color:var(--ok)}
+#v-storage .st-kv .is-git svg{color:var(--accent)}
+#v-storage .st-link{border:0;background:none;color:var(--accent);font:500 12px var(--font);padding:0;cursor:pointer}
+#v-storage .st-link:hover{text-decoration:underline;text-underline-offset:3px}
+
+/* status bar: both folders at a glance */
+#v-storage .st-status{display:flex;align-items:stretch;border-top:1px solid var(--line);background:linear-gradient(0deg,var(--surface),var(--hover));font-size:12px;color:var(--ink2)}
+#v-storage .st-ss{display:flex;align-items:center;gap:8px;padding:10px 16px;border:0;border-right:1px solid var(--line);background:none;text-align:left;white-space:nowrap;position:relative;color:var(--ink2);min-width:0;cursor:pointer}
+#v-storage .st-ss:hover{background:var(--sunken)}
+#v-storage .st-ss b{font-weight:600;color:var(--ink)}
+#v-storage .st-ss .mono{font-size:11.5px;color:var(--ink3);overflow:hidden;text-overflow:ellipsis;max-width:190px}
+#v-storage .st-ss[data-state=new] .mono{color:var(--accent);font-weight:500}
+#v-storage .st-ss[data-state=new] .st-dot{background:var(--warn)}
+#v-storage .st-ss[data-state=bad] .st-dot{background:var(--bad)}
+#v-storage .st-ss[data-state=ok] .st-dot{background:var(--ok)}
+#v-storage .st-win[data-tab=runs] .st-ss[data-k=runs]::before,#v-storage .st-win[data-tab=history] .st-ss[data-k=history]::before{content:"";position:absolute;left:0;right:0;top:-1px;height:2px;background:var(--ink)}
+#v-storage .st-status .sp{flex:1}
+#v-storage .st-rt{display:flex;align-items:center;gap:4px;padding:0 10px}
+#v-storage .st-win[data-tab=runs] .st-act[data-k=history],#v-storage .st-win[data-tab=history] .st-act[data-k=runs]{display:none}
+#v-storage .st-src{display:inline-flex;align-items:center;height:21px;padding:0 9px;border-radius:999px;font:500 11px/1 var(--mono);white-space:nowrap;margin-right:4px}
+#v-storage .st-src.is-def{background:var(--sunken);color:var(--ink2);border:1px solid var(--line)}
+#v-storage .st-src.is-custom{background:var(--accent-soft);color:var(--accent)}
+#v-storage .st-src.is-lock{background:color-mix(in srgb,var(--warn) 16%,transparent);color:var(--warn)}
+#v-storage .st-rt .btn.sm{height:25px;padding:0 8px;font-size:11.5px;border-radius:6px}
+#v-storage .st-dock{display:flex;align-items:center;gap:8px;margin-top:10px;font-size:12px;color:var(--ink3)}
+#v-storage .st-dock-dot{width:7px;height:7px;border-radius:50%;background:var(--ok);flex:none}
 #v-storage .st-dock[data-state=dirty] .st-dock-dot{background:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
 #v-storage .st-dock[data-state=warn] .st-dock-dot{background:var(--warn)}
 #v-storage .st-dock[data-state=bad] .st-dock-dot{background:var(--bad)}
-#v-storage .st-dock-acts{display:flex;align-items:center;gap:10px;flex:none}
-#stApply{height:38px;padding:0 18px;border-radius:9px;font-size:13.5px}
-#v-storage .st-dock[data-state=dirty] #stApply{background:var(--btn-acc-bg);border-color:var(--accent-lo);color:var(--accent-ink);box-shadow:var(--btn-acc-shadow)}
-#v-storage .st-dock[data-state=dirty] #stApply:hover{filter:brightness(1.06);box-shadow:0 2px 4px rgba(18,21,40,.24),0 8px 18px -4px rgba(34,67,216,.5),inset 0 1px 0 rgba(255,255,255,.32)}
-#v-storage .st-dock[data-state=dirty] #stApply:active{box-shadow:inset 0 2px 4px rgba(0,0,0,.24)}
-/* History verification and explorer: a ledger of the exact saved facts. */
-.st-integrity{margin-top:18px;padding:20px 22px;border:1px solid var(--line);border-radius:14px;background:var(--surface);display:flex;align-items:center;justify-content:space-between;gap:20px}
-.st-integrity h2{font:600 16px var(--font);margin-bottom:5px}
-.st-integrity p{font-size:12.5px;color:var(--ink3);max-width:680px;line-height:1.5}
-.st-integrity-actions{display:flex;gap:9px;flex:none}
+#v-storage .st-dock[data-state=dirty]{color:var(--ink2)}
+
+/* Apply confirmation */
+#stConfirm{margin:auto;width:min(560px,92vw);padding:0;border:1px solid var(--line2);border-radius:16px;background:var(--surface);color:var(--ink);box-shadow:0 30px 80px -20px rgba(18,21,40,.5)}
+#stConfirm::backdrop{background:rgba(18,21,40,.35)}
+#stConfirm .st-dg{padding:22px 24px 20px}
+#stConfirm h2{font:600 17px var(--font);letter-spacing:-.015em}
+#stConfirm .st-dg>p{color:var(--ink3);font-size:12.5px;margin-top:4px}
+#stConfirm .st-chg{margin:16px 0;display:grid;gap:10px}
+#stConfirm .st-chg>div{border:1px solid var(--line);border-radius:11px;padding:11px 14px;background:var(--hover)}
+#stConfirm .st-chg .k{font:600 12.5px var(--font);display:flex;align-items:center;gap:8px;margin-bottom:7px}
+#stConfirm .st-chg .k svg{width:15px;height:15px}
+#stConfirm .st-chg .r{display:grid;grid-template-columns:44px 1fr;gap:6px;font:450 11.5px/1.5 var(--mono);color:var(--ink3);word-break:break-all}
+#stConfirm .st-chg .r b{font-weight:500;color:var(--ink)}
+#stConfirm .st-chg .r .new{color:var(--accent);font-weight:500}
+#stConfirm .st-acts{display:flex;justify-content:flex-end;gap:8px;margin-top:6px}
 #hiDialog{margin:auto;width:min(1320px,95vw);height:90vh;padding:0;border:1px solid var(--line2);border-radius:16px;background:var(--surface);color:var(--ink);box-shadow:0 32px 84px -24px #0f11168c;overflow:hidden}
 #hiDialog[open]{display:flex;flex-direction:column}
 #hiDialog::backdrop{background:#0f111673;backdrop-filter:blur(4px)}
@@ -1657,135 +1696,119 @@ button.doh-value:focus-visible{outline:2px solid var(--accent);outline-offset:3p
   <div class="head">
     <div>
       <h1>Storage</h1>
-      <p class="lede">Independent directories outside the repository so updates never touch your runs or settled history.</p>
+      <p class="lede">Browse what FSNE has saved and move either folder with one click.</p>
     </div>
     <div class="st-head-right">
       <span class="st-hpill is-ok" id="stVaultPill">Synced</span>
+      <button type="button" class="btn" id="stResetAll" disabled>Reset defaults</button>
+      <button type="button" class="btn primary" id="stApply" disabled>Apply folders</button>
     </div>
   </div>
   <p id="stNotice" role="status" aria-live="polite" hidden></p>
   <p id="stError" role="alert" hidden></p>
 
-  <div class="st-ribbon" aria-label="Storage overview">
-    <div class="st-rib-cell">
-      <span class="st-rib-k">Data isolation</span>
-      <span class="st-rib-v"><i class="st-rib-dot" id="stIsoDot" aria-hidden="true"></i><span id="stIsoValue">Outside Git</span></span>
-      <span class="st-rib-sub" id="stIsoSub">Protected from update.bat</span>
-    </div>
-    <div class="st-rib-cell">
-      <span class="st-rib-k"><span>Saved preferences</span><button type="button" id="stCopySettings">Copy path</button></span>
-      <span class="st-rib-v" id="stSettingsName">settings.json</span>
-      <span class="st-rib-sub" id="stSettingsPath">—</span>
-    </div>
-    <div class="st-rib-cell">
-      <span class="st-rib-k">Working runs</span>
-      <span class="st-rib-v"><span class="mono" id="stCountRuns">0</span><small id="stMetaRuns">Empty folder</small></span>
-      <span class="st-rib-sub">Isolated RUN-* folders</span>
-    </div>
-    <div class="st-rib-cell">
-      <span class="st-rib-k">Settled history</span>
-      <span class="st-rib-v"><span class="mono" id="stCountHistory">0</span><small id="stMetaHistory">Empty folder</small></span>
-      <span class="st-rib-sub">Published monthly .xlsx</span>
-    </div>
-  </div>
-
-  <div class="st-folios">
-    <article class="st-card" id="stCard-runs" data-status="checking">
-      <div class="st-card-h">
-        <div class="st-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/><circle cx="18" cy="18" r="2.5"/></svg></div>
-        <div>
-          <h2>Working runs</h2>
-          <p>Uploaded source files, calculation logs, dashboards, and private snapshots.</p>
-        </div>
-        <span class="st-src is-def" id="stBadge-runs">Default</span>
+  <div class="st-win" id="stWin" data-tab="runs">
+    <div class="st-bar">
+      <div class="st-seg" role="tablist" aria-label="Storage folder">
+        <button type="button" class="st-tab" role="tab" id="stTab-runs" data-k="runs" aria-selected="true" data-state="ok">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/><circle cx="18" cy="18" r="2.5"/></svg>
+          <span class="nm">Working runs <span class="c" id="stCountRuns">0</span></span>
+          <span class="pth" id="stPath-runs">—</span>
+        </button>
+        <button type="button" class="st-tab" role="tab" id="stTab-history" data-k="history" aria-selected="false" data-state="ok">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M8 13h8M8 16h5"/></svg>
+          <span class="nm">Settled history <span class="c" id="stCountHistory">0</span></span>
+          <span class="pth" id="stPath-history">—</span>
+        </button>
       </div>
-
-      <div class="st-trail-row">
+      <div class="st-addr" data-k="runs" id="stCard-runs" data-status="checking">
+        <div class="st-input-row">
+          <input type="text" class="st-input" id="stInput-runs" aria-label="Working runs folder path" spellcheck="false" autocomplete="off" placeholder="Full folder path for runs">
+          <button type="button" class="btn st-browse-btn" id="stBrowse-runs"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>Browse</button>
+          <button type="button" class="btn st-browse-btn" id="stNative-runs" hidden title="Open native Windows folder dialog">Windows…</button>
+        </div>
         <nav class="st-trail" id="stTrail-runs" aria-label="Working runs path segments"></nav>
-        <div class="st-utils">
-          <button type="button" class="btn sm ghost" id="stCopy-runs">Copy</button>
-          <button type="button" class="btn sm ghost" id="stDefault-runs">Use default</button>
+      </div>
+      <div class="st-addr" data-k="history" id="stCard-history" data-status="checking">
+        <div class="st-input-row">
+          <input type="text" class="st-input" id="stInput-history" aria-label="Settled history folder path" spellcheck="false" autocomplete="off" placeholder="Full folder path for settled history">
+          <button type="button" class="btn st-browse-btn" id="stBrowse-history"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>Browse</button>
+          <button type="button" class="btn st-browse-btn" id="stNative-history" hidden title="Open native Windows folder dialog">Windows…</button>
         </div>
-      </div>
-      <div class="st-input-row">
-        <input type="text" class="st-input" id="stInput-runs" aria-label="Working runs folder path" spellcheck="false" autocomplete="off" placeholder="Full folder path for runs">
-        <button type="button" class="btn st-browse-btn" id="stBrowse-runs"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>Browse</button>
-        <button type="button" class="btn st-browse-btn" id="stNative-runs" hidden title="Open native Windows folder dialog">Windows…</button>
-      </div>
-
-      <div class="st-meta-bar">
-        <div class="st-tel" id="stTel-runs" aria-live="polite"><span class="st-tel-main"><span class="st-dot"></span><span>Loading…</span></span></div>
-      </div>
-
-      <div class="st-folio-foot">
-        <div class="st-bp-wrap">
-          <div class="st-bp-head"><span>Run directory blueprint</span><b>RUN-0001/</b></div>
-          <div class="st-bp-grid">
-            <div class="st-bp-cell"><code>inputs/</code><span>Source uploads</span></div>
-            <div class="st-bp-cell"><code>run.log</code><span>Pipeline trace</span></div>
-            <div class="st-bp-cell"><code>report.html</code><span>Frozen UI</span></div>
-          </div>
-          <p class="st-bp-note">Switching points FSNE immediately; earlier runs stay safely untouched in their previous folder.</p>
-        </div>
-      </div>
-    </article>
-
-    <article class="st-card" id="stCard-history" data-status="checking">
-      <div class="st-card-h">
-        <div class="st-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M8 13h8M8 16h5"/></svg></div>
-        <div>
-          <h2>Settled history</h2>
-          <p>Published monthly <span class="mono">.xlsx</span> workbooks feeding movement, evolution, and carry-over.</p>
-        </div>
-        <span class="st-src is-def" id="stBadge-history">Default</span>
-      </div>
-
-      <div class="st-trail-row">
         <nav class="st-trail" id="stTrail-history" aria-label="Settled history path segments"></nav>
-        <div class="st-utils">
-          <button type="button" class="btn sm ghost" id="stCopy-history">Copy</button>
-          <button type="button" class="btn sm ghost" id="stDefault-history">Use default</button>
+      </div>
+    </div>
+
+    <div class="st-tel" id="stTel-runs" data-k="runs" aria-live="polite" hidden></div>
+    <div class="st-tel" id="stTel-history" data-k="history" aria-live="polite" hidden></div>
+
+    <div class="st-body">
+      <div style="display:flex;flex-direction:column;min-height:0;min-width:0">
+        <div class="st-pane" data-k="runs" style="flex:1">
+          <div class="st-thead"><span></span><span>Run</span><span>Period</span><span>Size</span><span>State</span></div>
+          <div class="st-list" id="stList-runs"></div>
+          <div class="st-live"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4 10-10"/></svg>Switching points FSNE at the new folder immediately. Earlier runs stay untouched in the previous one.</div>
+        </div>
+        <div class="st-pane" data-k="history" style="flex:1">
+          <div class="st-thead"><span></span><span>Workbook</span><span>Month</span><span>Size</span><span>Parquet</span></div>
+          <div class="st-list" id="stList-history"></div>
         </div>
       </div>
-      <div class="st-input-row">
-        <input type="text" class="st-input" id="stInput-history" aria-label="Settled history folder path" spellcheck="false" autocomplete="off" placeholder="Full folder path for settled history">
-        <button type="button" class="btn st-browse-btn" id="stBrowse-history"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>Browse</button>
-        <button type="button" class="btn st-browse-btn" id="stNative-history" hidden title="Open native Windows folder dialog">Windows…</button>
-      </div>
 
-      <div class="st-meta-bar">
-        <div class="st-tel" id="stTel-history" aria-live="polite"><span class="st-tel-main"><span class="st-dot"></span><span>Loading…</span></span></div>
-      </div>
-
-      <div class="st-folio-foot">
-        <div class="st-cal-wrap">
-          <div class="st-cal-head"><span>Settled calendar coverage</span><b id="stCalYear">2026</b></div>
-          <div class="st-cal" id="stCalendar" aria-label="Settled months in folder"></div>
+      <aside class="st-info" aria-label="Folder details">
+        <div class="st-pane" data-k="runs">
+          <div>
+            <h3><span>Folder totals</span><b>RUN-*</b></h3>
+            <div class="st-stats"><div>Runs<b id="stStatRuns">0</b></div><div>Disk used<b id="stStatSize">0 B</b></div><div>Latest<b id="stStatLatest">—</b></div></div>
+          </div>
         </div>
-        <label class="st-seed" id="stSeedRow" hidden>
-          <input type="checkbox" id="stSeedCheck" checked>
-          <span id="stSeedLabel">Copy bundled baseline snapshots into this empty folder</span>
-        </label>
-      </div>
-    </article>
+        <div class="st-pane" data-k="history">
+          <div>
+            <h3><span>Settled coverage</span><b id="stCalYear">2026</b></h3>
+            <div class="st-cal" id="stCalendar" aria-label="Settled months in folder"></div>
+          </div>
+          <label class="st-seed" id="stSeedRow" hidden>
+            <input type="checkbox" id="stSeedCheck" checked>
+            <span id="stSeedLabel">Copy bundled baseline snapshots into this empty folder</span>
+          </label>
+          <div class="st-vb"><button type="button" class="btn sm" id="stExploreHistory">Parquet explorer</button><button type="button" class="btn sm primary" id="stVerifyHistory">Verify history</button></div>
+        </div>
+        <div class="st-kv">
+          <div><span>Isolation</span><b id="stIsoValue"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 4v5c0 5-3.5 8.5-8 9-4.5-.5-8-4-8-9V7l8-4z"/><path d="m9 12 2 2 4-4"/></svg><span id="stIsoText">Outside Git</span></b></div>
+          <div><span>Preferences</span><button type="button" class="st-link" id="stCopySettings" title="Copy the settings.json path">Copy settings.json path</button></div>
+        </div>
+      </aside>
+    </div>
+
+    <div class="st-status">
+      <button type="button" class="st-ss" id="stSeg-runs" data-k="runs" data-state="ok"><i class="st-dot"></i><b>runs</b><span id="stSegText-runs">—</span><span class="mono" id="stSegPath-runs"></span></button>
+      <button type="button" class="st-ss" id="stSeg-history" data-k="history" data-state="ok"><i class="st-dot"></i><b>history</b><span id="stSegText-history">—</span><span class="mono" id="stSegPath-history"></span></button>
+      <span class="sp"></span>
+      <span class="st-rt">
+        <span class="st-src is-def st-act" data-k="runs" id="stBadge-runs">Default</span>
+        <span class="st-src is-def st-act" data-k="history" id="stBadge-history">Default</span>
+        <button type="button" class="btn sm ghost st-act" data-k="runs" id="stCopy-runs">Copy path</button>
+        <button type="button" class="btn sm ghost st-act" data-k="history" id="stCopy-history">Copy path</button>
+        <button type="button" class="btn sm ghost st-act" data-k="runs" id="stDefault-runs">Use default</button>
+        <button type="button" class="btn sm ghost st-act" data-k="history" id="stDefault-history">Use default</button>
+      </span>
+    </div>
   </div>
 
-  <section class="st-integrity" aria-labelledby="stIntegrityTitle">
-    <div><h2 id="stIntegrityTitle">History verification</h2><p>Check that the Parquet FSNE reads matches its Excel export. Inspect changed batches, values and totals, or browse the saved rows and report dates.</p></div>
-    <div class="st-integrity-actions"><button type="button" class="btn" id="stExploreHistory">Parquet explorer</button><button type="button" class="btn primary" id="stVerifyHistory">Verify history</button></div>
-  </section>
-
-  <footer class="st-dock" id="stDock" data-state="synced">
-    <div class="st-dock-msg">
-      <span class="st-dock-dot" aria-hidden="true"></span>
-      <span id="stApplyHint" aria-live="polite">Active folders match your current selection.</span>
-    </div>
-    <div class="st-dock-acts">
-      <button type="button" class="btn" id="stResetAll" disabled>Reset defaults</button>
-      <button type="button" class="btn primary" id="stApply" disabled>Apply storage folders</button>
-    </div>
-  </footer>
+  <div class="st-dock" id="stDock" data-state="synced">
+    <span class="st-dock-dot" aria-hidden="true"></span>
+    <span id="stApplyHint" aria-live="polite">Active folders match your current selection.</span>
+  </div>
 </section>
+
+<dialog id="stConfirm" aria-labelledby="stConfirmTitle">
+  <div class="st-dg">
+    <h2 id="stConfirmTitle">Apply storage folders?</h2>
+    <p>FSNE will point at these folders immediately. Existing files are never moved or deleted.</p>
+    <div class="st-chg" id="stChg"></div>
+    <div class="st-acts"><button type="button" class="btn" id="stConfirmCancel">Cancel</button><button type="button" class="btn primary" id="stConfirmApply">Apply folders</button></div>
+  </div>
+</dialog>
 
 <dialog id="hiDialog" aria-labelledby="hiTitle">
   <header class="hi-head"><div><h2 id="hiTitle">History inspector</h2><p>Compare Excel with the loaded Parquet, or explore saved records. Checks are read-only; regeneration works on shared or frozen run history, always asks first and keeps a backup.</p></div><button type="button" class="btn sm ghost" id="hiClose" aria-label="Close history inspector">✕</button></header>

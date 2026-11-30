@@ -137,6 +137,66 @@ def _history_months(path: Path) -> list[str]:
     return sorted(months)
 
 
+def _run_items(path: Path, *, limit: int = 12) -> list[dict]:
+    """Newest runs with their top-level contents, for the Storage folder listing (read-only)."""
+    try:
+        run_dirs = sorted((p for p in path.glob("RUN-*") if (p / "meta.json").is_file()), key=lambda p: p.name, reverse=True)
+    except OSError:
+        return []
+    items: list[dict] = []
+    for run_dir in run_dirs[:limit]:
+        try:
+            meta = json.loads((run_dir / "meta.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            meta = {}
+        if not isinstance(meta, dict):
+            meta = {}
+        parts: list[dict] = []
+        try:
+            entries = sorted(run_dir.iterdir(), key=lambda p: (not p.is_dir(), p.name))
+        except OSError:
+            entries = []
+        for entry in entries:
+            try:
+                if entry.is_dir():
+                    parts.append({"name": entry.name + "/", "bytes": _directory_bytes(entry, max_entries=500)})
+                else:
+                    parts.append({"name": entry.name, "bytes": entry.stat().st_size})
+            except OSError:
+                continue
+        items.append({
+            "id": run_dir.name,
+            "month": str(meta.get("fsne_month") or ""),
+            "label": str(meta.get("label") or ""),
+            "status": str(meta.get("status") or ""),
+            "bytes": sum(part["bytes"] for part in parts),
+            "parts": parts,
+        })
+    return items
+
+
+def _history_items(path: Path) -> list[dict]:
+    """Settled workbooks, newest first, with whether the Parquet FSNE reads exists beside each."""
+    try:
+        files = [p for p in path.glob("*.xlsx") if p.is_file() and not p.name.startswith("~$")]
+    except OSError:
+        return []
+    items: list[dict] = []
+    for entry in sorted(files, key=lambda p: p.name, reverse=True):
+        match = MONTH_PATTERN.search(entry.stem)
+        try:
+            size = entry.stat().st_size
+        except OSError:
+            size = 0
+        items.append({
+            "name": entry.name,
+            "month": f"{match.group(1)}-{match.group(2)}" if match else "",
+            "bytes": size,
+            "parquet": entry.with_suffix(".parquet").is_file(),
+        })
+    return items
+
+
 def _count_runs(path: Path) -> int:
     try:
         return sum(1 for _ in path.glob("RUN-*/meta.json"))
@@ -201,6 +261,7 @@ def inspect_path(kind: str, raw_path: str) -> dict:
                 "count": count,
                 "count_label": f"{count} run" if count == 1 else f"{count} runs",
                 "bytes": _directory_bytes(resolved),
+                "items": _run_items(resolved),
             }
         count = _count_history_files(resolved)
         months = _history_months(resolved)
@@ -216,6 +277,7 @@ def inspect_path(kind: str, raw_path: str) -> dict:
             "months": months,
             "in_git_repo": _in_git_repo(resolved),
             "bytes": _directory_bytes(resolved),
+            "items": _history_items(resolved),
         }
 
     ancestor = _nearest_existing_ancestor(resolved)
@@ -240,6 +302,7 @@ def inspect_path(kind: str, raw_path: str) -> dict:
         "months": [] if kind == "history" else None,
         "in_git_repo": _in_git_repo(ancestor) if kind == "history" else None,
         "bytes": 0,
+        "items": [],
     }
 
 

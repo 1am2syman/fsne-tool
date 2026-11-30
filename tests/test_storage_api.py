@@ -80,8 +80,27 @@ class StorageSettingsTests(unittest.TestCase):
         self.assertEqual(h_info["count"], 2)
         self.assertEqual(h_info["months"], ["2026-07", "2026-08"])
 
+        self.assertEqual([i["name"] for i in h_info["items"]], ["2026_08_24.xlsx", "2026_07_06.xlsx"])
+        self.assertEqual(h_info["items"][0]["month"], "2026-08")
+        self.assertEqual(h_info["items"][0]["bytes"], 1)
+        self.assertFalse(h_info["items"][0]["parquet"])
+        (hist / "2026_08_24.parquet").write_bytes(b"p")
+        self.assertTrue(inspect_path("history", str(hist))["items"][0]["parquet"])
+
+        (runs / "RUN-0001" / "meta.json").write_text('{"fsne_month": "2026-10", "status": "ok", "label": "Oct"}')
+        (runs / "RUN-0001" / "input").mkdir()
+        (runs / "RUN-0001" / "input" / "a.xlsx").write_bytes(b"12345")
+        (runs / "RUN-0002").mkdir()
+        (runs / "RUN-0002" / "meta.json").write_text("not json")
+        run_items = inspect_path("runs", str(runs))["items"]
+        self.assertEqual([i["id"] for i in run_items], ["RUN-0002", "RUN-0001"])
+        self.assertEqual((run_items[1]["month"], run_items[1]["status"]), ("2026-10", "ok"))
+        self.assertEqual(run_items[1]["parts"][0], {"name": "input/", "bytes": 5})
+        self.assertEqual(run_items[0]["status"], "")
+
         new_dir = self.root / "brand-new" / "history"
         n_info = inspect_path("history", str(new_dir))
+        self.assertEqual(n_info["items"], [])
         self.assertTrue(n_info["valid"])
         self.assertTrue(n_info["will_create"])
         self.assertFalse(new_dir.exists())

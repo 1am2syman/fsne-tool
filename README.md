@@ -41,6 +41,8 @@ If an older updater repeatedly asks `Deletion of directory 'vendor/' failed. Sho
 
 By default, user runs and settled history live outside the repository under `Documents/FSNE/runs` and `Documents/FSNE/history` (using the Windows Documents known folder on Windows), so repository updates never overwrite user data. On first launch, a new external `history/` folder is seeded with the baseline snapshots shipped in the repository's `history/` folder. You can inspect or change both folders live from the **Storage** page in the sidebar (saved to `Documents/FSNE/settings.json`), or lock them at startup with `FSNE_RUNS_DIR` and `FSNE_HISTORY_DIR` (existing in-repo `runs/` folders can be pointed to directly or moved to `Documents/FSNE/runs`).
 
+The Storage page is an explorer: one tab per folder (*Working runs*, *Settled history*), a path bar with Browse, and a contents list (runs expand to their input/output/log files; history lists each workbook and whether its Parquet exists). The status bar shows both folders at all times, edits are marked with a blue dot, and *Apply folders* lists each from → to change for confirmation before switching.
+
 ### Storage & platform support limits
 
 - **Multi-instance storage roots:** concurrent instances may use identical or disjoint actual data roots (identical or aliased roots are excluded by OS leases). Across-instance parent/child nested roots are unsupported and are not detected by those locks; nested runs/history within one instance are rejected.
