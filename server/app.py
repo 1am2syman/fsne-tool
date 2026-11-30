@@ -41,6 +41,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import cast
 from urllib.parse import parse_qs, unquote, urlsplit
+from uuid import uuid4
 
 import polars as pl
 
@@ -59,6 +60,7 @@ from ui.status_data import with_categories
 
 from . import runs as runs_mod
 from . import storage
+from .diagnostics import Diagnostics
 from .runs import ROOT, SLOTS, RunError, Store
 from .updater import AppControl, UpdateError
 
@@ -133,7 +135,8 @@ class AppServer(ThreadingHTTPServer):
     daemon_threads = False
     block_on_close = True
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, diagnostics=None, **kwargs):
+        self.diagnostics = diagnostics or Diagnostics()
         self.app_control: AppControl | None = None
         self._connections = set()
         self._connections_lock = threading.Lock()
@@ -164,6 +167,8 @@ class AppServer(ThreadingHTTPServer):
 
 
 def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770, *, listener=None) -> AppServer:
+    diagnostics = Diagnostics()
+
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         server_version = "fsne"
@@ -175,12 +180,27 @@ def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770, *, list
             self.rfile = io.BufferedReader(_RequestReader(self.connection, store))
 
         def handle_one_request(self) -> None:
+            self._diagnostic_id = None
+            self._diagnostic_started = time.monotonic()
             try:
                 super().handle_one_request()
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError) as exc:
                 # Header/keep-alive reads also use _RequestReader, outside dispatch.
                 self.close_connection = True
                 logging.getLogger(__name__).info("HTTP client disconnected: %s", type(exc).__name__)
+
+        def send_response(self, code, message=None):
+            # Parsing can reject a malformed request before path/headers exist.
+            headers = getattr(self, "headers", {})
+            diagnostics.record(
+                "http", method=self.command, path=urlsplit(getattr(self, "path", "")).path, status=code,
+                elapsed_ms=round((time.monotonic() - getattr(self, "_diagnostic_started", time.monotonic())) * 1000, 2),
+                request_bytes=_length(headers.get("Content-Length")), request_id=getattr(self, "_diagnostic_id", None),
+            )
+            super().send_response(code, message)
+            request_id = getattr(self, "_diagnostic_id", None)
+            if request_id is not None:
+                self.send_header("X-FSNE-Request-ID", request_id)
 
         # ---- helpers ---------------------------------------------------
         def _send(self, status: int, body: bytes, ctype: str, extra: dict | None = None) -> None:
@@ -212,6 +232,8 @@ def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770, *, list
             self._send(status, json.dumps(payload).encode(), "application/json")
 
         def _error(self, status: int, message: str) -> None:
+            diagnostics.record("http_error", method=self.command, path=urlsplit(self.path).path,
+                               status=status, message=message, request_id=getattr(self, "_diagnostic_id", None))
             # A rejected upload may leave an unread request body. Do not parse
             # those bytes as another HTTP request on this connection.
             self.close_connection = True
@@ -273,9 +295,9 @@ def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770, *, list
             except FileNotFoundError as exc:
                 raise RunError("No saved reports to chart") from exc
 
-        def _body_json(self) -> dict:
+        def _body_json(self, *, limit: int = 1 << 16) -> dict:
             length = _length(self.headers.get("Content-Length"))
-            if length > 1 << 16:
+            if length > limit:
                 raise RunError("Request too large")
             raw = self.rfile.read(length) if length else b"{}"
             try:
@@ -321,9 +343,20 @@ def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770, *, list
                 watcher.join()
 
         def _dispatch(self, method: str) -> None:
+            # Exclude time spent waiting for the next keep-alive request.
+            self._diagnostic_started = time.monotonic()
+            self._diagnostic_id = uuid4().hex
+            diagnostics.record("request_start", method=method, path=urlsplit(self.path).path,
+                               request_id=self._diagnostic_id, request_bytes=_length(self.headers.get("Content-Length")))
             path = urlsplit(self.path).path
             if path.startswith("/fsne/"):
                 path = path[len("/fsne"):]
+            if path == "/api/diagnostics" and method == "GET":
+                server = cast(AppServer, self.server)
+                try:
+                    return self._json(server.diagnostics.report(store, server.app_control))
+                except Exception as exc:  # noqa: BLE001 — Convert export failures at the HTTP boundary.
+                    return self._unexpected_error(method, path, exc)
             if path == "/api/app" or path.startswith("/api/app/"):
                 return self._app_control(method, path)
             try:
@@ -343,7 +376,7 @@ def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770, *, list
             control.runs_dir, control.history_dir = store.dir, store.history_dir
             if method == "GET" and path == "/api/app":
                 return self._json(control.status())
-            if method != "POST" or path not in {"/api/app/quit", "/api/app/check-update", "/api/app/update", "/api/app/page-ready", "/api/app/window-ready"}:
+            if method != "POST" or path not in {"/api/app/quit", "/api/app/check-update", "/api/app/update", "/api/app/page-ready", "/api/app/window-ready", "/api/app/copy-log"}:
                 return self._error(404, "Not found")
             origin = self.headers.get("Origin")
             if origin and urlsplit(origin).netloc != self.headers.get("Host"):
@@ -351,8 +384,18 @@ def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770, *, list
             if self.headers.get("X-FSNE-Control") != control.instance:
                 return self._error(403, "This page belongs to an older FSNE session. Refresh before continuing.")
             try:
-                body = self._body_json()
+                body = self._body_json(limit=12 << 20 if path == "/api/app/copy-log" else 1 << 16)
                 self.close_connection = True
+                if path == "/api/app/copy-log":
+                    if self.client_address[0] not in {"127.0.0.1", "::1"} or urlsplit("http://" + self.headers.get("Host", "")).hostname not in {"127.0.0.1", "localhost", "::1"}:
+                        return self._error(403, "Copy log requires the local Windows app. Use Download log here.")
+                    if not isinstance(body.get("browser"), dict):
+                        return self._error(400, "Browser diagnostics are required.")
+                    try:
+                        filename = diagnostics.copy_report(store, control, body["browser"])
+                    except OSError as exc:
+                        return self._error(400, str(exc))
+                    return self._json({"copied": True, "filename": filename})
                 if path == "/api/app/check-update":
                     return self._json(control.check())
                 if path == "/api/app/page-ready":
@@ -474,6 +517,10 @@ def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770, *, list
         def _unexpected_error(self, method: str, url: str, exc: Exception) -> None:
             if isinstance(exc, InterruptedError):
                 return self._error(503, "Request cancelled during shutdown")
+            diagnostics.record(
+                "server_error", method=method, path=url, exception=type(exc).__name__, detail=str(exc),
+                request_id=getattr(self, "_diagnostic_id", None),
+            )
             logging.getLogger(__name__).exception("Server error during %s %s", method, url)
             return self._error(500, f"Server error: {exc.__class__.__name__}")
 
@@ -666,8 +713,8 @@ def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770, *, list
             return None
 
     if listener is None:
-        return AppServer((host, port), Handler)
-    server = AppServer((host, port), Handler, bind_and_activate=False)
+        return AppServer((host, port), Handler, diagnostics=diagnostics)
+    server = AppServer((host, port), Handler, bind_and_activate=False, diagnostics=diagnostics)
     server.socket.close()
     server.socket = listener
     server.server_address = listener.getsockname()

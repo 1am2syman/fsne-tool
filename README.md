@@ -49,6 +49,27 @@ By default, user runs and settled history live outside the repository under `Doc
 - **Network / redirected roots:** UNC and network data roots fail closed (cross-machine concurrent writing is unsupported). An actually redirected Windows Documents folder (for example OneDrive) was accepted as an **untested** environment case in validation.
 - **Unverified environments & boundaries:** genuine second-logon/other-user and independent-remote control-pipe rejection and real sign-out/sign-in persistence remain **unverified** (do not assume certified cross-session or remote rejection). Real Norm coexistence, Windows 11, and Chrome remain unverified until explicitly validated. **Supported release scope: Windows 10 x64 with Microsoft Edge (default profile).** In a Windows 10 pin session the pinned launcher started, reopened and restarted correctly, but in-place pinned-copy repair, the stale-identity case and update-then-pin were not verified, and the taskbar icon sometimes failed to open after a repair; pin FSNE only from its Start-menu or Desktop shortcut and re-pin if that happens.
 
+### Troubleshooting with Log
+
+Open **Log** in the left sidebar to inspect **Overview**, **Errors**, **Activity**, **Run logs**, and **System**. Each section scrolls independently of the dialog controls. Search filters the selected section; **Refresh** collects the latest snapshot. **Download log** always exports the complete combined JSON report, including entries hidden by the current search or section. Send that file with a short description of what went wrong and approximately when it happened.
+
+In the **local Windows app**, **Copy log** places the JSON **file** on the Windows clipboard as a file attachment. Paste it with **Ctrl+V** into a chat or folder that accepts files. It does not copy the log text or a path string. Copies are kept in the installation state directory under `diagnostic-exports/`, retaining the ten most recent files so they remain available for pasting. Hosted/remote browser sessions use **Download log**; they cannot put a file onto your computer’s native file clipboard. A busy Windows clipboard produces a retry message.
+
+Recording begins when the page opens. The report combines JavaScript errors and rejected promises, console messages, recent button/field activity (without field values), fetch status and timings, resource/page timings, browser/display/network details, backend requests and error tracebacks, worker/lifecycle state, recent pipeline and launcher/update logs, Python/dependency/build versions, OS/CPU/memory details, folder metadata and free disk space. Backend memory, CPU time, disk space and worker health are sampled every minute while the server runs. Optional collectors report their own failures instead of preventing the export. If the server is unreachable, the viewer and download still provide the available browser evidence.
+
+Browser recording keeps the newest 1,000 events and periodically saves up to 300 in the same tab’s session storage for reload recovery. Server request/health history keeps 1,000 in-memory events and writes rotating `diagnostics.jsonl` files under the installation state directory (2 MiB each, three backups). Exports include the latest 30 run statuses, at most 24 log tails of 96 KiB each, and up to 150 immediate entries per inspected folder; limits and truncation are recorded in the report. Download promptly after a problem, before closing the page or older evidence rotates out.
+
+Reports include machine names, paths and filenames. They exclude workbook/report cell data, request bodies, cookies and arbitrary environment variables; known credential fields and common secret patterns in log messages are redacted. Review free-form error/log text before sharing externally, since redaction cannot recognize every possible secret format. These diagnostics cover FSNE and its host, rather than unrelated applications or a full OS event-log dump. Restart the backend and refresh the page after installing this feature.
+
+Diagnostics regression checks use temporary data and require no sample workbooks:
+
+```bash
+POLARS_MAX_THREADS=2 uv run python -m unittest tests.test_diagnostics tests.test_app_controls tests.test_server -q
+node --test tests/diagnostics.test.cjs tests/app_controls.test.cjs
+```
+
+The HTTP and browser checks cover capture, redaction, bounded retention, offline exports and copy permissions. Win32 clipboard format, memory ownership and failures are tested with mocked Windows APIs; an actual Windows file paste remains unverified from the Linux validation host.
+
 ### Upgrading from in-repository data folders
 
 Before updating an existing installation, close the app and **copy the complete `runs/` and `history/` folders to a safe location outside the repository**. Preserve every run's subfolders, metadata and outputs, and all history files, including locally settled months. The updater resets tracked files to upstream, so local history commits alone are not a backup.
