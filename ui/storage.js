@@ -2,11 +2,45 @@
 (() => {
   const $ = s => document.querySelector(s);
   const $$ = s => [...document.querySelectorAll(s)];
-  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
   const apiUrl = path => {
     const u = new URL('api/' + path, location.href);
     return u.pathname + u.search;
   };
+
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+
+  // Build elements directly (never parse HTML from data): DOM('div', 'cls', 'text').
+  const DOM = (tag, cls, text) => {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  };
+
+  // Icons as attribute tables; iconEl builds the <svg> without any HTML string.
+  const ICON_SHAPES = {
+    default: [['path', 'd', 'M12 3l8 4v5c0 5-3.5 8.5-8 9-4.5-.5-8-4-8-9V7l8-4z']],
+    documents: [['path', 'd', 'M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z'], ['path', 'd', 'M14 3v5h5']],
+    home: [['path', 'd', 'M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z']],
+    baseline: [['path', 'd', 'M4 7h16M4 12h16M4 17h10']],
+    drive: [['rect', 'x', '3', 'y', '6', 'width', '18', 'height', '12', 'rx', '2'], ['circle', 'cx', '7.5', 'cy', '12', 'r', '1', 'fill', 'currentColor'], ['path', 'd', 'M12 12h5']],
+    folder: [['path', 'd', 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z']],
+    runs: [['path', 'd', 'M4 6h16M4 12h16M4 18h10'], ['circle', 'cx', '18', 'cy', '18', 'r', '2.5']],
+    history: [['path', 'd', 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z'], ['path', 'd', 'M8 13h8M8 16h5']],
+    chevron: [['path', 'd', 'm9 6 6 6-6 6']],
+    file: [['path', 'd', 'M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z'], ['path', 'd', 'M14 3v5h5']],
+    shield: [['path', 'd', 'M12 3l8 4v5c0 5-3.5 8.5-8 9-4.5-.5-8-4-8-9V7l8-4z'], ['path', 'd', 'm9 12 2 2 4-4']],
+  };
+
+  function iconEl(kind) {
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    for (const shape of ICON_SHAPES[kind] || ICON_SHAPES.folder) {
+      const part = document.createElementNS(SVG_NS, shape[0]);
+      for (let i = 1; i < shape.length; i += 2) part.setAttribute(shape[i], shape[i + 1]);
+      svg.append(part);
+    }
+    return svg;
+  }
 
   async function api(path, options) {
     const response = await fetch(apiUrl(path), {cache: 'no-store', ...options});
@@ -28,12 +62,12 @@
   const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
   const ICONS = {
-    default: '<svg viewBox="0 0 24 24"><path d="M12 3l8 4v5c0 5-3.5 8.5-8 9-4.5-.5-8-4-8-9V7l8-4z"/></svg>',
-    documents: '<svg viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>',
-    home: '<svg viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>',
-    baseline: '<svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h10"/></svg>',
-    drive: '<svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2"/><circle cx="7.5" cy="12" r="1" style="fill:currentColor"/><path d="M12 12h5"/></svg>',
-    folder: '<svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
+    default: 'default',
+    documents: 'documents',
+    home: 'home',
+    baseline: 'baseline',
+    drive: 'drive',
+    folder: 'folder',
   };
 
   let state = null;
@@ -111,12 +145,6 @@
   }
 
   const KIND_LABEL = {runs: 'Working runs', history: 'Settled history'};
-  const KIND_ICON = {
-    runs: '<svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/><circle cx="18" cy="18" r="2.5"/></svg>',
-    history: '<svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M8 13h8M8 16h5"/></svg>',
-  };
-  const CHEVRON = '<svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>';
-  const FILE_ICON = '<svg viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>';
   const RUN_STATE = {
     ok: ['Complete', ''], draft: ['Draft', 'mute'], queued: ['Queued', 'warn'], running: ['Running', 'warn'],
     bad: ['Failed', 'bad'], cancelled: ['Cancelled', 'mute'],
@@ -148,20 +176,28 @@
     if (!trail || !state) return;
     const segs = pathSegments(draft[kind]);
     if (addr) addr.dataset.trail = segs.length ? 'on' : 'off';
-    if (!segs.length) {
-      trail.innerHTML = '';
-      return;
-    }
+    trail.replaceChildren();
+    if (!segs.length) return;
     // Keep the trail concise on deep paths: root + ellipsis + last 3 segments
     const shown = segs.length > 4 ? [segs[0], {ellipsis: true}, ...segs.slice(-3)] : segs;
     const locked = state[kind].locked;
-    trail.innerHTML = shown.map((seg, idx) => {
-      const sep = idx ? '<span class="st-trail-sep" aria-hidden="true">›</span>' : '';
-      if (seg.ellipsis) return `${sep}<span class="st-trail-ell">…</span>`;
+    shown.forEach((seg, idx) => {
+      if (idx) trail.append(DOM('span', 'st-trail-sep', '›'));
+      if (seg.ellipsis) {
+        trail.append(DOM('span', 'st-trail-ell', '…'));
+        return;
+      }
       const isLast = idx === shown.length - 1;
-      if (locked) return `${sep}<span class="st-trail-seg${isLast ? ' is-cur' : ''}">${esc(seg.label)}</span>`;
-      return `${sep}<button type="button" class="st-trail-seg${isLast ? ' is-cur' : ''}" data-trail-kind="${kind}" data-trail-path="${esc(seg.path)}" title="Browse ${esc(seg.path)}">${esc(seg.label)}</button>`;
-    }).join('');
+      const node = locked ? DOM('span', 'st-trail-seg', seg.label) : DOM('button', 'st-trail-seg', seg.label);
+      if (!locked) {
+        node.type = 'button';
+        node.dataset.trailKind = kind;
+        node.dataset.trailPath = seg.path;
+        node.title = `Browse ${seg.path}`;
+      }
+      if (isLast) node.classList.add('is-cur');
+      trail.append(node);
+    });
   }
 
   function renderCalendarMatrix(info) {
@@ -178,12 +214,20 @@
     if (yearEl) {
       yearEl.textContent = `${latestYear} · ${activeSet.size} of 12` + (otherYears.length ? ` (+${otherYears.join(', ')})` : '');
     }
-    box.innerHTML = MONTH_NAMES.map((name, i) => {
-      const has = activeSet.has(i + 1);
-      if (!has) return `<div class="st-mcell" title="${name} ${latestYear}: No snapshot"><span>${name}</span><i></i></div>`;
-      const month = `${latestYear}-${String(i + 1).padStart(2, '0')}`;
-      return `<button type="button" class="st-mcell is-hit" data-month="${month}" title="${name} ${latestYear}: settled snapshot present. Verify, or regenerate its Parquet from Excel"><span>${name}</span><i></i></button>`;
-    }).join('');
+    box.replaceChildren();
+    MONTH_NAMES.forEach((name, i) => {
+      const hit = activeSet.has(i + 1);
+      const cell = hit ? DOM('button', 'st-mcell is-hit') : DOM('div', 'st-mcell');
+      if (hit) {
+        cell.type = 'button';
+        cell.dataset.month = `${latestYear}-${String(i + 1).padStart(2, '0')}`;
+        cell.title = `${name} ${latestYear}: settled snapshot present. Verify, or regenerate its Parquet from Excel`;
+      } else {
+        cell.title = `${name} ${latestYear}: No snapshot`;
+      }
+      cell.append(DOM('span', null, name), DOM('i'));
+      box.append(cell);
+    });
     box.querySelectorAll('button[data-month]').forEach(b => b.addEventListener('click', () => window.fsneHistoryInspector?.open('compare', {month: b.dataset.month})));
 
     const emptyTarget = info && info.valid && (info.will_create || info.count === 0);
@@ -195,37 +239,76 @@
     }
   }
 
+  function runRow(run) {
+    const [label, tone] = RUN_STATE[run.status] || [run.status || 'Unknown', 'mute'];
+    const open = openRuns.has(run.id);
+    const group = DOM('div', 'st-rg');
+    group.dataset.open = String(open);
+    group.dataset.run = run.id;
+    const row = DOM('button', 'st-li');
+    row.type = 'button';
+    row.setAttribute('aria-expanded', String(open));
+    row.dataset.toggle = '';
+    const ico = DOM('span', 'st-li-ico');
+    ico.append(iconEl('chevron'));
+    const note = DOM('span', 'st-li-n', label);
+    if (tone) note.dataset.tone = tone;
+    row.append(ico, DOM('b', null, run.id), DOM('span', 'st-li-m', monthLabel(run.month) + (run.label ? ' · ' + run.label : '')), DOM('span', 'st-li-s', fmtBytes(run.bytes)), note);
+    const kids = DOM('div', 'st-kids');
+    const parts = run.parts || [];
+    for (const part of parts) {
+      const kid = DOM('div', 'st-kid');
+      const name = DOM('b');
+      name.append(iconEl(part.name.endsWith('/') ? 'folder' : 'file'), document.createTextNode(part.name));
+      kid.append(name, DOM('span', 'mono', fmtBytes(part.bytes)));
+      kids.append(kid);
+    }
+    if (!parts.length) {
+      const kid = DOM('div', 'st-kid');
+      kid.append(DOM('b', null, 'Empty'));
+      kids.append(kid);
+    }
+    group.append(row, kids);
+    return group;
+  }
+
+  function fileRow(file) {
+    const row = DOM('div', 'st-li');
+    const ico = DOM('span', 'st-li-ico');
+    ico.append(iconEl('file'));
+    const note = DOM('span', 'st-li-n', file.parquet ? 'Parquet ready' : 'Excel only');
+    if (!file.parquet) note.dataset.tone = 'warn';
+    row.append(ico, DOM('b', null, file.name), DOM('span', 'st-li-m', monthLabel(file.month)), DOM('span', 'st-li-s', fmtBytes(file.bytes)), note);
+    return row;
+  }
+
   function renderList(kind) {
-    const el = $(`#stList-${kind}`);
-    if (!el) return;
+    const list = $(`#stList-${kind}`);
+    if (!list) return;
     const info = preview[kind];
     const items = info && info.valid && Array.isArray(info.items) ? info.items : [];
+    list.replaceChildren();
     if (!info) {
-      el.innerHTML = '<div class="st-empty">Checking folder…</div>';
+      list.append(DOM('div', 'st-empty', 'Checking folder…'));
       return;
     }
     if (!info.valid) {
-      el.innerHTML = '<div class="st-empty">This folder cannot be used. See the message above.</div>';
+      list.append(DOM('div', 'st-empty', 'This folder cannot be used. See the message above.'));
       return;
     }
     if (!items.length) {
-      el.innerHTML = `<div class="st-empty">${'Empty — nothing saved here yet.'}</div>`;
+      list.append(DOM('div', 'st-empty', 'Empty — nothing saved here yet.'));
       return;
     }
     if (kind === 'runs') {
-      el.innerHTML = items.map(run => {
-        const [label, tone] = RUN_STATE[run.status] || [run.status || 'Unknown', 'mute'];
-        const open = openRuns.has(run.id);
-        const kids = (run.parts || []).map(part =>
-          `<div class="st-kid"><b>${part.name.endsWith('/') ? ICONS.folder : FILE_ICON}${esc(part.name)}</b><span class="mono">${esc(fmtBytes(part.bytes))}</span></div>`).join('');
-        return `<div class="st-rg" data-open="${open}" data-run="${esc(run.id)}">
-          <button type="button" class="st-li" aria-expanded="${open}" data-toggle><span class="st-li-ico">${CHEVRON}</span><b>${esc(run.id)}</b><span class="st-li-m">${esc(monthLabel(run.month))}${run.label ? ' · ' + esc(run.label) : ''}</span><span class="st-li-s">${esc(fmtBytes(run.bytes))}</span><span class="st-li-n" data-tone="${tone}">${esc(label)}</span></button>
-          <div class="st-kids">${kids || '<div class="st-kid"><b>Empty</b></div>'}</div></div>`;
-      }).join('') + (info.count > items.length ? `<div class="st-more">+ ${info.count - items.length} older run${info.count - items.length === 1 ? '' : 's'} not listed</div>` : '');
+      for (const run of items) list.append(runRow(run));
+      if (info.count > items.length) {
+        const older = info.count - items.length;
+        list.append(DOM('div', 'st-more', `+ ${older} older run${older === 1 ? '' : 's'} not listed`));
+      }
       return;
     }
-    el.innerHTML = items.map(file =>
-      `<div class="st-li"><span class="st-li-ico">${FILE_ICON}</span><b>${esc(file.name)}</b><span class="st-li-m">${esc(monthLabel(file.month))}</span><span class="st-li-s">${esc(fmtBytes(file.bytes))}</span><span class="st-li-n" data-tone="${file.parquet ? '' : 'warn'}">${file.parquet ? 'Parquet ready' : 'Excel only'}</span></div>`).join('');
+    for (const file of items) list.append(fileRow(file));
   }
 
   function renderTelemetry(kind) {
@@ -274,7 +357,8 @@
     if (info) {
       tel.dataset.tone = tone;
       tel.hidden = !message;
-      tel.innerHTML = message ? `<span class="st-dot ${tone === 'bad' ? 'is-bad' : 'is-warn'}"></span><span>${esc(message)}</span>` : '';
+      tel.replaceChildren();
+      if (message) tel.append(DOM('span', 'st-dot' + (tone === 'bad' ? ' is-bad' : ' is-warn')), DOM('span', null, message));
     }
     seg.dataset.state = state_;
     tab.dataset.state = state_;
@@ -396,10 +480,19 @@
 
   function confirmApply() {
     if (!state || saving) return;
-    const rows = ['runs', 'history'].filter(k => !samePath(draft[k], state[k].path)).map(k =>
-      `<div><div class="k">${KIND_ICON[k]}${KIND_LABEL[k]}</div><div class="r"><span>from</span><b>${esc(state[k].path)}</b><span>to</span><span class="new">${esc(preview[k]?.resolved || draft[k])}</span></div></div>`);
-    if (!rows.length) return;
-    $('#stChg').innerHTML = rows.join('');
+    const changed = ['runs', 'history'].filter(k => !samePath(draft[k], state[k].path));
+    if (!changed.length) return;
+    const box = $('#stChg');
+    box.replaceChildren();
+    for (const k of changed) {
+      const row = DOM('div');
+      const head = DOM('div', 'k');
+      head.append(iconEl(k), DOM('span', null, KIND_LABEL[k]));
+      const detail = DOM('div', 'r');
+      detail.append(DOM('span', null, 'from'), DOM('b', null, state[k].path), DOM('span', null, 'to'), DOM('span', 'new', preview[k]?.resolved || draft[k]));
+      row.append(head, detail);
+      box.append(row);
+    }
     $('#stConfirm').showModal();
   }
 
@@ -504,7 +597,7 @@
     $('#fbChoose').disabled = true;
     $('#fbNewBtn').disabled = true;
     $('#fbUp').disabled = true;
-    $('#fbList').innerHTML = '<div class="fb-empty">Loading folders…</div>';
+    $('#fbList').replaceChildren(DOM('div', 'fb-empty', 'Loading folders…'));
     try {
       const qs = new URLSearchParams({kind: browserKind});
       if (targetPath) qs.set('path', targetPath);
@@ -517,7 +610,7 @@
       if (seq !== browseSeq) return;
       $('#fbError').textContent = e.message;
       $('#fbError').hidden = false;
-      $('#fbList').innerHTML = '<div class="fb-empty">Could not read this folder.</div>';
+      $('#fbList').replaceChildren(DOM('div', 'fb-empty', 'Could not read this folder.'));
     }
   }
 
@@ -532,15 +625,26 @@
     $('#fbWriteNote').textContent = writable ? 'Writable folder' : 'Read-only — choose another folder';
     $('#fbWriteNote').className = 'fb-write ' + (writable ? 'is-ok' : 'is-bad');
 
-    $('#fbCrumbs').innerHTML = breadcrumbs.map((c, idx) => {
-      const sep = idx && breadcrumbs[idx - 1].label !== '/' ? '<span class="fb-sep">/</span>' : '';
-      return `${sep}<button type="button" class="fb-crumb" data-bpath="${esc(c.path)}">${esc(c.label)}</button>`;
-    }).join('');
+    const crumbs = $('#fbCrumbs');
+    crumbs.replaceChildren();
+    breadcrumbs.forEach((c, idx) => {
+      if (idx && breadcrumbs[idx - 1].label !== '/') crumbs.append(DOM('span', 'fb-sep', '/'));
+      const crumb = DOM('button', 'fb-crumb', c.label);
+      crumb.type = 'button';
+      crumb.dataset.bpath = c.path;
+      crumbs.append(crumb);
+    });
 
-    $('#fbBookmarks').innerHTML = bookmarks.map(b => {
-      const on = samePath(b.path, path);
-      return `<button type="button" class="fb-bm${on ? ' is-on' : ''}" data-bpath="${esc(b.path)}" title="${esc(b.path)}">${ICONS[b.role] || ICONS.folder}<span>${esc(b.label)}</span></button>`;
-    }).join('');
+    const marks = $('#fbBookmarks');
+    marks.replaceChildren();
+    for (const b of bookmarks) {
+      const mark = DOM('button', 'fb-bm' + (samePath(b.path, path) ? ' is-on' : ''));
+      mark.type = 'button';
+      mark.dataset.bpath = b.path;
+      mark.title = b.path;
+      mark.append(iconEl(ICONS[b.role] || 'folder'), DOM('span', null, b.label));
+      marks.append(mark);
+    }
 
     renderBrowserFolders();
   }
@@ -549,13 +653,23 @@
     if (!browserState) return;
     const q = $('#fbFilter').value.trim().toLowerCase();
     const list = browserState.folders.filter(f => !q || f.name.toLowerCase().includes(q));
+    const rows = $('#fbList');
     if (!list.length) {
-      $('#fbList').innerHTML = `<div class="fb-empty">${q ? 'No subfolders match your filter.' : 'No subfolders here. Create one below or select this folder.'}</div>`;
+      rows.replaceChildren(DOM('div', 'fb-empty', q ? 'No subfolders match your filter.' : 'No subfolders here. Create one below or select this folder.'));
       return;
     }
-    $('#fbList').innerHTML = list.map(f =>
-      `<button type="button" class="fb-row" data-fpath="${esc(f.path)}">${ICONS.folder}<span class="fb-name">${esc(f.name)}</span>${f.hint ? `<span class="fb-hint">${esc(f.hint)}</span>` : ''}<span class="fb-go" aria-hidden="true">›</span></button>`
-    ).join('');
+    rows.replaceChildren();
+    for (const f of list) {
+      const row = DOM('button', 'fb-row');
+      row.type = 'button';
+      row.dataset.fpath = f.path;
+      row.append(iconEl('folder'), DOM('span', 'fb-name', f.name));
+      if (f.hint) row.append(DOM('span', 'fb-hint', f.hint));
+      const go = DOM('span', 'fb-go', '›');
+      go.setAttribute('aria-hidden', 'true');
+      row.append(go);
+      rows.append(row);
+    }
   }
 
   function openBrowser(kind, startPath) {
