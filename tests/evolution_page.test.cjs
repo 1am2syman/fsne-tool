@@ -50,7 +50,7 @@ function page() {
     const ids = rsl ? ['category:M2:rsl:3M–6M', 'category:M3:rsl:<3M', 'category:M1:rsl:>10M']
       : ['category:M2:sales_push', 'category:M3:rotation'];
     const nodes = ids.map(id => ({id, kind: 'category', label: id, month: 'Aug', color: '#2563eb'}));
-    return {nodes, links: nodes.map(node => ({id: 'month:M2>' + node.id, source: 'month:M2', target: node.id, value: 500})), transitions: [],
+    return {nodes, links: nodes.map(node => ({id: `month:M2>${node.id}`, source: 'month:M2', target: node.id, value: 500})), transitions: [],
       excluded: [], sales_unavailable_months: [], months: [{key: 'M2', date: '2026-07-28', label: 'Aug'}],
       unit_div: url.searchParams.get('unit') === 'kl' ? 1000 : 1e7, unit_label: url.searchParams.get('unit') === 'kl' ? 'KL' : 'Cr',
       selection: path.length ? {id: path.at(-1).node, month: 'Aug', value: 500, measure: 'Exposure'} : undefined};
@@ -66,8 +66,9 @@ function page() {
         const response = intercept(url);
         if (response) return response;
       }
-      const result = url.pathname.endsWith('/filters') ? {town: [], parent: [], material: [], brand: [], rsl: [], material_labels: {}}
-        : url.pathname.endsWith('/detail') ? {links: {}, transitions: {}, lineages: {brand: [], rsl: [], exp: []}, brands: []} : payload(url);
+      let result = payload(url);
+      if (url.pathname.endsWith('/filters')) result = {town: [], parent: [], material: [], brand: [], rsl: [], material_labels: {}};
+      if (url.pathname.endsWith('/detail')) result = {links: {}, transitions: {}, lineages: {brand: [], rsl: [], exp: []}, brands: []};
       return {ok: true, json: async () => result};
     },
     FSNE: {refChart: {create(value, datasets) {
@@ -93,8 +94,8 @@ function page() {
     get host() { return host; }, get data() { return data; }, get blob() { return blob; },
     intercept(value) { intercept = value; },
     async open(lens = 'exposure') {
-      await context.FSNE.evolution.open({root: $('#root'), api: path => '/api/' + path, unit: 'bdt',
-        scope: {lens, asOf: '2026-08-30', reportUnits: true,
+      await context.FSNE.evolution.open({root: $('#root'), api: path => `/api/${path}`, unit: 'bdt',
+        scope: {lens, asOf: '2026-08-30',
           filters: {brand: ['Brand A'], town: ['Dhaka'], parent: ['101'], material: ['1001'], rsl: ['3M–6M']}}});
     },
   };
@@ -191,13 +192,48 @@ test('Retry repeats the full selection and CSV identifies the path and displayed
   assert.match(csv, /selection_path/);
   assert.match(csv, /category:M2:sales_push/);
   assert.match(csv, /category:M3:rsl:<3M/);
-  assert.match(csv, /amount_m_bdt/);
+  assert.match(csv, /amount_cr_bdt/);
   assert.match(csv, /Selected category evolution/);
   p.evolution.setUnit('kl');
   await flush();
   await flush();
   assert.equal(p.evolution.captureScope().drill.path.length, 2);
   assert.equal(p.requests.findLast(url => url.pathname.endsWith('/selection')).searchParams.get('unit'), 'kl');
+});
+
+test('BDT scale changes preserve traced values, lock, filters and scope; CSV matches the display', async () => {
+  const p = page();
+  await p.open();
+  await p.host.openSelection(node('category:M2:sales_push'));
+  const before = json(p.evolution.captureScope());
+  const values = p.data.links.map(link => link.value);
+  const requests = p.requests.length;
+  assert.equal(p.host.unit.div, 1e7);
+  assert.equal(p.host.unit.label, 'Cr BDT');
+  p.evolution.setUnit('bdt', 'lac');
+  await flush();
+  assert.equal(p.host.unit.div, 1e5);
+  assert.equal(p.host.unit.label, 'Lac BDT');
+  assert.equal(p.requests.length, requests, 'changing scale reuses the frozen graph');
+  assert.deepEqual(p.data.links.map(link => link.value), values);
+  assert.deepEqual(json(p.evolution.captureScope().filters), before.filters);
+  assert.deepEqual(json(p.evolution.captureScope().drill), before.drill);
+  assert.match(p.$('#evNote').textContent, /Values in Lac BDT/);
+  p.evolution.exportCsv();
+  assert.match(await p.blob.text(), /amount_lac_bdt/);
+  assert.match(await p.blob.text(), /0\.005000000/);
+  await p.$('#evBack').onclick();
+  assert.equal(p.host.unit.label, 'Lac BDT', 'Back retains the display preference');
+  p.evolution.setUnit('kl', 'lac');
+  await flush();
+  assert.equal(p.host.unit.div, 1000);
+  assert.equal(p.host.unit.label, 'KL');
+  p.evolution.setUnit('bdt', 'cr');
+  await flush();
+  assert.equal(p.host.unit.div, 1e7);
+  p.evolution.exportCsv();
+  assert.match(await p.blob.text(), /amount_cr_bdt/);
+  assert.match(await p.blob.text(), /0\.000050000/);
 });
 
 test('shared dropdowns keep report bounds, dependent catalogs, labels and cache', async () => {
@@ -319,7 +355,7 @@ test('rejected catalog promises are handled both while open and after a scope ch
   await assert.doesNotReject(brand.open());
   assert.match(brand.list.textContent, /Could not load values/);
   let reject;
-  p.intercept(url => url.pathname.endsWith('/filters') ? new Promise((resolve, fail) => { reject = fail; }) : null);
+  p.intercept(url => url.pathname.endsWith('/filters') ? new Promise((_resolve, fail) => { reject = fail; }) : null);
   const pending = brand.open();
   p.evolution.restoreScope(p.evolution.captureScope());
   reject(new Error('Delayed network failure'));
