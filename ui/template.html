@@ -2186,6 +2186,7 @@ function closeEvolutionMenu(restore=false){
 }
 function showEvolutionMenu(td,x,y){
   if(!evolutionCells.has(td))return;
+  statusTip.hidden=true;
   evoMenuCell=td;const menu=$('#reportEvolutionMenu');menu.hidden=false;
   menu.style.left=Math.max(8,Math.min(x,innerWidth-menu.offsetWidth-8))+'px';
   menu.style.top=Math.max(8,Math.min(y,innerHeight-menu.offsetHeight-8))+'px';
@@ -2219,7 +2220,7 @@ function openEvolutionDialog(scope,{title='Inventory evolution',subtitle='',clos
 function showCellEvolution(){
   const scope=evolutionCells.get(evoMenuCell);if(!scope)return;
   const opener=evoMenuCell.closest('.tw');closeEvolutionMenu();
-  const measure=scope.lens==='lnd'?'LND FC':'Exposure';
+  const measure=scope.lens==='rsl'?'Closing stock':scope.lens==='lnd'?'LND FC':'Exposure';
   const subtitle=[measure,scope.label,scope.filters?.category?.join(' + '),scope.asOf,unitLabel()].filter(Boolean).join(' · ');
   openEvolutionDialog(scope,{title:'Inventory evolution',subtitle,closeLabel:'Back to report',opener});
 }
@@ -3565,9 +3566,10 @@ function drawStatus(){
   table({t:'#sT',cols,rows:flat,sort:statusSort,groups:[{span:1,label:statusHierarchy()}, {span:selected.length+1,label:STATUS.labels[statusEnd()]+' · '+statusMetricNames[statusMetric]+' · '+unitLabel()},{span:3,label:statusMetricLabel()+' overview'}],
     onSort:k=>{statusSort=statusSort.k===k?{k,d:-statusSort.d}:{k,d:k==='name'?1:-1};$('#sSort').value='';drawStatus()},foot,
     onSelect:(n,c)=>cols[c].k==='doh'?openStatusDoh(n,$('#sT').closest('.tw')):openStatusChart(n),emptyMsg:'No records match the selected filters. Clear a filter to see more records.'});
-  if(!statusScope&&statusSnap==null&&(statusMetric===1||statusMetric===2)){
+  if(!statusScope&&statusSnap==null){
     const date=new Date('1 '+STATUS.labels.at(-1)+' UTC');date.setUTCMonth(date.getUTCMonth()+1,0);
-    const lens=statusMetric===1?'exposure':'lnd';
+    // Closing stock uses the RSL lens so Good stock and Unclassified remain included.
+    const lens=['rsl','exposure','lnd'][statusMetric];
     const specs=[...selected.map((g,i)=>({column:i+1,lens,scope:n=>({filters:{...statusEvolutionFilters(n,statusView),rsl:[normalizeEvolutionRsl(g)]},asOf:date.toISOString().slice(0,10),label:n.name+' · '+g})})),
       {column:selected.length+1,lens,scope:n=>({filters:statusEvolutionFilters(n,statusView),asOf:date.toISOString().slice(0,10),label:n.name})}];
     bindEvolutionCells('#sT',flat,specs,all);

@@ -4,14 +4,16 @@ Inventory evolution follows saved inventory between report snapshots. Open **Rep
 
 ## Open from a report
 
-Right-click an **Exposure** or **LND FC** cell and choose **Show evolution**. The action also works on expanded parent/town rows and totals. Select a sheet cell and press **Shift+F10** for the keyboard menu.
+Right-click an **Exposure** or **LND FC** cell and choose **Show evolution**. In **brand-status / town-status**, **Stock** cells also offer this action. The action works on expanded parent/town rows and totals. Select a sheet cell and press **Shift+F10** for the keyboard menu.
 
 | Report | Initial RSL scope |
 | --- | --- |
 | rescue | 3M–6M |
 | rebalance | 6M–10M |
 | loading-watch | >10M |
-| brand-status / town-status | Clicked RSL column, or all groups for a total; selected metric must be Exposure or LND |
+| brand-status / town-status | Clicked RSL column, or the selected RSL groups for a total; Stock, Exposure and LND are supported |
+
+Stock cells open the existing **RSL** lens, which follows closing stock and includes Good stock and Unclassified within the report's category selection. Right-click a group or flow in that chart to choose **Show category evolution** or **Show data**. Exposure and LND cells open their respective mitigation-category lenses. Row-label cells do not have an evolution menu; use the arrows beside row names to expand the hierarchy.
 
 The full-page overlay carries the selected measure, BDT/KL display, report date and available Brand, Parent and Town dimensions. When opened from town-status or brand-status, it also carries the Stock category selection (Actionable, Non actionable, Incorrect stock, Good stock or Unclassified). This category boundary applies to each saved snapshot and survives Clear filters, further drilling and Back. Show data retains that boundary and lets its category dropdown narrow within it. Its dropdowns stay within that report scope: Town, Parent and Material options reflect the other active filters and the report date. **Clear filter from…** restores that field's report bound; **Clear filters** restores all opened report bounds; they do not broaden a brand or town drill-down to the entire company. Material options show the description and exact child code, and filter by that code. A total omits row dimensions that do not apply. The report RSL condition filters each saved snapshot at this first level. Closing the overlay returns to the report with its expanded rows, selection and scroll intact; the standalone evolution chart retains its previous filter state.
 

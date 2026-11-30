@@ -56,7 +56,7 @@ test('zero or unavailable exposure has no red segment even when stock is present
     assert.doesNotMatch(render({m:[[[0,0,0],[0,0,0],[0,0,0],[100,0,0]]]},3),/class="risk |has-exposure/);
   }
 });
-function statusTable(metric,months,scopeEnd=null,selected=['< 3M','> 10M']){
+function statusTable(metric,months,scopeEnd=null,selected=['< 3M','> 10M'],view='town'){
   months=months.map(cs=>cs&&cs.map((c,i)=>selected.includes(['< 3M','> 10M'][i])?c:[0,0,0]));
   const leaf={id:'row',name:'Example',level:0,kids:[],m:months};
   const root={...leaf,id:'total',kids:[leaf]};
@@ -65,7 +65,8 @@ function statusTable(metric,months,scopeEnd=null,selected=['< 3M','> 10M']){
   const ctx=vm.createContext({
     STATUS:{labels:['Apr 2026','Oct 2026'].slice(0,months.length),groups:['< 3M','> 10M']},
     statusMetric:metric,statusMetricNames:['stock-bdt','exposure-bdt','lnd-bdt'],
-    statusScope:scopeEnd==null?null:new Map(),statusSnap:scopeEnd,statusView:'town',
+    statusScope:scopeEnd==null?null:new Map(),statusSnap:scopeEnd,statusView:view,
+    statusFilters:{selection:()=>({category:['Good stock','Unclassified']})},
     statusSort:{k:'total',d:-1},statusOpen:new Set(),statusTip:{},
     filteredStatusTree:()=>root,indexStatus(){},statusPairs:()=>[],statusDohPairs:()=>[],dohSummary:()=>({}),
     statusHierarchy:()=>'Town → Brand → Parent',statusName:n=>n.name,statusCell:()=>'',statusDohCell:()=>'',
@@ -73,6 +74,7 @@ function statusTable(metric,months,scopeEnd=null,selected=['< 3M','> 10M']){
     sum:a=>a.reduce((s,v)=>s+(v??0),0),amount:v=>String(v),esc:v=>v,unitLabel:()=>'BDT',
     spark:p=>JSON.stringify(p),cmp:()=>()=>0,$:()=>element,$$:()=>[],table:options=>{rendered=options},
   });
+  vm.runInContext(template.slice(template.indexOf('function statusEvolutionFilters('),template.indexOf('function statusDohPairs(')),ctx);
   vm.runInContext(template.slice(template.indexOf('const statusEnd='),template.indexOf('function statusCell(')),ctx);
   vm.runInContext(template.slice(template.indexOf('function drawStatus('),template.indexOf("\n$('#sT').closest('.tw').addEventListener('click'")),ctx);
   ctx.drawStatus();
@@ -100,10 +102,56 @@ test('deselected RSL columns vanish and footer, trend and evolution columns stay
     const values=trendMonths.map(cs=>cs[1][metric]);
     assert.equal(rendered.rows[0].total,values.at(-1));
     assert.equal(rendered.cols.find(c=>c.k==='spark').r(rendered.rows[0]),JSON.stringify(values));
-    if(metric)assert.deepEqual(Array.from(rendered.evolution,s=>s.column),[1,2]);
+    assert.deepEqual(Array.from(rendered.evolution,s=>s.column),[1,2]);
   }
 });
 
+test('stock cells open closing-stock RSL evolution with row, category and selected-group scope',()=>{
+  for(const view of ['town','brand-parent','brand-town']){
+    const rendered=statusTable(0,trendMonths,null,['> 10M'],view);
+    assert.ok(rendered.evolution,'Stock mode must bind its numeric cells to evolution');
+    assert.deepEqual(Array.from(rendered.evolution,s=>[s.column,s.lens]),[[1,'rsl'],[2,'rsl']]);
+    const row={id:'parent',name:'Pack',town:'Dhaka',brand:'Brand A',code:'101',parentCode:'101',
+      level:view==='brand-parent'?1:2,path:view==='town'?['Dhaka','Brand A','Pack']:view==='brand-town'?['Brand A','Dhaka','Pack']:['Brand A','Pack']};
+    for(const spec of rendered.evolution){
+      const scope=spec.scope(row);
+      assert.deepEqual(JSON.parse(JSON.stringify(scope.filters)),{
+        category:['Good stock','Unclassified'],rsl:['>10M'],
+        ...(view==='brand-parent'?{}:{town:['Dhaka']}),brand:['Brand A'],parent:['101'],
+      });
+      assert.equal(scope.asOf,'2026-10-31');
+    }
+    const total=rendered.evolution.at(-1).scope({id:'total',name:'All stock'});
+    assert.deepEqual(JSON.parse(JSON.stringify(total.filters)),{category:['Good stock','Unclassified'],rsl:['>10M']});
+  }
+});
+test('all report metrics retain their evolution lens and historical overlays stay bounded',()=>{
+  for(const [metric,lens] of [[0,'rsl'],[1,'exposure'],[2,'lnd']]){
+    const rendered=statusTable(metric,trendMonths);
+    assert.ok(rendered.evolution);
+    assert.ok(rendered.evolution.every(spec=>spec.lens===lens));
+    assert.equal(statusTable(metric,trendMonths,0).evolution,undefined);
+  }
+});
+test('the cell context menu hides the stock tooltip so its action stays visible',()=>{
+  const cell={},menu={hidden:true,style:{},offsetWidth:180,offsetHeight:40},tip={hidden:false};
+  const ctx=vm.createContext({evolutionCells:new Map([[cell,{}]]),statusTip:tip,evoMenuCell:null,
+    innerWidth:1440,innerHeight:900,$:selector=>selector==='#reportEvolutionMenu'?menu:{focus(){}}});
+  vm.runInContext(template.slice(template.indexOf('function showEvolutionMenu('),template.indexOf('function captureOverviewReturn(')),ctx);
+  ctx.showEvolutionMenu(cell,600,300);
+  assert.equal(menu.hidden,false);
+  assert.equal(tip.hidden,true);
+});
+test('stock evolution dialog identifies its measure as Closing stock',()=>{
+  let opened;
+  const cell={closest:()=>({})};
+  const ctx=vm.createContext({evolutionCells:new Map([[cell,{lens:'rsl',label:'Dhaka',filters:{category:['Good stock']},asOf:'2026-10-31'}]]),
+    evoMenuCell:cell,closeEvolutionMenu(){},unitLabel:()=>'KL',openEvolutionDialog:(scope,options)=>{opened={scope,options}}});
+  vm.runInContext(template.slice(template.indexOf('function showCellEvolution('),template.indexOf("\n$('#showCellEvolution').onclick")),ctx);
+  ctx.showCellEvolution();
+  assert.equal(opened.scope.lens,'rsl');
+  assert.equal(opened.options.subtitle,'Closing stock · Dhaka · Good stock · 2026-10-31 · KL');
+});
 test('status history preserves missing snapshots, zero values and scoped month endpoints',()=>{
   const missing=statusTable(1,[null,[[0,0,0],[0,0,0]]]);
   assert.equal(missing.cols.at(-1).r(missing.rows[0]),'— → <b style="font-weight:600">0</b>');
