@@ -5,6 +5,7 @@ import argparse
 import errno
 import importlib
 import json
+import logging
 import os
 import secrets
 import shutil
@@ -21,6 +22,7 @@ from desktop.contracts import ContractError, ErrorCode, Failure, LiveInstance
 from desktop.control import connect, current_process_created, locate_force_target, serve
 from desktop.instance import create_locks, runtime_config
 from desktop.processes import create_child_owner
+from server.diagnostics import start_logging
 from server.lifecycle import create_lifecycle
 from server.updater import AppControl
 
@@ -70,6 +72,7 @@ def main(*, provision: bool = False) -> None:
     maintenance = startup = control = listener = store = httpd = thread = None
     serving = threading.Event()
     cache_dir = None
+    diagnostic_handler = None
     try:
         maintenance = locks.maintenance_shared(30)
         startup = locks.startup(30)
@@ -84,6 +87,10 @@ def main(*, provision: bool = False) -> None:
             print(f"FSNE is already running: {response.get('endpoint') or 'starting'}", file=sys.stderr, flush=True)
             raise SystemExit(75)
         config.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            diagnostic_handler = start_logging(config.state_dir)
+        except OSError as exc:
+            print(f"FSNE diagnostic logging unavailable: {exc}", file=sys.stderr, flush=True)
         cache_dir = Path(tempfile.mkdtemp(prefix="backend-cache-", dir=config.state_dir))
         os.environ["FSNE_CACHE_DIR"] = str(cache_dir / "parsed")
         instance = LiveInstance(os.getpid(), current_process_created(), secrets.token_hex(32), None)
@@ -124,6 +131,7 @@ def main(*, provision: bool = False) -> None:
         original_actions = httpd.service_actions
         def service_actions():
             serving.set()
+            httpd.diagnostics.sample_health(store)
             original_actions()
         httpd.service_actions = service_actions
         thread = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.05}, name="fsne-http")
@@ -153,6 +161,7 @@ def main(*, provision: bool = False) -> None:
         failure = Failure(cast(ErrorCode, exc.code) if isinstance(exc, ContractError) else "startup_failed", str(exc), config.log_path)
         if lifecycle.state() == "starting":
             lifecycle.fail_startup(failure)
+        logging.getLogger(__name__).exception("FSNE startup failed")
         print(f"FSNE startup failed: {exc}", file=sys.stderr, flush=True)
         if isinstance(exc, ContractError):
             # The launcher may observe process exit before reading the failed status.
@@ -189,6 +198,10 @@ def main(*, provision: bool = False) -> None:
             maintenance.close()
         if control is not None:
             control.close()
+        if diagnostic_handler is not None:
+            logging.getLogger("server").info("Backend stopped")
+            logging.getLogger().removeHandler(diagnostic_handler)
+            diagnostic_handler.close()
 
 
 if __name__ == "__main__":
