@@ -32,7 +32,7 @@ def normalise(frame: pl.DataFrame, unit: str = "bdt") -> pl.DataFrame:
     ).filter(pl.col('date').is_not_null())
 
 
-def aggregate(history: pl.DataFrame) -> pl.DataFrame:
+def aggregate(history: pl.DataFrame, *, materials: bool = False) -> pl.DataFrame:
     """Latest snapshot per calendar month, with canonical parent descriptions."""
     h = history.with_columns(pl.col('date').dt.truncate('1mo').alias('month'))
     h = h.filter(pl.col('date') == pl.col('date').max().over('month'))
@@ -41,6 +41,6 @@ def aggregate(history: pl.DataFrame) -> pl.DataFrame:
         pl.col('description').drop_nulls().first().alias('fallback'),
     ).select('brand', 'parent', pl.coalesce('own', 'fallback', 'parent').alias('description'))
     return (h.drop('description').join(descriptions, on=['brand', 'parent'])
-            .group_by(KEYS).agg(pl.col(METRICS).sum()).sort(KEYS))
+            .group_by([*KEYS, *(['material'] if materials else [])]).agg(pl.col(METRICS).sum()).sort(KEYS))
 
 

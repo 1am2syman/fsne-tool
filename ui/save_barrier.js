@@ -3,9 +3,9 @@
   const editors = new Map();
   window.FSNESaves = {
     register(name, flush) { editors.set(name, flush); },
-    async flush() {
+    async flush({except: excluded} = {}) {
       document.activeElement?.blur?.();
-      for (const flush of editors.values()) await flush();
+      for (const [name, flush] of editors) if (name !== excluded) await flush();
     },
   };
 })();

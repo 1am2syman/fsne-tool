@@ -49,6 +49,7 @@ from src import evolution
 from src.movement import read_raw_reports
 from src.saved_reports import read_saved_report
 from ui.filter_data import enrich_payload
+from ui.global_filter_data import project as project_global_filters
 from ui.movement_data import METHOD as MOVEMENT_METHOD
 from ui.movement_data import SCOPE as MOVEMENT_SCOPE
 from ui.not_actionables_data import COLS as NOT_ACTIONABLE_COLS
@@ -57,8 +58,8 @@ from ui.render import extract_legacy, render
 from ui.rescue_data import CURRENT_COLS, with_current_plans
 from ui.status_data import with_categories
 
+from . import global_filters, storage
 from . import runs as runs_mod
-from . import storage
 from .runs import ROOT, SLOTS, RunError, Store
 from .updater import AppControl, UpdateError
 
@@ -253,6 +254,10 @@ def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770, *, list
             else:
                 history, data, out = store.history_dir, ROOT / "sample_input", store.cache_dir / "evolution"
             try:
+                rules = storage.load_global_filters()
+                if rules:
+                    available = evolution.filter_options(history, data, out)
+                    filters = global_filters.intersect(filters, rules, available)
                 if lens == "filters":
                     return self._json(evolution.filter_options(history, data, out, filters, as_of=as_of))
                 selection_path = None
@@ -378,6 +383,29 @@ def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770, *, list
             except Exception as exc:  # noqa: BLE001 - same boundary as ordinary API errors
                 return self._unexpected_error(method, path, exc)
 
+        def _global_filters(self, method: str, query: str) -> None:
+            if method == 'POST':
+                with store.lock:
+                    rules = self._body_json()
+                    store._request.operation.enter_publication()
+                    return self._json({'filters': storage.save_global_filters(rules)})
+            if method != 'GET':
+                return self._error(404, 'Not found')
+            run_id = parse_qs(query).get('run', [None])[0] or store.latest_ok()
+            frames = []
+            if run_id:
+                store.get(run_id)
+                folder = store.path(run_id)
+                history, current = folder / 'history', folder / 'output/inferred_report.parquet'
+            else:
+                history, current = store.history_dir, ROOT / 'output/inferred_report.parquet'
+            with suppress(FileNotFoundError):
+                frames.extend(read_raw_reports(history))
+            if current.is_file():
+                frames.append(pl.read_parquet(current))
+            return self._json({'filters': storage.load_global_filters(),
+                               'options': global_filters.catalog(frames)})
+
         def _dispatch_admitted(self, method: str) -> None:
             parsed = urlsplit(self.path)
             url, query = parsed.path, parsed.query
@@ -403,6 +431,8 @@ def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770, *, list
                         "user": self._user(),
                         "storage": {"runs_dir": str(store.dir), "history_dir": str(store.history_dir)},
                     })
+                if url == '/api/global-filters':
+                    return self._global_filters(method, query)
                 if url == "/api/storage":
                     if method == "GET":
                         return self._json(storage.storage_status(store))
@@ -520,9 +550,17 @@ def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770, *, list
             else:
                 run_id = store.latest_ok()
             if not run_id:
+                rules = storage.load_global_filters()
                 if FALLBACK_HTML.is_file():
-                    return self._file(FALLBACK_HTML, "text/html; charset=utf-8")
-                return self._send(200, render().encode("utf-8"), "text/html; charset=utf-8")
+                    data = extract_legacy(FALLBACK_HTML.read_text())
+                    if rules:
+                        current = pl.read_parquet(ROOT / 'output/inferred_report.parquet')
+                        if data['SERIES'].get('global_filter_version') != 1:
+                            data = enrich_payload(data, read_raw_reports(store.history_dir), current)
+                            data['STATUS'] = with_categories(data['STATUS'], read_raw_reports(store.history_dir), current=current)
+                        data = project_global_filters(data, rules, current)
+                    return self._send(200, render(data, global_filters=rules).encode(), 'text/html; charset=utf-8')
+                return self._send(200, render(global_filters=rules).encode("utf-8"), "text/html; charset=utf-8")
             run = store.path(run_id)
             meta = store.get(run_id)
             payload = run / "data.json"
@@ -546,6 +584,7 @@ def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770, *, list
                 if 'SERIES' in data and (
                     data['SERIES'].get('scope') != MOVEMENT_SCOPE
                     or data['SERIES'].get('method') != MOVEMENT_METHOD
+                    or data['SERIES'].get('global_filter_version') != 1
                     or not {'facets', 'materials', 'regions'} <= data['SERIES'].keys()
                     or any('mitigation' not in row for row in data['SERIES'].get('facets', []))
                     or any(not {'filter_trend', 'filter_outcomes'} <= page.keys()
@@ -569,7 +608,8 @@ def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770, *, list
                     # Upgrade this derived view from private snapshots; preserve all frozen results.
                     data['NOTACTIONABLES'] = not_actionables_payload(read_raw_reports(run / 'history'))
                     changed = True
-                if data.get('STATUS', {}).get('total') and 'facets' not in data['STATUS']:
+                if data.get('STATUS', {}).get('total') and ('facets' not in data['STATUS']
+                        or any('material' not in row for row in data['STATUS'].get('facets', []))):
                     data['STATUS'] = with_categories(
                         data['STATUS'], read_raw_reports(run / 'history'),
                         current=pl.read_parquet(run / 'output' / 'inferred_report.parquet'),
@@ -583,7 +623,10 @@ def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770, *, list
                     tmp.replace(payload)
                     if converting:
                         legacy.unlink()
-            return self._send(200, render(data, meta).encode(), "text/html; charset=utf-8")
+            rules = storage.load_global_filters()
+            if rules:
+                data = project_global_filters(data, rules, pl.read_parquet(run / 'output/inferred_report.parquet'))
+            return self._send(200, render(data, meta, global_filters=rules).encode(), "text/html; charset=utf-8")
 
         def _run_route(self, method: str, run_id: str, rest: str, query: str = "") -> None:
             body = self._body_json() if method == "POST" else {}
