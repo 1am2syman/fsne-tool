@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import hashlib
 import http.client
 import json
 import os
@@ -11,6 +12,8 @@ import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+
+import polars as pl
 
 from desktop.contracts import ContractError, DataRoots
 from server.app import make_server
@@ -172,6 +175,149 @@ class StorageHttpApiTests(unittest.TestCase):
             return resp.status, json.loads(resp.read())
         finally:
             conn.close()
+
+    def test_history_catalog_compare_explore_and_frozen_run_source(self):
+        frame = pl.DataFrame({"batch_index": ["uttara1"], "Town": ["Uttara"],
+                              "Material Code": ["736293"], "total_closing_stock_kl": ["2.5"]})
+        name = "2026_09_21.xlsx"
+        self.store.history_dir.mkdir(parents=True, exist_ok=True)
+        frame.write_excel(self.store.history_dir / name)
+        frame.write_parquet((self.store.history_dir / name).with_suffix(".parquet"))
+        status, listing = self._req("GET", "/api/storage/history")
+        self.assertEqual(status, 200)
+        self.assertEqual([r["id"] for r in listing["records"]], [name])
+        status, comparison = self._req("GET", f"/fsne/api/storage/history/compare?file={name}")
+        self.assertEqual(status, 200)
+        self.assertEqual(comparison["status"], "match")
+        status, rows = self._req("GET", f"/api/storage/history/explore?file={name}&town=Uttara&sku=736293")
+        self.assertEqual(status, 200)
+        self.assertEqual(rows["total"], 1)
+        run = self.store.create("Frozen run")
+        private = self.store.path(run["id"]) / "history"
+        private.mkdir(exist_ok=True)
+        frame.with_columns(pl.lit("7").alias("total_closing_stock_kl")).write_parquet(private / "snapshot.parquet")
+        status, listing = self._req("GET", f'/api/storage/history?run={run["id"]}')
+        self.assertEqual(status, 200)
+        self.assertEqual(listing["records"][0]["id"], "snapshot.parquet")
+        status, rows = self._req("GET", f'/api/storage/history/explore?run={run["id"]}&file=snapshot.parquet')
+        self.assertEqual(status, 200)
+        self.assertEqual(rows["rows"][0]["total_closing_stock_kl"], "7")
+        self.assertEqual(rows["run"], run["id"])
+        self.store.reconfigure(self.root / "r2", self.root / "h2")
+        self.assertEqual(self._req("GET", "/api/storage/history")[1]["records"], [])
+
+    def test_history_api_rejects_paths_bad_paging_and_corrupt_files_without_writes(self):
+        for suffix in ("file=../outside.xlsx", "file=%2Ftmp%2Foutside.xlsx", "file=a.xlsx&limit=0",
+                       "file=a.xlsx&limit=101", "file=a.xlsx&offset=-1", "file=a.xlsx&offset=bad"):
+            self.assertEqual(self._req("GET", "/api/storage/history/compare?" + suffix)[0], 400)
+        self.assertEqual(self._req("GET", "/api/storage/history?run=RUN-9999")[0], 404)
+        frame = pl.DataFrame({"batch_index": ["a"]})
+        self.store.history_dir.mkdir(parents=True, exist_ok=True)
+        frame.write_excel(self.store.history_dir / "only.xlsx")
+        status, data = self._req("GET", "/api/storage/history/compare?file=only.xlsx")
+        self.assertEqual((status, data["status"]), (200, "missing_parquet"))
+        self.assertFalse((self.store.history_dir / "only.parquet").exists())
+        (self.store.history_dir / "only.parquet").write_bytes(b"corrupt")
+        status, data = self._req("GET", "/api/storage/history/explore?file=only.xlsx")
+        self.assertEqual(status, 400)
+        self.assertIn("Could not read", data["error"])
+
+    def _seed_month(self, parquet_frame, *, corrupt: bool = False):
+        frame = pl.DataFrame({"batch_index": ["a", "b"], "report_date": ["2026-08-30"] * 2,
+                              "doh": ["1.5", "2"], "Town": ["Uttara", "Dhaka"]})
+        self.store.history_dir.mkdir(parents=True, exist_ok=True)
+        xlsx = self.store.history_dir / "2026_09_21.xlsx"
+        frame.write_excel(xlsx)
+        if corrupt:
+            xlsx.with_suffix(".parquet").write_bytes(b"broken")
+        elif parquet_frame is not None:
+            parquet_frame.write_parquet(xlsx.with_suffix(".parquet"))
+        return frame, xlsx
+
+    def _regen(self, xlsx, **overrides):
+        status, cmp = self._req("GET", f"/api/storage/history/compare?file={xlsx.name}")
+        self.assertEqual(status, 200)
+        body = {"file": xlsx.name, "confirm": True, "excel_sha256": cmp["excel_file_sha256"],
+                "parquet_sha256": cmp["parquet_file_sha256"], **overrides}
+        return cmp, *self._req("POST", "/api/storage/history/regenerate", body)
+
+    def test_regenerate_replaces_different_parquet_with_backup_and_match(self):
+        frame, xlsx = self._seed_month(None)
+        frame.with_columns(pl.lit("9").alias("doh")).write_parquet(xlsx.with_suffix(".parquet"))
+        old = hashlib.sha256(xlsx.with_suffix(".parquet").read_bytes()).hexdigest()
+        cmp, status, result = self._regen(xlsx)
+        self.assertEqual(cmp["status"], "different")
+        self.assertEqual((status, result["status"], result["rows"]), (200, "regenerated", 2))
+        backup = self.store.history_dir / result["backup"]
+        self.assertEqual(hashlib.sha256(backup.read_bytes()).hexdigest(), old)
+        self.assertEqual(result["previous_parquet_sha256"], old)
+        self.assertEqual(self._req("GET", f"/api/storage/history/compare?file={xlsx.name}")[1]["status"], "match")
+        self.assertEqual([p.name for p in self.store.history_dir.iterdir() if p.name.startswith(".")], [])
+        listing = self._req("GET", "/api/storage/history")[1]["records"]
+        self.assertEqual([r["id"] for r in listing], [xlsx.name])
+
+    def test_regenerate_creates_missing_and_repairs_corrupt_parquet(self):
+        _, xlsx = self._seed_month(None)
+        cmp, status, result = self._regen(xlsx)
+        self.assertEqual((cmp["status"], status, result["backup"]), ("missing_parquet", 200, None))
+        xlsx.with_suffix(".parquet").write_bytes(b"broken")
+        cmp, status, result = self._regen(xlsx)
+        self.assertEqual((cmp["status"], status), ("unreadable_parquet", 200))
+        self.assertEqual((self.store.history_dir / result["backup"]).read_bytes(), b"broken")
+        self.assertEqual(self._req("GET", f"/api/storage/history/compare?file={xlsx.name}")[1]["status"], "match")
+
+    def test_regenerate_refuses_stale_hashes_unconfirmed_and_busy_without_writing(self):
+        frame, xlsx = self._seed_month(None)
+        frame.with_columns(pl.lit("9").alias("doh")).write_parquet(xlsx.with_suffix(".parquet"))
+        before = xlsx.with_suffix(".parquet").read_bytes()
+        for override in ({"excel_sha256": "0" * 64}, {"parquet_sha256": "0" * 64}, {"parquet_sha256": None},
+                         {"confirm": False}, {"confirm": "yes"}, {"file": "2026_09_21.parquet"}, {"file": "../x.xlsx"}):
+            status, data = self._regen(xlsx, **override)[1:]
+            self.assertEqual(status, 400, override)
+        op = self.store.lifecycle.admit("pipeline", run_id="RUN-0001")
+        try:
+            status, data = self._regen(xlsx)[1:]
+            self.assertEqual(status, 400)
+            self.assertIn("active run", data["error"])
+        finally:
+            op.close()
+        self.assertEqual(xlsx.with_suffix(".parquet").read_bytes(), before)
+        self.assertEqual(sorted(p.name for p in self.store.history_dir.iterdir()), ["2026_09_21.parquet", xlsx.name])
+
+    def test_regenerate_refuses_invalid_excel_keys(self):
+        frame, xlsx = self._seed_month(None)
+        frame.with_columns(pl.lit("dup").alias("batch_index")).write_excel(xlsx)
+        frame.write_parquet(xlsx.with_suffix(".parquet"))
+        status, data = self._regen(xlsx)[1:]
+        self.assertEqual(status, 400)
+        self.assertIn("batch keys", data["error"])
+
+    def test_regenerate_frozen_run_history_changes_only_that_run(self):
+        frame, _ = self._seed_month(frame_shared := pl.DataFrame({"batch_index": ["z"], "report_date": ["2026-08-30"]}))
+        shared_before = {p.name: p.read_bytes() for p in self.store.history_dir.iterdir()}
+        run = self.store.create("Frozen run")
+        other = self.store.create("Other run")
+        private = self.store.path(run["id"]) / "history"
+        other_private = self.store.path(other["id"]) / "history"
+        for folder in (private, other_private):
+            folder.mkdir(exist_ok=True)
+            frame.write_excel(folder / "snapshot.xlsx")
+            frame_shared.write_parquet(folder / "snapshot.parquet")
+        other_before = (other_private / "snapshot.parquet").read_bytes()
+        base = f'file=snapshot.xlsx&run={run["id"]}'
+        status, cmp = self._req("GET", "/api/storage/history/compare?" + base)
+        self.assertEqual((status, cmp["status"]), (200, "different"))
+        body = {"file": "snapshot.xlsx", "run": run["id"], "confirm": True,
+                "excel_sha256": cmp["excel"]["file_sha256"], "parquet_sha256": cmp["parquet"]["file_sha256"]}
+        status, result = self._req("POST", "/api/storage/history/regenerate", body)
+        self.assertEqual((status, result["run"], result["rows"]), (200, run["id"], 2))
+        self.assertTrue((private / result["backup"]).is_file())
+        self.assertEqual(self._req("GET", "/api/storage/history/compare?" + base)[1]["status"], "match")
+        self.assertEqual({p.name: p.read_bytes() for p in self.store.history_dir.iterdir()}, shared_before)
+        self.assertEqual((other_private / "snapshot.parquet").read_bytes(), other_before)
+        self.assertEqual(sorted(p.name for p in other_private.iterdir()), ["snapshot.parquet", "snapshot.xlsx"])
+        self.assertEqual(self._req("POST", "/api/storage/history/regenerate", {**body, "run": "RUN-9999"})[0], 404)
+        self.assertEqual(self._req("POST", "/api/storage/history/regenerate", {**body, "run": 7})[0], 400)
 
     def test_switch_during_pipeline_rejects_without_blocking_http(self):
         op = self.store.lifecycle.admit("pipeline", run_id="RUN-0001")

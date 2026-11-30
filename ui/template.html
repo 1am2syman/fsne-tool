@@ -1433,6 +1433,9 @@ button.doh-value:focus-visible{outline:2px solid var(--accent);outline-offset:3p
 #v-storage .st-mcell{display:flex;align-items:center;justify-content:space-between;padding:6px 8px;border-radius:7px;border:1px dashed var(--line2);background:transparent;font:500 11px var(--mono);color:var(--ink3)}
 #v-storage .st-mcell i{width:6px;height:6px;border-radius:50%;background:var(--line2)}
 #v-storage .st-mcell.is-hit{border-style:solid;border-color:color-mix(in srgb,var(--ok) 32%,var(--line));background:var(--surface);color:var(--ink);box-shadow:0 1px 2px rgba(18,21,40,.04)}
+#v-storage button.st-mcell{cursor:pointer;font-family:var(--mono);text-align:left}
+#v-storage button.st-mcell:hover{border-color:var(--accent);background:var(--accent-soft)}
+#v-storage button.st-mcell:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 #v-storage .st-mcell.is-hit i{background:var(--ok);box-shadow:0 0 0 2px var(--ok-bg)}
 #v-storage .st-seed{display:flex;align-items:center;gap:10px;margin-top:10px;padding:10px 13px;border-radius:10px;background:var(--accent-soft);border:1px solid color-mix(in srgb,var(--accent) 22%,transparent);color:var(--ink);font-size:12.5px;cursor:pointer}
 #v-storage .st-seed[hidden]{display:none}
@@ -1451,6 +1454,57 @@ button.doh-value:focus-visible{outline:2px solid var(--accent);outline-offset:3p
 #v-storage .st-dock[data-state=dirty] #stApply{background:var(--btn-acc-bg);border-color:var(--accent-lo);color:var(--accent-ink);box-shadow:var(--btn-acc-shadow)}
 #v-storage .st-dock[data-state=dirty] #stApply:hover{filter:brightness(1.06);box-shadow:0 2px 4px rgba(18,21,40,.24),0 8px 18px -4px rgba(34,67,216,.5),inset 0 1px 0 rgba(255,255,255,.32)}
 #v-storage .st-dock[data-state=dirty] #stApply:active{box-shadow:inset 0 2px 4px rgba(0,0,0,.24)}
+/* History verification and explorer: a ledger of the exact saved facts. */
+.st-integrity{margin-top:18px;padding:20px 22px;border:1px solid var(--line);border-radius:14px;background:var(--surface);display:flex;align-items:center;justify-content:space-between;gap:20px}
+.st-integrity h2{font:600 16px var(--font);margin-bottom:5px}
+.st-integrity p{font-size:12.5px;color:var(--ink3);max-width:680px;line-height:1.5}
+.st-integrity-actions{display:flex;gap:9px;flex:none}
+#hiDialog{margin:auto;width:min(1320px,95vw);height:90vh;padding:0;border:1px solid var(--line2);border-radius:16px;background:var(--surface);color:var(--ink);box-shadow:0 32px 84px -24px #0f11168c;overflow:hidden}
+#hiDialog[open]{display:flex;flex-direction:column}
+#hiDialog::backdrop{background:#0f111673;backdrop-filter:blur(4px)}
+.hi-head{display:flex;justify-content:space-between;align-items:start;padding:20px 24px 14px;border-bottom:1px solid var(--line)}
+.hi-head h2{font:400 25px var(--serif)}
+.hi-head p{font-size:12px;color:var(--ink3);margin-top:5px}
+.hi-controls{padding:14px 24px;background:var(--canvas);border-bottom:1px solid var(--line);display:grid;grid-template-columns:1fr 1.1fr 140px 140px 1.1fr auto;gap:10px;align-items:end}
+.hi-controls label{display:flex;flex-direction:column;gap:5px;font-size:11px;font-weight:550;color:var(--ink2)}
+.hi-controls input,.hi-controls select{width:100%;height:34px;padding:0 9px;border:1px solid var(--line2);border-radius:7px;background:var(--surface);font:12px var(--font);color:var(--ink)}
+.hi-controls input:focus-visible,.hi-controls select:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.hi-subbar{padding:10px 24px;display:flex;align-items:center;justify-content:space-between;gap:15px;border-bottom:1px solid var(--line)}
+.hi-subbar .tabs{flex:none}
+.hi-source-note{font:11px/1.5 var(--mono);color:var(--ink3);min-width:0;text-align:right}
+#hiPath{display:block;max-width:760px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#hiContent{flex:1;min-height:0;overflow:auto;padding:18px 24px 24px}
+#hiContent h3{font-size:13px;font-weight:600;margin:20px 0 9px}
+.hi-empty{padding:34px 20px;text-align:center;font-size:13px;color:var(--ink3)}
+.hi-verdict{display:flex;align-items:center;justify-content:space-between;border-left:4px solid var(--ok);padding:12px 15px;background:var(--ok-bg);color:var(--ok);border-radius:4px 9px 9px 4px}
+.hi-verdict strong{font-size:19px;letter-spacing:-.02em}.hi-verdict span{font-size:12px}
+.hi-verdict.is-diff{border-color:var(--warn);background:color-mix(in srgb,var(--warn) 10%,var(--surface));color:var(--ink)}
+.hi-date{font-size:12px;color:var(--ink2);margin:10px 0 14px}
+.hi-metrics{display:grid;grid-template-columns:repeat(5,1fr);border:1px solid var(--line);border-radius:9px;margin-bottom:14px}
+.hi-metrics>div{padding:12px 15px;border-right:1px solid var(--line)}.hi-metrics>div:last-child{border:0}
+.hi-metrics span{display:block;font-size:11px;color:var(--ink3)}.hi-metrics b{display:block;font:550 22px var(--mono);margin-top:5px}
+.hi-warning{font-size:12px;line-height:1.6;background:var(--sunken);border-radius:8px;padding:10px 14px;margin:10px 0}
+.hi-hashes{font-size:12px;border:1px solid var(--line);border-radius:8px;padding:10px 13px;margin:10px 0;color:var(--ink2)}
+.hi-hashes summary{cursor:pointer;font-weight:550;color:var(--ink)}.hi-hashes p{line-height:1.6;margin:10px 0;max-width:980px}
+.hi-hashes>div:not(.hi-table){padding:10px 0;border-top:1px solid var(--line);margin-top:10px}
+.hi-hashes label{display:block;margin:8px 0}.hi-hashes code{display:block;font:11px/1.6 var(--mono);overflow-wrap:anywhere}
+.hi-caption{font-size:12px;color:var(--ink3);margin:12px 0}
+.hi-table{overflow:auto;border:1px solid var(--line);border-radius:8px;max-height:300px}
+.hi-table table{width:100%;border-collapse:collapse;font-size:12px;white-space:nowrap}
+.hi-table th{position:sticky;top:0;background:var(--sunken);color:var(--ink2);text-align:left;font-weight:550;z-index:1}
+.hi-table td,.hi-table th{padding:9px 12px;border-bottom:1px solid var(--line);max-width:420px;overflow:hidden;text-overflow:ellipsis}
+.hi-table td{font:11px var(--mono)}.hi-table tbody tr:hover{background:var(--hover)}
+.hi-null{color:var(--ink3);font-style:italic}.hi-data{max-height:none;min-height:220px}.hi-stats{max-height:290px}
+.hi-explorer-meta{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;font-size:12px;color:var(--ink3)}
+.hi-explorer-meta strong{font:550 19px var(--mono);color:var(--ink)}
+.hi-foot{display:flex;justify-content:space-between;align-items:center;padding:12px 24px;border-top:1px solid var(--line);background:var(--canvas)}
+.hi-foot>div{display:flex;align-items:center;gap:10px}#hiPage{font:12px var(--mono);color:var(--ink2)}
+#hiNotice{margin:12px 24px 0;padding:10px 14px;background:var(--ok-bg);color:var(--ok);border-radius:8px;font-size:12px;overflow-wrap:anywhere}
+.hi-regen{margin:12px 0;padding:14px 16px;border:1px solid color-mix(in srgb,var(--warn) 45%,var(--line));border-radius:10px;background:color-mix(in srgb,var(--warn) 7%,var(--surface));display:grid;gap:9px;justify-items:start;font-size:12.5px}
+.hi-regen strong{font-size:13.5px}.hi-regen p{color:var(--ink2);line-height:1.55;max-width:860px}
+.hi-regen-ack{display:flex;align-items:center;gap:8px;color:var(--ink)}.hi-regen-ack input{margin:0}
+.hi-regen .btn[disabled]{opacity:.5;cursor:not-allowed}
+#hiError{margin:12px 24px 0;padding:10px 14px;background:var(--bad-bg);color:var(--bad);border-radius:8px;font-size:12px}
 /* Folder Navigator Dialog */
 #folderDialog{margin:auto;width:min(780px,92vw);height:min(560px,86vh);padding:0;border:1px solid var(--line2);border-radius:18px;background:var(--surface);color:var(--ink);box-shadow:0 32px 84px -24px rgba(15,17,22,.55);overflow:hidden}
 #folderDialog[open]{display:flex;flex-direction:column;animation:rise .16s cubic-bezier(.2,.8,.2,1)}
@@ -1716,6 +1770,11 @@ button.doh-value:focus-visible{outline:2px solid var(--accent);outline-offset:3p
     </article>
   </div>
 
+  <section class="st-integrity" aria-labelledby="stIntegrityTitle">
+    <div><h2 id="stIntegrityTitle">History verification</h2><p>Check that the Parquet FSNE reads matches its Excel export. Inspect changed batches, values and totals, or browse the saved rows and report dates.</p></div>
+    <div class="st-integrity-actions"><button type="button" class="btn" id="stExploreHistory">Parquet explorer</button><button type="button" class="btn primary" id="stVerifyHistory">Verify history</button></div>
+  </section>
+
   <footer class="st-dock" id="stDock" data-state="synced">
     <div class="st-dock-msg">
       <span class="st-dock-dot" aria-hidden="true"></span>
@@ -1727,6 +1786,23 @@ button.doh-value:focus-visible{outline:2px solid var(--accent);outline-offset:3p
     </div>
   </footer>
 </section>
+
+<dialog id="hiDialog" aria-labelledby="hiTitle">
+  <header class="hi-head"><div><h2 id="hiTitle">History inspector</h2><p>Compare Excel with the loaded Parquet, or explore saved records. Checks are read-only; regeneration works on shared or frozen run history, always asks first and keeps a backup.</p></div><button type="button" class="btn sm ghost" id="hiClose" aria-label="Close history inspector">✕</button></header>
+  <div class="hi-controls">
+    <label>History source<select id="hiSource" aria-label="History source"></select></label>
+    <label>Saved record<select id="hiFile" aria-label="Saved record"></select></label>
+    <label>Town (exact)<input id="hiTown" type="search" placeholder="e.g. Uttara"></label>
+    <label>SKU / parent code<input id="hiSku" type="search" placeholder="e.g. 736293"></label>
+    <label>Search rows<input id="hiSearch" type="search" placeholder="Batch, value, column…"></label>
+    <button type="button" class="btn sm" id="hiRefresh">Check again</button>
+  </div>
+  <div class="hi-subbar"><div class="tabs" role="tablist" aria-label="Inspection mode"><button type="button" class="tab" role="tab" aria-selected="true" data-hi-mode="compare">Compare sources</button><button type="button" class="tab" role="tab" aria-selected="false" data-hi-mode="explore">Parquet explorer</button></div><div class="hi-source-note"><span id="hiPath"></span><span id="hiRecordNote"></span></div></div>
+  <p id="hiError" role="alert" hidden></p>
+  <p id="hiNotice" role="status" hidden></p>
+  <div id="hiContent" aria-live="polite"></div>
+  <footer class="hi-foot"><button type="button" class="btn sm" id="hiDownload" disabled>Save inspection JSON</button><div><span id="hiPage" aria-live="polite"></span><button type="button" class="btn sm" id="hiPrev" disabled>Previous</button><button type="button" class="btn sm" id="hiNext" disabled>Next</button></div></footer>
+</dialog>
 
 <dialog id="folderDialog" aria-labelledby="fbTitle">
   <header class="fb-head">
@@ -2149,6 +2225,7 @@ const cmp=(k,d)=>(a,b)=>{const x=a[k],y=b[k];if(x==null&&y==null)return 0;if(x==
 
 /*ONBOARDING*/
 /*STORAGE*/
+/*HISTORY_INSPECTOR*/
 
 // Uploads and run management work before any report data exists.
 if(!HAS_REPORT)return;

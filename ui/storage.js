@@ -146,8 +146,11 @@
     }
     box.innerHTML = MONTH_NAMES.map((name, i) => {
       const has = activeSet.has(i + 1);
-      return `<div class="st-mcell${has ? ' is-hit' : ''}" title="${name} ${latestYear}: ${has ? 'Settled snapshot present' : 'No snapshot'}"><span>${name}</span><i></i></div>`;
+      if (!has) return `<div class="st-mcell" title="${name} ${latestYear}: No snapshot"><span>${name}</span><i></i></div>`;
+      const month = `${latestYear}-${String(i + 1).padStart(2, '0')}`;
+      return `<button type="button" class="st-mcell is-hit" data-month="${month}" title="${name} ${latestYear}: settled snapshot present. Verify, or regenerate its Parquet from Excel"><span>${name}</span><i></i></button>`;
     }).join('');
+    box.querySelectorAll('button[data-month]').forEach(b => b.addEventListener('click', () => window.fsneHistoryInspector?.open('compare', {month: b.dataset.month})));
 
     const emptyTarget = info && info.valid && (info.will_create || info.count === 0);
     const changed = !samePath(draft.history, state.history.path);

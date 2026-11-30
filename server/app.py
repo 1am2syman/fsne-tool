@@ -56,8 +56,8 @@ from ui.render import extract_legacy, render
 from ui.rescue_data import CURRENT_COLS, with_current_plans
 from ui.status_data import with_categories
 
+from . import history_inspector, history_regeneration, storage
 from . import runs as runs_mod
-from . import storage
 from .runs import ROOT, SLOTS, RunError, Store
 
 FALLBACK_HTML = ROOT / "ui" / "index.html"
@@ -354,6 +354,10 @@ def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770, *, list
                         return self._json(storage.storage_status(store))
                     if method == "POST":
                         return self._json(self._update_storage(self._body_json()))
+                if method == "GET" and url in {"/api/storage/history", "/api/storage/history/compare", "/api/storage/history/explore"}:
+                    return self._history_inspection(url.rsplit("/", 1)[-1], query)
+                if url == "/api/storage/history/regenerate" and method == "POST":
+                    return self._regenerate_history(self._body_json())
                 if url == "/api/storage/inspect" and method == "POST":
                     body = self._body_json()
                     return self._json(storage.inspect_path(str(body.get("kind", "")), str(body.get("path", ""))))
@@ -422,6 +426,48 @@ def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770, *, list
                 return self._error(503, "Request cancelled during shutdown")
             logging.getLogger(__name__).exception("Server error during %s %s", method, url)
             return self._error(500, f"Server error: {exc.__class__.__name__}")
+
+        def _history_inspection(self, action: str, query: str) -> None:
+            params = parse_qs(query)
+            run_id = params.get("run", [""])[0]
+            if run_id:
+                store.get(run_id)
+            root = store.path(run_id) / "history" if run_id else store.history_dir
+            try:
+                if action == "history":
+                    return self._json({**history_inspector.catalog(root), "run": run_id or None})
+                paging = {}
+                for name, default, maximum in (("offset", 0, 100000000), ("limit", 50, 100)):
+                    raw = params.get(name, [str(default)])[0]
+                    if not raw.isascii() or not raw.isdigit() or len(raw) > 9:
+                        raise RunError(f"Invalid {name}")
+                    paging[name] = int(raw)
+                    if not (0 if name == "offset" else 1) <= paging[name] <= maximum:
+                        raise RunError(f"Invalid {name}")
+                options = {"town": params.get("town", [""])[0], "sku": params.get("sku", [""])[0],
+                           "query": params.get("q", [""])[0], **paging}
+                name = params.get("file", [""])[0]
+                if action == "compare":
+                    result = history_inspector.compare(root, name, **options)
+                else:
+                    result = history_inspector.explore(root, name, columns=params.get("column"), **options)
+                return self._json({**result, "root": str(root), "run": run_id or None})
+            except OSError as exc:
+                raise RunError(f"Could not access history: {exc.strerror or type(exc).__name__}") from exc
+
+        def _regenerate_history(self, body: dict) -> None:
+            name, excel, parquet = body.get("file"), body.get("excel_sha256"), body.get("parquet_sha256")
+            run_id = body.get("run") or None
+            if run_id is not None and not isinstance(run_id, str):
+                raise RunError("run must be a run id")
+            if body.get("confirm") is not True:
+                raise RunError("Confirm the regeneration first")
+            if not isinstance(name, str) or not isinstance(excel, str) or not (parquet is None or isinstance(parquet, str)):
+                raise RunError("file, excel_sha256 and parquet_sha256 are required")
+            try:
+                return self._json(history_regeneration.regenerate(store, name, excel_sha256=excel, parquet_sha256=parquet, run_id=run_id))
+            except OSError as exc:
+                raise RunError(f"Could not write history: {exc.strerror or type(exc).__name__}") from exc
 
         def _update_storage(self, body: dict) -> dict:
             settings_snapshot = storage.load_settings()
