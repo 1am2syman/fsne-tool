@@ -17,6 +17,7 @@ function page() {
       this.selectors = new Map();
       this.scrollLeft = this.scrollTop = 0;
       this.clientWidth = 1440;
+      this.scrollWidth = 3600;
       this.classList = {remove() {}, add() {}};
     }
     setAttribute(name, value) { this[name] = value; }
@@ -104,18 +105,34 @@ const node = (id, month = 'Aug') => ({id, kind: 'category', label: id.split(':')
 const json = value => JSON.parse(JSON.stringify(value));
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
+test('opening evolution starts at the latest months for direct, scoped and repeated visits', async () => {
+  const p = page();
+  const scroller = p.$('#evScroll');
+  const options = {root: p.$('#root'), api: path => `/api/${path}`, unit: 'bdt'};
+  await p.evolution.open(options);
+  assert.equal(scroller.scrollLeft, scroller.scrollWidth - scroller.clientWidth);
+  scroller.scrollLeft = 150;
+  await p.open('rsl');
+  assert.equal(scroller.scrollLeft, scroller.scrollWidth - scroller.clientWidth);
+  scroller.scrollLeft = 300;
+  await p.evolution.open(options);
+  assert.equal(scroller.scrollLeft, scroller.scrollWidth - scroller.clientWidth);
+});
+
 test('nested drilling sends the full path and Back restores each parent selection and scroll', async () => {
   const p = page();
   await p.open();
   p.$('#evScroll').scrollLeft = 150;
   p.$('#evScroll').scrollTop = 20;
   await p.host.openSelection(node('category:M2:sales_push'));
+  assert.equal(p.$('#evScroll').scrollLeft, p.$('#evScroll').scrollWidth - p.$('#evScroll').clientWidth);
   assert.equal(p.$('#evDrillTitle').textContent, 'RSL evolution');
   assert.equal(p.$('#evLens').hidden, true);
   p.$('#evGap').listeners.input({target: {value: 300}});
   p.$('#evScroll').scrollLeft = 700;
   p.$('#evScroll').scrollTop = 40;
   await p.host.openSelection(node('category:M3:rsl:<3M', 'Sep'));
+  assert.equal(p.$('#evScroll').scrollLeft, p.$('#evScroll').scrollWidth - p.$('#evScroll').clientWidth);
   assert.equal(p.$('#evDrillTitle').textContent, 'Category evolution');
   assert.equal(p.$('#evBack').textContent, '← Back to RSL');
   assert.match(p.$('#evDrillScope').textContent, /sales_push.*<3M/);

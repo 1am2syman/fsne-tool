@@ -1,6 +1,6 @@
 # Inventory evolution and report drill-downs
 
-Inventory evolution follows saved inventory between report snapshots. Open **Reports → inventory-evolution**, or enter from a report cell to carry its measure and row scope into the chart. It reads saved figures without recalculating or repricing historical reports.
+Inventory evolution follows saved inventory between report snapshots. Open **Reports → inventory-evolution**, or enter from a report cell to carry its measure and row scope into the chart. It reads saved figures without recalculating or repricing historical reports. Every open — the standalone page, a report overlay or a drill-down — starts scrolled to the latest months, so the newest flows are visible first.
 
 ## Open from a report
 
@@ -105,6 +105,6 @@ node --check ui/evolution/refchart.js
 node --unhandled-rejections=strict --test tests/report_filters.test.cjs tests/doh_summary.test.cjs tests/evolution_layout.test.cjs tests/evolution_page.test.cjs
 ```
 
-The regression suite covers intersecting scopes, units, report dates, full-path cache isolation, sample/run HTTP routes, exact forward/reverse/nested quantities, blended anchor shares, good/unclassified stock, >10M identifiers, and exclusion of later growth. Cache regressions inject Windows-style permission failures for obsolete files, retention, timestamps and required writes; they cover schema upgrades, warm-build reuse and active-read protection. These injections run on Linux and do not replace verification on a Windows machine. Page tests cover parent restoration, delayed responses after Back/Close, Retry and CSV provenance.
+The regression suite covers intersecting scopes, units, report dates, full-path cache isolation, sample/run HTTP routes, exact forward/reverse/nested quantities, blended anchor shares, good/unclassified stock, >10M identifiers, and exclusion of later growth. Cache regressions inject Windows-style permission failures for obsolete files, retention, timestamps and required writes; they cover schema upgrades, warm-build reuse and active-read protection. These injections run on Linux and do not replace verification on a Windows machine. Page tests cover opening at the latest months, parent restoration, delayed responses after Back/Close, Retry and CSV provenance.
 
 For UI changes, validate at widescreen laptop widths. In both BDT and KL, check Exposure and LND from all three action-plan reports, including expanded rows and totals. Drill from a category and a band, compare the anchor to the selected quantity, then verify Back and Close restore their prior views. Include brand/town status cells, keyboard menus, CSV provenance, Retry and a delayed response after Back or Close. Capture and inspect screenshots. Mobile/tablet and `tests/e2e_*` are outside routine UI validation.
