@@ -115,6 +115,19 @@ def edge_windows(edge: Path) -> list[Window]:
     return result
 
 
+def close_window(window: Window) -> None:
+    """Close only the retained HWND after checking its process creation identity."""
+    if sys.platform != "win32":
+        return
+    if window not in edge_windows(window.executable):
+        return
+    user, _, _, _ = _libraries()
+    user.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    user.PostMessageW.restype = wintypes.BOOL
+    if not user.PostMessageW(window.hwnd, 0x0010, 0, 0):
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
 def app_id(window: Window, edge: Path) -> str:
     """Read the observed AUMID after revalidating its window/process identity."""
     if sys.platform != "win32":

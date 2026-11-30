@@ -39,6 +39,7 @@ import zlib
 from contextlib import contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import cast
 from urllib.parse import parse_qs, unquote, urlsplit
 
 import polars as pl
@@ -59,6 +60,7 @@ from ui.status_data import with_categories
 from . import runs as runs_mod
 from . import storage
 from .runs import ROOT, SLOTS, RunError, Store
+from .updater import AppControl, UpdateError
 
 FALLBACK_HTML = ROOT / "ui" / "index.html"
 ROUTE = re.compile(r"^/api/runs/(?P<id>RUN-\d{4,})(?:/(?P<rest>.*))?$")
@@ -114,10 +116,10 @@ class _RequestReader(io.RawIOBase):
         deadline = time.monotonic() + 120
         while True:
             op = getattr(self.store._request, "operation", None)
-            if self.store.lifecycle.cancel_event.is_set() or (op is not None and op.cancel_event.is_set()):
-                if op is not None:
-                    raise InterruptedError("Request cancelled")
-                return 0
+            if op is not None and (self.store.lifecycle.cancel_event.is_set() or op.cancel_event.is_set()):
+                raise InterruptedError("Request cancelled")
+            # Header reads have no operation yet. Leave them available for status
+            # probes; main() interrupts all remaining connections before close.
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError("Request read timed out")
@@ -132,6 +134,7 @@ class AppServer(ThreadingHTTPServer):
     block_on_close = True
 
     def __init__(self, *args, **kwargs):
+        self.app_control: AppControl | None = None
         self._connections = set()
         self._connections_lock = threading.Lock()
         super().__init__(*args, **kwargs)
@@ -190,6 +193,8 @@ def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770, *, list
                     extra['Content-Encoding'] = 'gzip'
             try:
                 self.send_response(status)
+                if self.command in {"POST", "PUT"} and 200 <= status < 300 and urlsplit(self.path).path.rstrip('/').split('/')[-1] not in {"inspect", "pick", "browse", "mkdir", "check-update", "page-ready", "window-ready"} and "/api/app" not in self.path:
+                    self.send_header("X-FSNE-Revision", str(store.lifecycle.changed()))
                 self.send_header("Content-Type", ctype)
                 self.send_header("Content-Length", str(len(body)))
                 if "Cache-Control" not in (extra or {}):
@@ -316,13 +321,62 @@ def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770, *, list
                 watcher.join()
 
         def _dispatch(self, method: str) -> None:
+            path = urlsplit(self.path).path
+            if path.startswith("/fsne/"):
+                path = path[len("/fsne"):]
+            if path == "/api/app" or path.startswith("/api/app/"):
+                return self._app_control(method, path)
             try:
-                with store.operation(f"HTTP {method}"):
+                with store.lifecycle.write_request(method in {"POST", "PUT"}), store.operation(f"HTTP {method}"):
                     return self._dispatch_admitted(method)
             except ContractError as exc:
                 return self._error(503, str(exc))
             except RunError as exc:
                 return self._error(400, str(exc))
+
+        def _app_control(self, method: str, path: str) -> None:
+            # Lifecycle requests must not admit themselves as active work, and
+            # status must stay readable after ordinary work admission closes.
+            control = cast(AppServer, self.server).app_control
+            if control is None:
+                return self._error(503, "Application controls are unavailable on this server.")
+            control.runs_dir, control.history_dir = store.dir, store.history_dir
+            if method == "GET" and path == "/api/app":
+                return self._json(control.status())
+            if method != "POST" or path not in {"/api/app/quit", "/api/app/check-update", "/api/app/update", "/api/app/page-ready", "/api/app/window-ready"}:
+                return self._error(404, "Not found")
+            origin = self.headers.get("Origin")
+            if origin and urlsplit(origin).netloc != self.headers.get("Host"):
+                return self._error(403, "Cross-origin writes are not allowed")
+            if self.headers.get("X-FSNE-Control") != control.instance:
+                return self._error(403, "This page belongs to an older FSNE session. Refresh before continuing.")
+            try:
+                body = self._body_json()
+                self.close_connection = True
+                if path == "/api/app/check-update":
+                    return self._json(control.check())
+                if path == "/api/app/page-ready":
+                    control.page_ready = True
+                    return self._json({"accepted": True})
+                if path == "/api/app/window-ready":
+                    if self.client_address[0] != "127.0.0.1":
+                        return self._error(403, "Desktop readiness requires a local launcher.")
+                    control.set_window(body)
+                    return self._json({"accepted": True})
+                if body.get("confirm") is not True:
+                    return self._error(400, "Confirm this action before continuing.")
+                with store.lifecycle.guard_revision(body.get("revision")):
+                    if path == "/api/app/update":
+                        control.start(body.get("token"), body.get("backup"), body.get("confirm_active") is True)
+                    else:
+                        control.quit(body.get("confirm_active") is True)
+                return self._json({"accepted": True, "updating": control.started, "state": control.lifecycle.state()})
+            except ContractError as exc:
+                return self._json({"error": str(exc), "code": exc.code}, 409)
+            except (UpdateError, RunError) as exc:
+                return self._error(400, str(exc))
+            except Exception as exc:  # noqa: BLE001 - same boundary as ordinary API errors
+                return self._unexpected_error(method, path, exc)
 
         def _dispatch_admitted(self, method: str) -> None:
             parsed = urlsplit(self.path)

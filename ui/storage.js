@@ -43,6 +43,14 @@
   const inspectSeq = {runs: 0, history: 0};
   let saving = false;
 
+  window.FSNESaves?.register('storage', async () => {
+    if (saving) throw new Error('Storage settings are still being saved. Wait for confirmation before continuing.');
+    if ($('#folderDialog')?.open) throw new Error('Finish or cancel the folder selection before continuing.');
+    if (state && (!samePath(draft.runs, state.runs.path) || !samePath(draft.history, state.history.path))) {
+      throw new Error('Apply or reset the unsaved Storage folder choices before quitting or updating.');
+    }
+  });
+
   // Folder browser dialog state
   let browserKind = 'runs';
   let browserState = null;
