@@ -13,6 +13,7 @@ import sys
 import tempfile
 import threading
 import webbrowser
+from dataclasses import replace
 from pathlib import Path
 from typing import cast
 
@@ -21,6 +22,7 @@ from desktop.control import connect, current_process_created, locate_force_targe
 from desktop.instance import create_locks, runtime_config
 from desktop.processes import create_child_owner
 from server.lifecycle import create_lifecycle
+from server.updater import AppControl
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -116,6 +118,8 @@ def main(*, provision: bool = False) -> None:
                 "or choose different storage folders.", config.log_path,
             ) from exc
         httpd = make_server(store, config.host, config.port, listener=listener)
+        httpd.app_control = AppControl(replace(config, port=httpd.server_port), lifecycle, instance.nonce,
+                                       store.dir, store.history_dir)
         listener = None
         original_actions = httpd.service_actions
         def service_actions():
@@ -169,6 +173,11 @@ def main(*, provision: bool = False) -> None:
             listener.close()
         if store is not None:
             store.close()
+        if httpd is not None and httpd.app_control is not None:
+            try:
+                httpd.app_control.close_window()
+            except OSError as exc:
+                print(f"FSNE window could not be closed: {exc}", file=sys.stderr)
         owner.close()
         if cache_dir is not None:
             shutil.rmtree(cache_dir, ignore_errors=True)

@@ -1,6 +1,7 @@
 """Short-lived launcher; private control is the only backend authority."""
 from __future__ import annotations
 
+import http.client
 import importlib
 import importlib.util
 import json
@@ -289,6 +290,21 @@ def _open_ready(config: RuntimeConfig, response: ControlResponse) -> None:
         return
     for window in browser.observed_windows:
         _log(config, f"Observed Edge HWND={window.hwnd} PID={window.pid} created={window.created} image={window.executable}")
+    if browser.observed_windows:
+        window = browser.observed_windows[-1]
+        connection = http.client.HTTPConnection(config.host, config.port, timeout=5)
+        try:
+            connection.request("POST", config.app_path + "api/app/window-ready",
+                               json.dumps({"hwnd": window.hwnd, "pid": window.pid, "created": window.created}),
+                               {"X-FSNE-Control": instance.nonce, "Content-Type": "application/json"})
+            result = connection.getresponse()
+            result.read()
+            if result.status != 200:
+                _log(config, "Desktop readiness could not be confirmed by the backend.")
+        except OSError as exc:
+            _log(config, f"Desktop readiness notification failed: {exc}")
+        finally:
+            connection.close()
     repair_observed_identity(config, browser, identity)
 
 

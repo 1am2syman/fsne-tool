@@ -1,6 +1,7 @@
 """Thread-safe admission and shutdown state for a single backend."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
 from threading import Condition, Event, RLock
@@ -60,6 +61,8 @@ class _Lifecycle:
         self._failure: Failure | None = None
         self._cancel = Event()
         self._operations: dict[str, _Operation] = {}
+        self._revision = 0
+        self._writes = 0
 
     @property
     def cancel_event(self) -> Event:
@@ -86,6 +89,47 @@ class _Lifecycle:
             operation = _Operation(self, summary)
             self._operations[summary.operation_id] = operation
             return operation
+
+    def revision(self) -> int:
+        with self._condition:
+            return self._revision
+
+    def changed(self) -> int:
+        """Receipt for a completed HTTP mutation, scoped to this process instance."""
+        with self._condition:
+            self._revision += 1
+            return self._revision
+
+    @contextmanager
+    def write_request(self, writing: bool):
+        """Keep handoff from racing a browser write, including streamed uploads."""
+        if not writing:
+            yield
+            return
+        with self._condition:
+            if self._state not in ("starting", "ready"):
+                raise ContractError("stopping", "Backend is stopping or has stopped")
+            self._writes += 1
+        try:
+            yield
+        finally:
+            with self._condition:
+                self._writes -= 1
+                self._condition.notify_all()
+
+    @contextmanager
+    def guard_revision(self, expected: object):
+        """Serialize the final save check and handoff against write admission.
+
+        The caller may prepare an updater while holding this guard, then request
+        stop. A failed preparation releases the guard and leaves writes available.
+        """
+        with self._condition:
+            if not isinstance(expected, int) or isinstance(expected, bool) or expected != self._revision:
+                raise ContractError("invalid_request", "Saved work changed in another window. Refresh FSNE before continuing.")
+            if self._writes:
+                raise ContractError("active_work", "A save or upload is still in progress. Wait for it to finish before continuing.")
+            yield
 
     def operations(self) -> tuple[OperationSummary, ...]:
         with self._condition:

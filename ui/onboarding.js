@@ -177,6 +177,22 @@
       await refresh();
     }).catch(e => {invalidSlot = 'config'; error(e.message); controls();});
   }
+  window.FSNESaves?.register('monthly upload', async () => {
+    await pendingSettings;
+    if (busy) throw new Error('An upload or file check is still in progress. Wait for it to finish.');
+    if (invalidSlot) throw new Error('Correct the rejected file or settings before quitting or updating.');
+    const month = $('#sDate').value, label = $('#sLabel').value.trim() || 'Untitled run';
+    const changed = month !== (draft?.report_date?.slice(0, 7) || '') || label !== (draft?.label || 'Untitled run');
+    if (!changed) return;
+    if (!month || !$('#sDate').validity.valid) throw new Error('Choose a valid FSNE month to save the draft before quitting or updating.');
+    try {
+      await persistSettings();
+      showDraft(draft, true);
+    } catch (failure) {
+      error(failure.message);
+      throw new Error('Draft settings were not saved: ' + failure.message);
+    }
+  });
   $('#sDate').onchange = saveSettings;
   $('#sLabel').onchange = saveSettings;
   $$('#ob-setup .file').forEach(el => {

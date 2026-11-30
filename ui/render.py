@@ -23,6 +23,8 @@ def render(payload: dict | None = None, run: dict | None = None) -> str:
                 .replace("/*DOH_OVERLAY*/", (UI / "doh_overlay.js").read_text(encoding="utf-8"))
                 .replace("/*ONBOARDING*/", (UI / "onboarding.js").read_text(encoding="utf-8"))
                 .replace("/*STORAGE*/", (UI / "storage.js").read_text(encoding="utf-8"))
+                .replace("/*APP_CONTROLS*/", (UI / "app_controls.js").read_text(encoding="utf-8"))
+                .replace("/*SAVE_BARRIER*/", (UI / "save_barrier.js").read_text(encoding="utf-8"))
                 .replace("/*REPORT_FILTERS*/", (UI / "report_filters.js").read_text(encoding="utf-8"))
                 .replace("/*QUICK_FILTER*/", (UI / "quick_filter.js").read_text(encoding="utf-8"))
                 .replace("/*SAMPLES*/{}", json.dumps(downloads(), separators=(",", ":")))

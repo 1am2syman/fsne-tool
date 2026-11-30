@@ -97,7 +97,8 @@ class EdgeBrowser:
                 if len(eligible) == len(current):
                     identity = _identity(self.edge, stem, before, observations)
                     if identity is not None:
-                        self.observed_windows = [window for window, app_id in observations if app_id == identity.app_id]
+                        self.observed_windows = [window for window, app_id in observations
+                                                 if app_id == identity.app_id and window.hwnd not in before]
                         return identity
             except (OSError, ContractError):
                 raise IdentityUnavailable("Cannot inspect Edge window identity") from None

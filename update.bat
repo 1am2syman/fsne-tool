@@ -1,6 +1,20 @@
 @echo off
 setlocal DisableDelayedExpansion
-pushd "%~dp0"
+set "FSNE_AUTOMATIC="
+set "FSNE_TARGET=@{u}"
+if "%~1"=="--automatic" (
+    set "FSNE_AUTOMATIC=1"
+    set "FSNE_NO_PAUSE=1"
+    set "FSNE_TARGET=%FSNE_UPDATE_TARGET%"
+    if not defined FSNE_UPDATE_ROOT goto folder_error
+    if not defined FSNE_UPDATE_TARGET goto folder_error
+    if not defined FSNE_UPDATE_HEAD goto folder_error
+    if not defined FSNE_UPDATE_STATE goto folder_error
+    if not defined FSNE_UPDATE_RESULT goto folder_error
+    pushd "%FSNE_UPDATE_ROOT%"
+) else (
+    pushd "%~dp0"
+)
 if errorlevel 1 goto folder_error
 
 git --version >nul 2>&1
@@ -14,7 +28,8 @@ set "FSNE_STEP_OK="
 rem Outer block is parsed completely in memory before Git can replace update.bat.
 rem Inner block holds cmd write-redirection lock on .fsne-maintenance.lock without
 rem any pause or exit /b inside the redirected block; handle 9 closes before pause
-rem and final exit code propagation. No labels, goto, or %VAR% expansion below.
+rem and final exit code propagation. No labels or goto below. Percent-expanded
+rem update inputs are fixed before this block is parsed; mutable flags use if defined.
 (
     (
         set "FSNE_LOCK_HELD=1"
@@ -60,6 +75,17 @@ rem and final exit code propagation. No labels, goto, or %VAR% expansion below.
                 )
             )
         )
+        if defined FSNE_STEP_OK if defined FSNE_AUTOMATIC (
+            rem Recheck consent under the maintenance lock before changing files.
+            "runtime\windows-x64\python.exe" -B -m server.updater
+            if errorlevel 1 set "FSNE_STEP_OK="
+            if defined FSNE_STEP_OK (
+                git -c "gc.auto=0" -c "maintenance.auto=false" -c "core.fsmonitor=false" cat-file -e "%FSNE_TARGET%^{commit}" >nul 2>&1
+                if errorlevel 1 set "FSNE_STEP_OK="
+                for /f "delims=" %%i in ('git rev-parse HEAD') do if not "%%i"=="%FSNE_UPDATE_HEAD%" set "FSNE_STEP_OK="
+            )
+            if not defined FSNE_STEP_OK echo The app files changed since approval. Reopen FSNE and check for updates again.
+        )
         if defined FSNE_STEP_OK (
             if exist ".git\index.lock" (
                 tasklist /fi "imagename eq git.exe" 2>nul | find /i "git.exe" >nul
@@ -78,7 +104,7 @@ rem and final exit code propagation. No labels, goto, or %VAR% expansion below.
                 set "FSNE_STEP_OK="
             )
         )
-        if defined FSNE_STEP_OK (
+        if defined FSNE_STEP_OK if not defined FSNE_AUTOMATIC (
             echo Checking for updates...
             git -c "gc.auto=0" -c "maintenance.auto=false" -c "core.fsmonitor=false" fetch --prune
             if errorlevel 1 (
@@ -123,9 +149,15 @@ rem and final exit code propagation. No labels, goto, or %VAR% expansion below.
         if defined FSNE_STEP_OK (
             set "FSNE_LOCAL="
             for /f "delims=" %%i in ('git -c "gc.auto=0" -c "maintenance.auto=false" -c "core.fsmonitor=false" status --porcelain') do set "FSNE_LOCAL=1"
+            if defined FSNE_AUTOMATIC if defined FSNE_LOCAL if not "%FSNE_UPDATE_BACKUP%"=="1" (
+                echo Changed app files need backup approval. Reopen FSNE and check for updates again.
+                set "FSNE_STEP_OK="
+            )
+        )
+        if defined FSNE_STEP_OK (
             echo Updating FSNE...
             if defined FSNE_LOCAL (
-                git -c "gc.auto=0" -c "maintenance.auto=false" -c "core.fsmonitor=false" -c "user.name=FSNE updater" -c "user.email=fsne-updater@localhost" stash push --include-untracked --quiet -m "Set aside by update.bat"
+                git -c "gc.auto=0" -c "maintenance.auto=false" -c "core.fsmonitor=false" -c "user.name=FSNE updater" -c "user.email=fsne-updater@localhost" stash push --include-untracked --quiet -m "Set aside by update.bat" <nul
                 if errorlevel 1 (
                     echo.
                     echo Update stopped while setting aside local files. Git may have saved a stash.
@@ -138,7 +170,7 @@ rem and final exit code propagation. No labels, goto, or %VAR% expansion below.
             )
         )
         if defined FSNE_STEP_OK (
-            git -c "gc.auto=0" -c "maintenance.auto=false" -c "core.fsmonitor=false" reset --hard --quiet "@{u}"
+            git -c "gc.auto=0" -c "maintenance.auto=false" -c "core.fsmonitor=false" reset --hard --quiet "%FSNE_TARGET%" <nul
             if errorlevel 1 (
                 echo.
                 echo Update did not finish. Close programs using files in the FSNE folder, then run update.bat again.
@@ -146,7 +178,7 @@ rem and final exit code propagation. No labels, goto, or %VAR% expansion below.
             )
         )
         if defined FSNE_STEP_OK (
-            git -c "gc.auto=0" -c "maintenance.auto=false" -c "core.fsmonitor=false" clean -fdxq -e "__pycache__/" -e "*.py[oc]" -- src server ui desktop
+            git -c "gc.auto=0" -c "maintenance.auto=false" -c "core.fsmonitor=false" clean -fdxq -e "__pycache__/" -e "*.py[oc]" -- src server ui desktop <nul
             if errorlevel 1 (
                 echo.
                 echo Update did not finish. Close programs using files in the FSNE folder, then run update.bat again.
@@ -174,6 +206,7 @@ rem and final exit code propagation. No labels, goto, or %VAR% expansion below.
         if defined FSNE_STEP_OK (
             echo.
             git -c "gc.auto=0" -c "maintenance.auto=false" -c "core.fsmonitor=false" --no-pager log -1 "--format=FSNE is up to date: %%h %%s"
+            if defined FSNE_AUTOMATIC >"%FSNE_UPDATE_RESULT%" echo installed
         )
     ) 9>>".fsne-maintenance.lock"
     rem Lock handle 9 is now closed before printing launch guidance, pausing, or exiting.
