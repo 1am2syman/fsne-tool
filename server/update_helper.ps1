@@ -40,7 +40,7 @@ try {
     Get-ChildItem Env:FSNE_UPDATE_* | Remove-Item
     Remove-Item Env:FSNE_NO_PAUSE -ErrorAction SilentlyContinue
     # Inherit explicit storage overrides; otherwise reload live choices from settings.json.
-    $runtime = if ($config.desktop) { 'runtime\windows-x64\pythonw.exe' } else { 'runtime\windows-x64\python.exe' }
+    $runtime = if ($config.desktop) { 'runtime\windows-x64\pythonw.exe' } else { 'runtime\windows-x64\fsne.exe' }
     $python = Join-Path $config.repo $runtime
     Start-Process -FilePath $python -ArgumentList $config.commandLine -WorkingDirectory $config.repo -WindowStyle Hidden -RedirectStandardOutput (Join-Path $job 'restart.log') -RedirectStandardError (Join-Path $job 'restart-errors.log') | Out-Null
     $deadline = [DateTime]::UtcNow.AddSeconds(90)

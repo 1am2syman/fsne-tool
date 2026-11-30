@@ -187,7 +187,9 @@ class UpdateTests(unittest.TestCase):
         with patch("server.updater.subprocess.Popen", side_effect=spawn):
             self.control._launch_helper(self.control.plan, False)
         job = next((self.config.state_dir / "updates").glob("update-*"))
-        self.assertTrue((job / "update.ps1").is_file())
+        helper = (job / "update.ps1").read_text()
+        self.assertIn("$runtime = if ($config.desktop) { 'runtime\\windows-x64\\pythonw.exe' } "
+                      "else { 'runtime\\windows-x64\\fsne.exe' }", helper)
         self.assertEqual((job / "update.bat").read_bytes(), (self.repo / "update.bat").read_bytes())
         config = json.loads((job / "config.json").read_text())
         self.assertEqual(config["target"], self.control.plan["target"])

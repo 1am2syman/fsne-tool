@@ -81,7 +81,7 @@ def runtime_config(checkout: Path, mode: LaunchMode, *, state_dir: Path | None =
         raise ContractError("invalid_request", "Desktop port override requires an isolated state directory")
     install_id = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
     state = (state_dir.resolve() if state_dir is not None else _local_app_data() / "FSNE" / install_id)
-    python = root / "runtime/windows-x64/python.exe" if os.name == "nt" else Path(sys.executable).resolve()
+    python = root / "runtime/windows-x64/fsne.exe" if os.name == "nt" else Path(sys.executable).resolve()
     pythonw = root / "runtime/windows-x64/pythonw.exe" if os.name == "nt" else python
     return RuntimeConfig("FSNE", install_id, root, python, pythonw, state, state / "logs/backend.log", mode, host, port)
 
