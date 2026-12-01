@@ -829,9 +829,20 @@ tbody td.hmc:hover .hm{filter:brightness(.95)}
 .movement-notes>.note{position:absolute;right:0;top:calc(var(--h) + 6px);z-index:60;width:min(540px,60vw);margin:0;padding:12px 14px 12px 12px;flex-direction:column;flex-wrap:nowrap;gap:6px;background:var(--surface);border:1px solid var(--line2);border-radius:10px;box-shadow:0 14px 36px -10px rgba(15,17,22,.32);font-size:12.5px;line-height:1.45;color:var(--ink2)}
 .movement-notes>.note>span{position:relative;padding-left:14px}
 .movement-notes>.note>span::before{content:"";position:absolute;left:3px;top:.6em;width:4px;height:4px;margin:0;border-radius:50%;background:var(--ink3)}
-#r-batch .tw{max-height:calc(100dvh - 208px)}
-#r-move .tw,#r-status .tw{max-height:none;height:calc(100dvh - 134px);min-height:220px}
-@media(max-width:700px){#r-move .tw,#r-status .tw{height:calc(100dvh - 290px)}}
+/* Viewport-fitted reports share one flex column shell so the global-scope banner,
+   wrapping toolbars, and expanded formula bars never push content past the viewport. */
+.page:has(#v-reports.on :is(#r-overview,#r-batch,#r-move,#r-status,#r-plan,#r-not-actionables,#r-salespush):not([hidden])){display:flex;flex-direction:column;height:100%;min-height:0}
+.page:has(#v-reports.on):has(#globalScopeBanner:not([hidden])){padding-top:6px}
+#v-reports.on:has(:is(#r-overview,#r-batch,#r-move,#r-status,#r-plan,#r-not-actionables,#r-salespush):not([hidden])){flex:1;min-height:0;display:flex;flex-direction:column}
+:is(#r-batch,#r-move,#r-status,#r-plan,#r-not-actionables,#r-salespush):not([hidden]){flex:1;min-height:0;display:flex;flex-direction:column}
+:is(#rcBody,#naBody):not([hidden]){flex:1;min-height:0;display:flex;flex-direction:column}
+:is(#r-batch,#r-move,#r-status,#rcBody,#naBody,#r-salespush)>:not(.sheet){flex:none}
+:is(#r-move,#r-status)>.sheet{flex:1;min-height:0;display:flex;flex-direction:column}
+:is(#r-batch,#rcBody,#naBody,#r-salespush)>.sheet{flex:0 1 auto;min-height:0;display:flex;flex-direction:column}
+:is(#r-batch,#r-move,#r-status,#r-plan,#r-not-actionables,#r-salespush) .fx{flex:none}
+:is(#r-move,#r-status) .tw{flex:1;height:auto;max-height:none;min-height:220px}
+:is(#r-batch,#r-salespush) .tw{flex:0 1 auto;max-height:none;min-height:220px}
+:is(#r-plan,#r-not-actionables) .tw{flex:0 1 auto;max-height:none;min-height:200px}
 
 /* Action plans pages (rescue, rebalance, loading-watch): brand-status sheet treatment, compact header so the sheet gets the height */
 .item.subitem small{margin-left:6px;color:var(--ink3);font:500 11px var(--mono)}
@@ -945,14 +956,15 @@ tbody td.hmc:hover .hm{filter:brightness(.95)}
 :is(#sT,#rT) th.group-h.bk{background:var(--accent-soft);color:var(--accent);font-weight:600;border-top:2px solid var(--accent);border-bottom:1px solid var(--accent)}
 :is(#sT,#rT) tfoot .bk{border-bottom:2px solid var(--accent)}
 #sT td.hmc.sp{width:92px}#sT tbody td:not(.name):not(.rn){cursor:pointer}
-@media(max-width:700px){#r-status .tw{height:calc(100dvh - 250px)}#sT td.name{min-width:190px}}
+@media(max-width:700px){#sT td.name{min-width:190px}}
 
 /* overview: national stock first, then each RSL group, then Exposure, LND FC and the change
    since the previous saved month. One viewport without scrolling from 720p to 1080p: every
    vertical size follows the viewport height; tall screens give extra room to the trends. */
 main:has(#v-reports.on #r-overview:not([hidden])){min-width:0;overflow:hidden}
-.page:has(#v-reports.on #r-overview:not([hidden])){height:100%;padding:12px 20px 16px}
-#v-reports.on:has(#r-overview:not([hidden])){height:100%;display:flex;flex-direction:column;min-height:0}
+.page:has(#globalScopeBanner:not([hidden])):has(#v-reports.on #r-overview:not([hidden])){padding-bottom:12px}
+.page:has(#globalScopeBanner:not([hidden])) #r-overview .ov-hero{min-height:calc(64vh - 294px);padding-top:clamp(12px,2vh,20px);padding-bottom:calc(var(--ov-overlap) + clamp(6px,1vh,14px))}
+.page:has(#globalScopeBanner:not([hidden])) #r-overview .ov-rsl{height:clamp(112px,calc(20vh - 8px),220px)}
 #v-reports:has(#r-overview:not([hidden])) :is(#exportBtn,#qfGuideBtn){display:none}
 #overviewMonths{display:none}
 #v-reports:has(#r-overview:not([hidden])) #overviewMonths{display:inline-flex}
@@ -1622,7 +1634,7 @@ button.doh-value:focus-visible{outline:2px solid var(--accent);outline-offset:3p
 .fb-foot-acts{display:flex;align-items:center;gap:8px;flex:none}
 #fbNative[hidden]{display:none}
 /* Global scope stays visible across reports and saved runs. */
-.global-scope{display:flex;align-items:center;gap:10px;margin:0 0 10px;min-height:24px;font-size:11px;color:var(--ink3)}
+.global-scope{flex:none;display:flex;align-items:center;gap:10px;margin:0 0 6px;min-height:22px;font-size:11px;color:var(--ink3)}
 .global-scope[hidden]{display:none}.global-scope strong{font-weight:500;color:var(--accent);white-space:nowrap}.global-scope span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.global-scope .btn{height:22px;padding:0 4px;font-size:11px;white-space:nowrap}
 .global-settings{padding:10px 14px;margin-bottom:18px;border:1px solid var(--line);border-radius:8px;background:var(--surface)}
 .global-settings header{display:flex;align-items:center;gap:10px;margin-bottom:8px;min-height:24px}
@@ -4320,12 +4332,6 @@ function drawRescueTable(){
   $('#rCount').textContent=`${tops} ${RC_LEVEL[lv[0]].toLowerCase()}${tops===1?'':'s'} · ${flat.length} row${flat.length===1?'':'s'}`;
   rcCount();
 }
-/* The total row sits on the viewport bottom: the sheet ends there, its footer is sticky inside. */
-function fitRescue(){
-  const tw=$('#rT').closest('.tw');if($('#r-plan').hidden||$('#rcBody').hidden||!$('#v-reports').classList.contains('on'))return;
-  const top=tw.getBoundingClientRect().top+$('main').scrollTop-$('main').getBoundingClientRect().top;
-  tw.style.maxHeight=Math.max(200,Math.floor($('main').clientHeight-top-14))+'px';
-}
 FSNEQuick.attach('#rT',{group:planFilters,sheetState:()=>SHEETS['#rT'],tree:true,noun:'batches',path:n=>n.id==='all'?[]:n.id.split('\u0001').slice(1).map((v,i)=>[RC_ORDER[rcOrder][i],v])});
 function drawRescue(){
   const has=RCR.length>0,pg=rcMeta();$('#rcEmpty').hidden=has;
@@ -4342,7 +4348,7 @@ function drawRescue(){
     'Draft plans and ✎ counts refer to batches without a last-month plan. Drafts pre-fill the input file; only an accepted upload changes current coverage',
     `Action plans = distinct remarks for each labelled month, largest exposure ${reportUnit==='bdt'?'value':'volume'} first. Current-month entries appear after an upload is accepted`].map(x=>`<span>${x}</span>`).join('');
   drawRescueSummary();drawRescueTable();
-  requestAnimationFrame(fitRescue);rcLoadNotes();
+  rcLoadNotes();
 }
 /* New action plans for uncovered batches, set on a brand, an SKU or a town; the nearest scope wins for a batch
    (town over SKU over brand). Stored with the run; server/plan_notes.py resolves the same way to pre-fill the
@@ -4486,7 +4492,6 @@ $('#rcNotes').addEventListener('click',e=>{if(e.target.closest('[data-rcn-close]
 document.addEventListener('keydown',e=>{if(e.key!=='Escape'||$('#rcNotes').hidden)return;const d=$('#rcnBody details[open]');if(d){d.open=false;d.querySelector('summary').focus();return}closeRescueNotes()});
 document.addEventListener('click',e=>$$('.movement-notes[open]').forEach(d=>{if(!d.contains(e.target))d.open=false}));
 document.addEventListener('keydown',e=>{if(e.key==='Escape')$$('.movement-notes[open]').forEach(d=>d.open=false)});
-addEventListener('resize',fitRescue);
 $('#rOrder').onchange=e=>{rcOrder=e.target.value;rcOpen=new Set();drawRescueTable()};
 $('#rSort').onchange=e=>{const [k,d]=e.target.value.split(':');rcSort={k:k==='cov'?'covShare':k,d:+d};drawRescueTable()};
 
@@ -4554,12 +4559,6 @@ function drawNotActionables(){
     emptyMsg:naRows().length?'No batches match these filters. Clear a filter or choose All RSL.':'No batches are marked Not actionable in this month’s snapshot.',
     onSort:k=>{naSort=naSort.k===k?{k,d:-naSort.d}:{k,d:k==='name'?1:-1};$('#naSort').value='';drawNotActionables()}});
   $('#naCount').textContent=`${f(root.n)} batches · ${f(root.kids.length)} brands`;
-  requestAnimationFrame(fitNotActionables);
-}
-function fitNotActionables(){
-  if($('#r-not-actionables').hidden||$('#naBody').hidden||!$('#v-reports').classList.contains('on'))return;
-  const tw=$('#naT').closest('.tw'),main=$('main'),top=tw.getBoundingClientRect().top+main.scrollTop-main.getBoundingClientRect().top;
-  tw.style.maxHeight=Math.max(200,Math.floor(main.clientHeight-top-14))+'px';
 }
 FSNEQuick.attach('#naT',{group:notActionableFilters,sheetState:()=>SHEETS['#naT'],tree:true,noun:'batches',path:n=>JSON.parse(n.id).slice(0,3).map((v,i)=>[['brand','parent','town'][i],v])});
 function naResetSelection(){if(SHEETS['#naT'])SHEETS['#naT'].on=false}
@@ -4567,7 +4566,6 @@ $('#naMonth').onchange=e=>{naMonth=+e.target.value;naOpen.clear();naResetSelecti
 $('#naRsl').onchange=e=>{naBand=e.target.value;naResetSelection();drawNotActionables()};
 $('#naSort').onchange=e=>{const [k,d]=e.target.value.split(':');naSort={k,d:+d};drawNotActionables()};
 $('#naT').closest('.tw').addEventListener('click',e=>{const b=e.target.closest('[data-na-toggle]');if(!b)return;const id=b.dataset.naToggle;naOpen.has(id)?naOpen.delete(id):naOpen.add(id);drawNotActionables()},true);
-addEventListener('resize',fitNotActionables);
 function movementCsvRows(source,selected,dates,openingDate){
   const rows=[],entries=source.brands.flatMap(b=>[{level:'brand',brand:b.b,parent:'',description:'',m:b.m},...(b.p||[]).map(p=>({level:'parent',brand:b.b,parent:p.c,description:p.d,m:p.m}))]);
   entries.push({level:'total',brand:'All stock',parent:'',description:'',m:source.total});
