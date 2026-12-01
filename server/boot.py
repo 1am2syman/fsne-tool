@@ -67,7 +67,9 @@ _SHELL = """<!doctype html>
   function poll() {
     fetch('__boot', {cache: 'no-store'}).then(function (r) { return r.json(); }).then(function (s) {
       fails = 0;
-      if (s.ready) { location.replace(location.href); return; }
+      // Reload rather than replacing the current URL: while #fsne-window=... is still
+      // present, same-URL replacement is a same-document hash no-op in Chromium/Edge.
+      if (s.ready) { location.reload(); return; }
       if (s.error) { say(s.error, true); return; }
       say(s.progress || 'Starting');
       setTimeout(poll, 300);
