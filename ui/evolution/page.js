@@ -249,7 +249,7 @@
     if (env?.onDrillChange) env.onDrillChange(drill, activeLens());
   }
 
-  async function draw() {
+  async function draw({ scrollToEnd = false } = {}) {
     const mySeq = ++seq;
     const lens = activeLens();
     const entry = entryFor(lens, state.unit);
@@ -264,7 +264,7 @@
     } catch (error) {
       if (mySeq !== seq) return;
       setStatus(`<div class="evo-state"><h3>Graph unavailable</h3><p>${escapeHtml(error.message)}</p><button class="btn primary" id="evRetry">Retry</button></div>`);
-      $('#evRetry').onclick = () => { cache.delete(entry.key); return draw(); };
+      $('#evRetry').onclick = () => { cache.delete(entry.key); return draw({ scrollToEnd }); };
       return;
     }
     if (mySeq !== seq) return;
@@ -299,6 +299,7 @@
     }
     drawNote(payload);
     syncSelection();
+    if (scrollToEnd) host.scroller.scrollLeft = Math.max(0, host.scroller.scrollWidth - host.scroller.clientWidth);
     return entry;
   }
 
@@ -444,8 +445,8 @@
     drill = selection;
     clearLock();
     $('#evMenu').classList.remove('open');
-    await draw();
-    if (drill === selection) { $('#evScroll').scrollLeft = 0; $('#evScroll').scrollTop = 0; $('#evBack').focus({ preventScroll: true }); }
+    await draw({ scrollToEnd: true });
+    if (drill === selection) { $('#evScroll').scrollTop = 0; $('#evBack').focus({ preventScroll: true }); }
   }
 
   function selectorOf(datum) {
@@ -482,6 +483,7 @@
       env.showData({
         ...facts, lens: state.lens, title: info.label,
         categories: [...(entry.payload.filters?.category || [])],
+        evolutionFilters: Object.fromEntries(Object.entries(filters).map(([key, values]) => [key, [...values]]).filter(([, values]) => values.length)),
         scope: [lensById(state.lens).short, month, ...trail].filter(Boolean).join(' · '),
         leaves: null,
         note: `${lensById(state.lens).short} · ${facts.snapshot} snapshot · exact selected batches and shares · ${facts.facts.facets.length} category rows`,
@@ -529,6 +531,28 @@
     syncToolbar();
   }
 
+  // A report can open another evolution view while Show data is above its source chart.
+  // Keep the renderer's lock, scroll and callbacks alongside the serializable chart scope.
+  function captureView() {
+    return { scope: captureScope(), env, id: ctrl?.current?.describe()?.id,
+      x: $('#evScroll').scrollLeft, y: $('#evScroll').scrollTop };
+  }
+
+  async function restoreView(view) {
+    env = view.env;
+    restoreScope({ ...view.scope, unit: state.unit });
+    if (!env) return;
+    const entry = await draw(), restoredSeq = seq;
+    if (!entry || current !== entry) return;
+    if (view.id) {
+      try { await ctrl.lockById(view.id); } catch { /* the restored chart remains usable */ }
+    }
+    if (seq !== restoredSeq || current !== entry) return;
+    syncSelection();
+    $('#evScroll').scrollLeft = view.x;
+    $('#evScroll').scrollTop = view.y;
+  }
+
   FSNE.evolution = {
     open(options) {
       env = options;
@@ -539,10 +563,12 @@
       state.bdtScale = options.bdtScale === 'lac' ? 'lac' : 'cr';
       updateFilterLabels();
       $('#evTip').style.opacity = 0;
-      return draw();
+      return draw({ scrollToEnd: true });
     },
     captureScope,
     restoreScope,
+    captureView,
+    restoreView,
     setUnit,
     exportCsv,
   };

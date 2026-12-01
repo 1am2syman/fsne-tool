@@ -11,7 +11,7 @@ UI = Path(__file__).resolve().parent
 NAMES = ("BATCH", "SERIES", "STATUS", "MEASURES", "TRANSFER", "SALESPUSH", "ACTIONPLANS", "NOTACTIONABLES")
 
 
-def render(payload: dict | None = None, run: dict | None = None) -> str:
+def render(payload: dict | None = None, run: dict | None = None, *, global_filters: dict | None = None) -> str:
     """Render reports when available, otherwise open the upload workspace."""
     has_report = payload is not None
     if payload is not None and "ACTIONPLANS" not in payload and "RESCUE" in payload:
@@ -20,21 +20,27 @@ def render(payload: dict | None = None, run: dict | None = None) -> str:
     if payload is None:
         payload = {name: ([] if name == "BATCH" else {}) for name in NAMES}
     template = ((UI / "template.html").read_text(encoding="utf-8")
+                .replace("<!--BOOT_ANIMATION-->", (UI / "boot_animation.html").read_text(encoding="utf-8"))
                 .replace("/*DIAGNOSTICS*/", (UI / "diagnostics.js").read_text(encoding="utf-8"))
                 .replace("/*DIAGNOSTIC_VIEWER*/", (UI / "diagnostic_viewer.js").read_text(encoding="utf-8"))
                 .replace("/*DOH_OVERLAY*/", (UI / "doh_overlay.js").read_text(encoding="utf-8"))
                 .replace("/*ONBOARDING*/", (UI / "onboarding.js").read_text(encoding="utf-8"))
                 .replace("/*STORAGE*/", (UI / "storage.js").read_text(encoding="utf-8"))
+                .replace("/*HISTORY_INSPECTOR*/", (UI / "history_inspector.js").read_text(encoding="utf-8"))
                 .replace("/*APP_CONTROLS*/", (UI / "app_controls.js").read_text(encoding="utf-8"))
                 .replace("/*SAVE_BARRIER*/", (UI / "save_barrier.js").read_text(encoding="utf-8"))
                 .replace("/*REPORT_FILTERS*/", (UI / "report_filters.js").read_text(encoding="utf-8"))
                 .replace("/*QUICK_FILTER*/", (UI / "quick_filter.js").read_text(encoding="utf-8"))
+                .replace("/*GLOBAL_FILTER_UI*/", (UI / "global_filters.js").read_text(encoding="utf-8"))
+                .replace("/*GLOBAL_FILTERS*/{}", json.dumps(global_filters or {}, separators=(",", ":")).replace("<", "\\u003c"))
                 .replace("/*SAMPLES*/{}", json.dumps(downloads(), separators=(",", ":")))
                 .replace("/*HAS_REPORT*/true", json.dumps(has_report))
                 .replace("/*RUN_ID*/null", json.dumps(run["id"] if run else None)))
     identity = f"{run['id']} · {run['label']}" if run else "Sample" if has_report else "No report yet"
     snapshot = f"{payload['STATUS']['labels'][-1]} snapshot" if has_report else ""
     flag = decorate(dict(run)) if run else {"plan_state": "provisional", "view_flag": "Sample report · Pre-action plan view"}
+    if global_filters and flag["plan_state"] == "provisional":
+        flag["view_flag"] = "Pre-action plan view: carried statuses and new unlabelled batches within the global scope"
     if run and run.get("out_of_date"):
         flag["view_flag"] += " · Out of date: a history month was reopened. Calculate a new run."
     if run and run.get("settlement") and run["plan_state"] == "settled" and not run["settlement"]["commit"].get("ok"):
@@ -61,5 +67,8 @@ def extract_legacy(html: str) -> dict:
             continue
         start = html.index(prefix) + len(prefix)
         end = html.index(";\n", start)
-        result[name] = json.loads(html[start:end])
+        try:
+            result[name] = json.loads(html[start:end])
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"Invalid saved {name} data") from exc
     return result

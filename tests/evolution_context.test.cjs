@@ -19,7 +19,7 @@ test('Show data forwards server context and exact facts instead of inferring a s
   const datum={id:'carry',source:{id:'category:M1:rsl:>10M'},target:{id:'month:M2'}};
   const entry={detailsPromise:Promise.resolve(),payload:{filters:{}}};
   const ctx=vm.createContext({current:entry,seq:1,ctrl:{lockById:async()=>{},current:{describe:()=>({id:'carry',label:'Carry'})}},
-    env:{showData:r=>{request=r}},state:{lens:'rsl',unit:'bdt'},drill:null,activeLens:()=>({dimension:'rsl_group'}),
+    env:{showData:r=>{request=r}},state:{lens:'rsl',unit:'bdt'},drill:null,filters:{},activeLens:()=>({dimension:'rsl_group'}),
     lensById:()=>({short:'RSL'}),loadDetails:async()=>{},filterQuery:()=>'',getJson:async()=>facts,$:()=>({style:{}})});
   vm.runInContext(selector+source.slice(source.indexOf('  async function showData('),source.indexOf('  async function backToParent(')),ctx);
   await ctx.showData(datum);

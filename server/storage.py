@@ -20,6 +20,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .errors import RunError
+from .global_filters import normalise
+from .ownership import settings_lock
 
 if TYPE_CHECKING:
     from .runs import Store
@@ -44,8 +46,8 @@ def settings_path() -> Path:
     return Path(override) if override else default_data_dir() / "settings.json"
 
 
-def load_settings() -> dict[str, str]:
-    """Read saved storage overrides; corrupt or absent files fall back cleanly."""
+def _read_settings() -> dict:
+    """Read all preferences so independent settings sections preserve one another."""
     path = settings_path()
     if not path.is_file():
         return {}
@@ -55,6 +57,12 @@ def load_settings() -> dict[str, str]:
         return {}
     if not isinstance(raw, dict):
         return {}
+    return raw
+
+
+def load_settings() -> dict[str, str]:
+    """Read saved storage overrides; corrupt or absent files fall back cleanly."""
+    raw = _read_settings()
     result: dict[str, str] = {}
     for key in ("runs_dir", "history_dir"):
         value = raw.get(key)
@@ -65,13 +73,35 @@ def load_settings() -> dict[str, str]:
 
 def save_settings(runs_dir: str | None, history_dir: str | None) -> Path:
     """Atomically persist user-chosen storage overrides to settings.json."""
-    path = settings_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    payload: dict[str, str] = {}
+    payload = _read_settings()
+    payload.pop('runs_dir', None)
+    payload.pop('history_dir', None)
     if runs_dir:
         payload["runs_dir"] = runs_dir
     if history_dir:
         payload["history_dir"] = history_dir
+    return _write_settings(payload)
+
+
+def load_global_filters() -> dict:
+    try:
+        return normalise(_read_settings().get('global_filters', {}))
+    except RunError:
+        return {}
+
+
+def save_global_filters(rules: dict) -> dict:
+    rules = normalise(rules)
+    with settings_lock(settings_path(), timeout=0):
+        payload = _read_settings()
+        payload['global_filters'] = rules
+        _write_settings(payload)
+    return rules
+
+
+def _write_settings(payload: dict) -> Path:
+    path = settings_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=".settings-", suffix=".tmp", dir=path.parent)
     tmp = Path(tmp_name)
     try:
@@ -135,6 +165,66 @@ def _history_months(path: Path) -> list[str]:
     except OSError:
         return []
     return sorted(months)
+
+
+def _run_items(path: Path, *, limit: int = 12) -> list[dict]:
+    """Newest runs with their top-level contents, for the Storage folder listing (read-only)."""
+    try:
+        run_dirs = sorted((p for p in path.glob("RUN-*") if (p / "meta.json").is_file()), key=lambda p: p.name, reverse=True)
+    except OSError:
+        return []
+    items: list[dict] = []
+    for run_dir in run_dirs[:limit]:
+        try:
+            meta = json.loads((run_dir / "meta.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            meta = {}
+        if not isinstance(meta, dict):
+            meta = {}
+        parts: list[dict] = []
+        try:
+            entries = sorted(run_dir.iterdir(), key=lambda p: (not p.is_dir(), p.name))
+        except OSError:
+            entries = []
+        for entry in entries:
+            try:
+                if entry.is_dir():
+                    parts.append({"name": entry.name + "/", "bytes": _directory_bytes(entry, max_entries=500)})
+                else:
+                    parts.append({"name": entry.name, "bytes": entry.stat().st_size})
+            except OSError:
+                continue
+        items.append({
+            "id": run_dir.name,
+            "month": str(meta.get("fsne_month") or ""),
+            "label": str(meta.get("label") or ""),
+            "status": str(meta.get("status") or ""),
+            "bytes": sum(part["bytes"] for part in parts),
+            "parts": parts,
+        })
+    return items
+
+
+def _history_items(path: Path) -> list[dict]:
+    """Settled workbooks, newest first, with whether the Parquet FSNE reads exists beside each."""
+    try:
+        files = [p for p in path.glob("*.xlsx") if p.is_file() and not p.name.startswith("~$")]
+    except OSError:
+        return []
+    items: list[dict] = []
+    for entry in sorted(files, key=lambda p: p.name, reverse=True):
+        match = MONTH_PATTERN.search(entry.stem)
+        try:
+            size = entry.stat().st_size
+        except OSError:
+            size = 0
+        items.append({
+            "name": entry.name,
+            "month": f"{match.group(1)}-{match.group(2)}" if match else "",
+            "bytes": size,
+            "parquet": entry.with_suffix(".parquet").is_file(),
+        })
+    return items
 
 
 def _count_runs(path: Path) -> int:
@@ -201,6 +291,7 @@ def inspect_path(kind: str, raw_path: str) -> dict:
                 "count": count,
                 "count_label": f"{count} run" if count == 1 else f"{count} runs",
                 "bytes": _directory_bytes(resolved),
+                "items": _run_items(resolved),
             }
         count = _count_history_files(resolved)
         months = _history_months(resolved)
@@ -216,6 +307,7 @@ def inspect_path(kind: str, raw_path: str) -> dict:
             "months": months,
             "in_git_repo": _in_git_repo(resolved),
             "bytes": _directory_bytes(resolved),
+            "items": _history_items(resolved),
         }
 
     ancestor = _nearest_existing_ancestor(resolved)
@@ -240,6 +332,7 @@ def inspect_path(kind: str, raw_path: str) -> dict:
         "months": [] if kind == "history" else None,
         "in_git_repo": _in_git_repo(ancestor) if kind == "history" else None,
         "bytes": 0,
+        "items": [],
     }
 
 

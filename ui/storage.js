@@ -2,11 +2,45 @@
 (() => {
   const $ = s => document.querySelector(s);
   const $$ = s => [...document.querySelectorAll(s)];
-  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
   const apiUrl = path => {
     const u = new URL('api/' + path, location.href);
     return u.pathname + u.search;
   };
+
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+
+  // Build elements directly (never parse HTML from data): DOM('div', 'cls', 'text').
+  const DOM = (tag, cls, text) => {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  };
+
+  // Icons as attribute tables; iconEl builds the <svg> without any HTML string.
+  const ICON_SHAPES = {
+    default: [['path', 'd', 'M12 3l8 4v5c0 5-3.5 8.5-8 9-4.5-.5-8-4-8-9V7l8-4z']],
+    documents: [['path', 'd', 'M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z'], ['path', 'd', 'M14 3v5h5']],
+    home: [['path', 'd', 'M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z']],
+    baseline: [['path', 'd', 'M4 7h16M4 12h16M4 17h10']],
+    drive: [['rect', 'x', '3', 'y', '6', 'width', '18', 'height', '12', 'rx', '2'], ['circle', 'cx', '7.5', 'cy', '12', 'r', '1', 'fill', 'currentColor'], ['path', 'd', 'M12 12h5']],
+    folder: [['path', 'd', 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z']],
+    runs: [['path', 'd', 'M4 6h16M4 12h16M4 18h10'], ['circle', 'cx', '18', 'cy', '18', 'r', '2.5']],
+    history: [['path', 'd', 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z'], ['path', 'd', 'M8 13h8M8 16h5']],
+    chevron: [['path', 'd', 'm9 6 6 6-6 6']],
+    file: [['path', 'd', 'M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z'], ['path', 'd', 'M14 3v5h5']],
+    shield: [['path', 'd', 'M12 3l8 4v5c0 5-3.5 8.5-8 9-4.5-.5-8-4-8-9V7l8-4z'], ['path', 'd', 'm9 12 2 2 4-4']],
+  };
+
+  function iconEl(kind) {
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    for (const shape of ICON_SHAPES[kind] || ICON_SHAPES.folder) {
+      const part = document.createElementNS(SVG_NS, shape[0]);
+      for (let i = 1; i < shape.length; i += 2) part.setAttribute(shape[i], shape[i + 1]);
+      svg.append(part);
+    }
+    return svg;
+  }
 
   async function api(path, options) {
     const response = await fetch(apiUrl(path), {cache: 'no-store', ...options});
@@ -28,12 +62,12 @@
   const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
   const ICONS = {
-    default: '<svg viewBox="0 0 24 24"><path d="M12 3l8 4v5c0 5-3.5 8.5-8 9-4.5-.5-8-4-8-9V7l8-4z"/></svg>',
-    documents: '<svg viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>',
-    home: '<svg viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>',
-    baseline: '<svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h10"/></svg>',
-    drive: '<svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2"/><circle cx="7.5" cy="12" r="1" style="fill:currentColor"/><path d="M12 12h5"/></svg>',
-    folder: '<svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
+    default: 'default',
+    documents: 'documents',
+    home: 'home',
+    baseline: 'baseline',
+    drive: 'drive',
+    folder: 'folder',
   };
 
   let state = null;
@@ -118,24 +152,60 @@
     return ['is-def', 'Default'];
   }
 
+  const KIND_LABEL = {runs: 'Working runs', history: 'Settled history'};
+  const RUN_STATE = {
+    ok: ['Complete', ''], draft: ['Draft', 'mute'], queued: ['Queued', 'warn'], running: ['Running', 'warn'],
+    bad: ['Failed', 'bad'], cancelled: ['Cancelled', 'mute'],
+  };
+  const openRuns = new Set();
+
+  // Compact label for a folder: the last two segments, with a leading ellipsis when it was shortened.
+  function shortPath(raw) {
+    const segs = pathSegments(raw);
+    if (!segs.length) return String(raw || '').trim() || '—';
+    if (segs.length <= 3) return String(raw).trim();
+    const sep = String(raw).includes('\\') ? '\\' : '/';
+    return '…' + sep + segs.slice(-2).map(s => s.label).join(sep);
+  }
+
+  function monthLabel(ym) {
+    const m = /^(\d{4})-(\d{2})$/.exec(ym || '');
+    return m ? `${MONTH_NAMES[Number(m[2]) - 1]} ${m[1]}` : '—';
+  }
+
+  function setText(sel, text) {
+    const el = $(sel);
+    if (el) el.textContent = text;
+  }
+
   function renderTrail(kind) {
     const trail = $(`#stTrail-${kind}`);
+    const addr = $(`#stCard-${kind}`);
     if (!trail || !state) return;
     const segs = pathSegments(draft[kind]);
-    if (!segs.length) {
-      trail.innerHTML = '<span class="st-trail-empty">Enter an absolute folder path</span>';
-      return;
-    }
+    if (addr) addr.dataset.trail = segs.length ? 'on' : 'off';
+    trail.replaceChildren();
+    if (!segs.length) return;
     // Keep the trail concise on deep paths: root + ellipsis + last 3 segments
     const shown = segs.length > 4 ? [segs[0], {ellipsis: true}, ...segs.slice(-3)] : segs;
     const locked = state[kind].locked;
-    trail.innerHTML = shown.map((seg, idx) => {
-      const sep = idx ? '<span class="st-trail-sep" aria-hidden="true">›</span>' : '';
-      if (seg.ellipsis) return `${sep}<span class="st-trail-ell">…</span>`;
+    shown.forEach((seg, idx) => {
+      if (idx) trail.append(DOM('span', 'st-trail-sep', '›'));
+      if (seg.ellipsis) {
+        trail.append(DOM('span', 'st-trail-ell', '…'));
+        return;
+      }
       const isLast = idx === shown.length - 1;
-      if (locked) return `${sep}<span class="st-trail-seg${isLast ? ' is-cur' : ''}">${esc(seg.label)}</span>`;
-      return `${sep}<button type="button" class="st-trail-seg${isLast ? ' is-cur' : ''}" data-trail-kind="${kind}" data-trail-path="${esc(seg.path)}" title="Browse ${esc(seg.path)}">${esc(seg.label)}</button>`;
-    }).join('');
+      const node = locked ? DOM('span', 'st-trail-seg', seg.label) : DOM('button', 'st-trail-seg', seg.label);
+      if (!locked) {
+        node.type = 'button';
+        node.dataset.trailKind = kind;
+        node.dataset.trailPath = seg.path;
+        node.title = `Browse ${seg.path}`;
+      }
+      if (isLast) node.classList.add('is-cur');
+      trail.append(node);
+    });
   }
 
   function renderCalendarMatrix(info) {
@@ -150,62 +220,157 @@
     const otherYears = [...new Set(months.map(m => m.slice(0, 4)))].filter(y => y !== latestYear);
 
     if (yearEl) {
-      yearEl.textContent = latestYear + (otherYears.length ? ` (+${otherYears.join(', ')})` : '');
+      yearEl.textContent = `${latestYear} · ${activeSet.size} of 12` + (otherYears.length ? ` (+${otherYears.join(', ')})` : '');
     }
-    box.innerHTML = MONTH_NAMES.map((name, i) => {
-      const has = activeSet.has(i + 1);
-      return `<div class="st-mcell${has ? ' is-hit' : ''}" title="${name} ${latestYear}: ${has ? 'Settled snapshot present' : 'No snapshot'}"><span>${name}</span><i></i></div>`;
-    }).join('');
+    box.replaceChildren();
+    MONTH_NAMES.forEach((name, i) => {
+      const hit = activeSet.has(i + 1);
+      const cell = hit ? DOM('button', 'st-mcell is-hit') : DOM('div', 'st-mcell');
+      if (hit) {
+        cell.type = 'button';
+        cell.dataset.month = `${latestYear}-${String(i + 1).padStart(2, '0')}`;
+        cell.title = `${name} ${latestYear}: settled snapshot present. Verify, or regenerate its Parquet from Excel`;
+      } else {
+        cell.title = `${name} ${latestYear}: No snapshot`;
+      }
+      cell.append(DOM('span', null, name), DOM('i'));
+      box.append(cell);
+    });
+    box.querySelectorAll('button[data-month]').forEach(b => b.addEventListener('click', () => window.fsneHistoryInspector?.open('compare', {month: b.dataset.month})));
 
     const emptyTarget = info && info.valid && (info.will_create || info.count === 0);
     const changed = !samePath(draft.history, state.history.path);
     const canSeed = !state.history.locked && state.bundled_history_count > 0 && emptyTarget && changed;
     seedBox.hidden = !canSeed;
     if (canSeed) {
-      $('#stSeedLabel').textContent = `Copy bundled baseline snapshots (${state.bundled_history_count} months) into this empty folder`;
+      $('#stSeedLabel').textContent = `Copy the ${state.bundled_history_count} bundled baseline months into this empty folder`;
     }
+  }
+
+  function runRow(run) {
+    const [label, tone] = RUN_STATE[run.status] || [run.status || 'Unknown', 'mute'];
+    const open = openRuns.has(run.id);
+    const group = DOM('div', 'st-rg');
+    group.dataset.open = String(open);
+    group.dataset.run = run.id;
+    const row = DOM('button', 'st-li');
+    row.type = 'button';
+    row.setAttribute('aria-expanded', String(open));
+    row.dataset.toggle = '';
+    const ico = DOM('span', 'st-li-ico');
+    ico.append(iconEl('chevron'));
+    const note = DOM('span', 'st-li-n', label);
+    if (tone) note.dataset.tone = tone;
+    row.append(ico, DOM('b', null, run.id), DOM('span', 'st-li-m', monthLabel(run.month) + (run.label ? ' · ' + run.label : '')), DOM('span', 'st-li-s', fmtBytes(run.bytes)), note);
+    const kids = DOM('div', 'st-kids');
+    const parts = run.parts || [];
+    for (const part of parts) {
+      const kid = DOM('div', 'st-kid');
+      const name = DOM('b');
+      name.append(iconEl(part.name.endsWith('/') ? 'folder' : 'file'), document.createTextNode(part.name));
+      kid.append(name, DOM('span', 'mono', fmtBytes(part.bytes)));
+      kids.append(kid);
+    }
+    if (!parts.length) {
+      const kid = DOM('div', 'st-kid');
+      kid.append(DOM('b', null, 'Empty'));
+      kids.append(kid);
+    }
+    group.append(row, kids);
+    return group;
+  }
+
+  function fileRow(file) {
+    const row = DOM('div', 'st-li');
+    const ico = DOM('span', 'st-li-ico');
+    ico.append(iconEl('file'));
+    const note = DOM('span', 'st-li-n', file.parquet ? 'Parquet ready' : 'Excel only');
+    if (!file.parquet) note.dataset.tone = 'warn';
+    row.append(ico, DOM('b', null, file.name), DOM('span', 'st-li-m', monthLabel(file.month)), DOM('span', 'st-li-s', fmtBytes(file.bytes)), note);
+    return row;
+  }
+
+  function renderList(kind) {
+    const list = $(`#stList-${kind}`);
+    if (!list) return;
+    const info = preview[kind];
+    const items = info && info.valid && Array.isArray(info.items) ? info.items : [];
+    list.replaceChildren();
+    if (!info) {
+      list.append(DOM('div', 'st-empty', 'Checking folder…'));
+      return;
+    }
+    if (!info.valid) {
+      list.append(DOM('div', 'st-empty', 'This folder cannot be used. See the message above.'));
+      return;
+    }
+    if (!items.length) {
+      list.append(DOM('div', 'st-empty', 'Empty — nothing saved here yet.'));
+      return;
+    }
+    if (kind === 'runs') {
+      for (const run of items) list.append(runRow(run));
+      if (info.count > items.length) {
+        const older = info.count - items.length;
+        list.append(DOM('div', 'st-more', `+ ${older} older run${older === 1 ? '' : 's'} not listed`));
+      }
+      return;
+    }
+    for (const file of items) list.append(fileRow(file));
   }
 
   function renderTelemetry(kind) {
     const info = preview[kind];
     const active = state?.[kind];
-    const el = $(`#stTel-${kind}`);
-    const card = $(`#stCard-${kind}`);
-    if (!el || !card || !active) return;
+    const tel = $(`#stTel-${kind}`);
+    const addr = $(`#stCard-${kind}`);
+    const seg = $(`#stSeg-${kind}`);
+    const tab = $(`#stTab-${kind}`);
+    if (!tel || !addr || !active) return;
 
     renderTrail(kind);
+    renderList(kind);
 
+    const changed = !samePath(draft[kind], active.path);
+    const shown = info?.resolved || draft[kind];
+    setText(`#stPath-${kind}`, changed ? '→ ' + shortPath(shown) : shortPath(active.path));
+    setText(`#stSegPath-${kind}`, shortPath(shown));
+    const segText = $(`#stSegText-${kind}`);
+
+    let tone = '';
+    let message = '';
+    let state_ = changed ? 'new' : 'ok';
     if (!info) {
-      el.innerHTML = '<span class="st-tel-main"><span class="st-dot"></span><span>Checking folder…</span></span>';
-      card.dataset.status = 'checking';
-      return;
-    }
-
-    if (!info.valid) {
-      card.dataset.status = 'bad';
-      el.innerHTML = `<span class="st-tel-main"><span class="st-dot is-bad"></span><span class="st-tel-bad">${esc(info.error || 'Invalid folder path')}</span></span>`;
-      if (kind === 'history') renderCalendarMatrix(info);
-      return;
-    }
-
-    let mainHtml = '';
-    if (info.will_create) {
-      card.dataset.status = 'create';
-      mainHtml = '<span class="st-tel-main"><span class="st-dot is-warn"></span><span>New folder will be created on apply</span></span>';
+      addr.dataset.status = 'checking';
+      segText.textContent = 'Checking…';
+      tel.hidden = true;
+    } else if (!info.valid) {
+      addr.dataset.status = 'bad';
+      state_ = 'bad';
+      tone = 'bad';
+      message = info.error || 'Invalid folder path';
+      segText.textContent = 'Not usable';
+    } else if (info.will_create) {
+      addr.dataset.status = 'create';
+      message = 'New folder — it will be created when you apply.';
+      segText.textContent = 'Will create';
     } else {
-      card.dataset.status = 'ok';
-      mainHtml = `<span class="st-tel-main"><span class="st-dot is-ok"></span><span>Writable · <b>${esc(info.count_label)}</b>${info.bytes ? ' · ' + esc(fmtBytes(info.bytes)) : ''}</span></span>`;
+      addr.dataset.status = 'ok';
+      segText.textContent = `Writable · ${info.count_label}${info.bytes ? ' · ' + fmtBytes(info.bytes) : ''}`;
+      if (kind === 'history' && info.in_git_repo) {
+        tone = 'git';
+        message = 'Inside a Git repository — settling a month will commit its history file.';
+      }
     }
-    let chipHtml = '';
-    if (kind === 'history') {
-      chipHtml = info.in_git_repo
-        ? '<span class="st-chip is-git">Inside Git · settles commit</span>'
-        : '<span class="st-chip">Outside Git · safe</span>';
-      renderCalendarMatrix(info);
-    } else {
-      chipHtml = '<span class="st-chip">Live switch</span>';
+    if (info) {
+      tel.dataset.tone = tone;
+      tel.hidden = !message;
+      tel.replaceChildren();
+      if (message) tel.append(DOM('span', 'st-dot' + (tone === 'bad' ? ' is-bad' : ' is-warn')), DOM('span', null, message));
     }
-    el.innerHTML = mainHtml + chipHtml;
+    seg.dataset.state = state_;
+    tab.dataset.state = state_;
+    if (kind === 'history') renderCalendarMatrix(info);
   }
 
   function renderTopologyAndDock() {
@@ -219,22 +384,18 @@
     const rCount = rInfo?.valid ? rInfo.count : state.runs.count;
     const hCount = hInfo?.valid ? hInfo.count : state.history.count;
     const rBytes = rInfo?.valid ? rInfo.bytes : state.runs.bytes;
-    const hBytes = hInfo?.valid ? hInfo.bytes : state.history.bytes;
 
-    $('#stCountRuns').textContent = String(rCount);
-    $('#stCountHistory').textContent = String(hCount);
-    $('#stMetaRuns').textContent = rInfo?.will_create ? 'Will create' : (rBytes ? fmtBytes(rBytes) : 'Empty folder');
-    $('#stMetaHistory').textContent = hInfo?.will_create ? 'Will create' : (hBytes ? fmtBytes(hBytes) : 'Empty folder');
+    setText('#stCountRuns', String(rCount));
+    setText('#stCountHistory', String(hCount));
+    setText('#stStatRuns', String(rCount));
+    setText('#stStatSize', rInfo?.will_create ? '—' : fmtBytes(rBytes));
+    setText('#stStatLatest', (rInfo?.valid && rInfo.items?.[0]?.id) || '—');
 
     const inGit = Boolean(hInfo?.valid && hInfo.in_git_repo);
-    $('#stIsoValue').textContent = inGit ? 'History in Git' : 'Outside Git';
-    $('#stIsoSub').textContent = inGit ? 'Settles commit locally' : 'Protected from update.bat';
-    $('#stIsoDot')?.classList.toggle('is-git', inGit);
-
-    const settingsName = state.settings_file.split(/[\\/]/).pop() || 'settings.json';
-    $('#stSettingsName').textContent = settingsName;
-    $('#stSettingsPath').textContent = state.settings_file;
-    $('#stSettingsPath').title = state.settings_file;
+    setText('#stIsoText', inGit ? 'History in Git' : 'Outside Git');
+    $('#stIsoValue')?.classList.toggle('is-git', inGit);
+    const copySettings = $('#stCopySettings');
+    if (copySettings) copySettings.title = state.settings_file;
 
     // Sidebar custom indicator dot
     const customActive = state.runs.source === 'settings' || state.history.source === 'settings';
@@ -287,12 +448,12 @@
       hint.textContent = 'Active folders match your current selection. Switching never moves or deletes existing files.';
       return;
     }
-    const changedLabels = [rChanged && 'Working runs', hChanged && 'Settled history'].filter(Boolean).join(' & ');
-    pill.textContent = 'Unsaved';
+    const changedLabel = rChanged && hChanged ? 'Both folders' : (rChanged ? 'Runs' : 'History');
+    pill.textContent = `${changedLabel} changed`;
     pill.className = 'st-hpill is-dirty';
     dock.dataset.state = 'dirty';
     applyBtn.disabled = saving || !rInfo || !hInfo;
-    hint.textContent = `Ready to switch ${changedLabels} live without restarting FSNE.`;
+    hint.textContent = `Ready to switch ${[rChanged && 'Working runs', hChanged && 'Settled history'].filter(Boolean).join(' & ')} live without restarting FSNE.`;
   }
 
   function renderSlots() {
@@ -301,7 +462,7 @@
       const slot = state[kind];
       const [cls, label] = sourceBadge(slot);
       const badge = $(`#stBadge-${kind}`);
-      badge.className = `st-src ${cls}`;
+      badge.className = `st-src st-act ${cls}`;
       badge.textContent = label;
 
       const input = $(`#stInput-${kind}`);
@@ -320,6 +481,29 @@
     renderTopologyAndDock();
   }
 
+  function showTab(kind) {
+    $('#stWin').dataset.tab = kind;
+    $$('.st-tab').forEach(b => b.setAttribute('aria-selected', String(b.dataset.k === kind)));
+  }
+
+  function confirmApply() {
+    if (!state || saving) return;
+    const changed = ['runs', 'history'].filter(k => !samePath(draft[k], state[k].path));
+    if (!changed.length) return;
+    const box = $('#stChg');
+    box.replaceChildren();
+    for (const k of changed) {
+      const row = DOM('div');
+      const head = DOM('div', 'k');
+      head.append(iconEl(k), DOM('span', null, KIND_LABEL[k]));
+      const detail = DOM('div', 'r');
+      detail.append(DOM('span', null, 'from'), DOM('b', null, state[k].path), DOM('span', null, 'to'), DOM('span', 'new', preview[k]?.resolved || draft[k]));
+      row.append(head, detail);
+      box.append(row);
+    }
+    $('#stConfirm').showModal();
+  }
+
   function scheduleInspect(kind, value, immediate = false) {
     clearTimeout(inspectTimers[kind]);
     draft[kind] = value;
@@ -335,6 +519,7 @@
         months: state[kind].months,
         in_git_repo: state[kind].in_git_repo,
         bytes: state[kind].bytes,
+        items: state[kind].items,
         error: state[kind].error,
       };
       renderSlots();
@@ -420,7 +605,7 @@
     $('#fbChoose').disabled = true;
     $('#fbNewBtn').disabled = true;
     $('#fbUp').disabled = true;
-    $('#fbList').innerHTML = '<div class="fb-empty">Loading folders…</div>';
+    $('#fbList').replaceChildren(DOM('div', 'fb-empty', 'Loading folders…'));
     try {
       const qs = new URLSearchParams({kind: browserKind});
       if (targetPath) qs.set('path', targetPath);
@@ -433,7 +618,7 @@
       if (seq !== browseSeq) return;
       $('#fbError').textContent = e.message;
       $('#fbError').hidden = false;
-      $('#fbList').innerHTML = '<div class="fb-empty">Could not read this folder.</div>';
+      $('#fbList').replaceChildren(DOM('div', 'fb-empty', 'Could not read this folder.'));
     }
   }
 
@@ -448,15 +633,26 @@
     $('#fbWriteNote').textContent = writable ? 'Writable folder' : 'Read-only — choose another folder';
     $('#fbWriteNote').className = 'fb-write ' + (writable ? 'is-ok' : 'is-bad');
 
-    $('#fbCrumbs').innerHTML = breadcrumbs.map((c, idx) => {
-      const sep = idx && breadcrumbs[idx - 1].label !== '/' ? '<span class="fb-sep">/</span>' : '';
-      return `${sep}<button type="button" class="fb-crumb" data-bpath="${esc(c.path)}">${esc(c.label)}</button>`;
-    }).join('');
+    const crumbs = $('#fbCrumbs');
+    crumbs.replaceChildren();
+    breadcrumbs.forEach((c, idx) => {
+      if (idx && breadcrumbs[idx - 1].label !== '/') crumbs.append(DOM('span', 'fb-sep', '/'));
+      const crumb = DOM('button', 'fb-crumb', c.label);
+      crumb.type = 'button';
+      crumb.dataset.bpath = c.path;
+      crumbs.append(crumb);
+    });
 
-    $('#fbBookmarks').innerHTML = bookmarks.map(b => {
-      const on = samePath(b.path, path);
-      return `<button type="button" class="fb-bm${on ? ' is-on' : ''}" data-bpath="${esc(b.path)}" title="${esc(b.path)}">${ICONS[b.role] || ICONS.folder}<span>${esc(b.label)}</span></button>`;
-    }).join('');
+    const marks = $('#fbBookmarks');
+    marks.replaceChildren();
+    for (const b of bookmarks) {
+      const mark = DOM('button', 'fb-bm' + (samePath(b.path, path) ? ' is-on' : ''));
+      mark.type = 'button';
+      mark.dataset.bpath = b.path;
+      mark.title = b.path;
+      mark.append(iconEl(ICONS[b.role] || 'folder'), DOM('span', null, b.label));
+      marks.append(mark);
+    }
 
     renderBrowserFolders();
   }
@@ -465,13 +661,23 @@
     if (!browserState) return;
     const q = $('#fbFilter').value.trim().toLowerCase();
     const list = browserState.folders.filter(f => !q || f.name.toLowerCase().includes(q));
+    const rows = $('#fbList');
     if (!list.length) {
-      $('#fbList').innerHTML = `<div class="fb-empty">${q ? 'No subfolders match your filter.' : 'No subfolders here. Create one below or select this folder.'}</div>`;
+      rows.replaceChildren(DOM('div', 'fb-empty', q ? 'No subfolders match your filter.' : 'No subfolders here. Create one below or select this folder.'));
       return;
     }
-    $('#fbList').innerHTML = list.map(f =>
-      `<button type="button" class="fb-row" data-fpath="${esc(f.path)}">${ICONS.folder}<span class="fb-name">${esc(f.name)}</span>${f.hint ? `<span class="fb-hint">${esc(f.hint)}</span>` : ''}<span class="fb-go" aria-hidden="true">›</span></button>`
-    ).join('');
+    rows.replaceChildren();
+    for (const f of list) {
+      const row = DOM('button', 'fb-row');
+      row.type = 'button';
+      row.dataset.fpath = f.path;
+      row.append(iconEl('folder'), DOM('span', 'fb-name', f.name));
+      if (f.hint) row.append(DOM('span', 'fb-hint', f.hint));
+      const go = DOM('span', 'fb-go', '›');
+      go.setAttribute('aria-hidden', 'true');
+      row.append(go);
+      rows.append(row);
+    }
   }
 
   function openBrowser(kind, startPath) {
@@ -512,7 +718,7 @@
     if (!input) continue;
     input.addEventListener('input', () => scheduleInspect(kind, input.value, false));
     input.addEventListener('keydown', e => {
-      if (e.key === 'Enter' && !$('#stApply').disabled) applyStorage();
+      if (e.key === 'Enter' && !$('#stApply').disabled) confirmApply();
     });
     $(`#stBrowse-${kind}`).addEventListener('click', () => openBrowser(kind));
     $(`#stNative-${kind}`)?.addEventListener('click', () => openNativePicker(kind));
@@ -539,7 +745,23 @@
     });
   }
 
-  $('#stApply')?.addEventListener('click', applyStorage);
+  $('#stApply')?.addEventListener('click', confirmApply);
+  $('#stConfirmCancel')?.addEventListener('click', () => $('#stConfirm').close());
+  $('#stConfirmApply')?.addEventListener('click', () => {
+    $('#stConfirm').close();
+    applyStorage();
+  });
+  $$('.st-tab').forEach(b => b.addEventListener('click', () => showTab(b.dataset.k)));
+  $$('.st-ss').forEach(b => b.addEventListener('click', () => showTab(b.dataset.k)));
+  $('#stList-runs')?.addEventListener('click', e => {
+    const row = e.target.closest('[data-toggle]');
+    if (!row) return;
+    const group = row.parentElement;
+    const open = group.dataset.open !== 'true';
+    group.dataset.open = String(open);
+    row.setAttribute('aria-expanded', String(open));
+    if (open) openRuns.add(group.dataset.run); else openRuns.delete(group.dataset.run);
+  });
   $('#stResetAll')?.addEventListener('click', () => {
     if (!state) return;
     for (const kind of ['runs', 'history']) {

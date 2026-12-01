@@ -65,7 +65,7 @@ test('late facts responses and errors cannot replace a newer chart selection',as
     const tip={textContent:'',style:{}};
     const shown=[];
     const context=vm.createContext({
-      current:{payload:{filters:{}}},seq:1,drill:null,state:{lens:'stock',unit:'bdt'},
+      current:{payload:{filters:{}}},seq:1,drill:null,filters:{},state:{lens:'stock',unit:'bdt'},
       ctrl:{lockById:async()=>{},current:{describe:()=>({id:'picked',label:'Picked'})}},
       env:{showData:facts=>shown.push(facts)},loadDetails:async()=>{},selectorOf:d=>({node:d.id}),
       filterQuery:()=>'',lensById:()=>({short:'Closing stock'}),$:()=>tip,

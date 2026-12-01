@@ -1,13 +1,16 @@
 """Consent and handoff tests use disposable Git repositories, never the app checkout."""
+import http.server
 import json
 import os
 import subprocess
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 from desktop.instance import runtime_config
+from server import update_finish
 from server.lifecycle import create_lifecycle
 from server.updater import AppControl, UpdateError, checkout_state, git, verify_update
 
@@ -178,24 +181,131 @@ class UpdateTests(unittest.TestCase):
         assert self.control.plan is not None
         process = Mock()
         process.poll.return_value = None
+        captured = {}
 
-        def spawn(*args, **kwargs):
+        def spawn(argv, **kwargs):
+            captured["argv"] = argv
+            captured["env"] = kwargs["env"]
             job = kwargs["cwd"]
-            (job / "ready").write_text("helper pid")
+            (job / "ready").write_text("ready")
             return process
 
         with patch("server.updater.subprocess.Popen", side_effect=spawn):
             self.control._launch_helper(self.control.plan, False)
         job = next((self.config.state_dir / "updates").glob("update-*"))
-        self.assertTrue((job / "update.ps1").is_file())
+        helper = (job / "update_helper.bat").read_text(encoding="utf-8")
+        finish = (job / "finish.py").read_text(encoding="utf-8")
+        self.assertEqual(captured["argv"][1:], ["/d", "/c", "call", "update_helper.bat"])
+        self.assertTrue(captured["argv"][0].lower().endswith("cmd.exe"))
+        self.assertEqual(captured["env"]["FSNE_UPDATE_ROOT"], str(self.repo))
+        self.assertEqual(captured["env"]["FSNE_UPDATE_TARGET"], self.control.plan["target"])
+        self.assertEqual(captured["env"]["FSNE_UPDATE_HEAD"], self.control.plan["head"])
+        self.assertEqual(captured["env"]["FSNE_UPDATE_STATE"], self.control.plan["state"])
+        self.assertEqual(captured["env"]["FSNE_UPDATE_BACKUP"], "")
+        self.assertEqual(captured["env"]["FSNE_UPDATE_RESULT"], str(job / "installed"))
+        self.assertEqual(captured["env"]["FSNE_UPDATE_PARENT"], str(os.getpid()))
+        self.assertTrue(captured["env"]["FSNE_UPDATE_PARENT_IMAGE"])
+        for forbidden in ("powershell", "pwsh", "wscript", "cscript", "mshta", "timeout /t"):
+            self.assertNotIn(forbidden, helper.lower())
+        self.assertIn(') 9>>"%FSNE_JOB%..\\update.lock"', helper)
+        self.assertLess(helper.index(') 9>>"%FSNE_JOB%..\\update.lock"'), helper.index('"%FSNE_JOB%finish.py"'))
+        self.assertIn('"pythonw.exe" if config.get("desktop") else "fsne.exe"', finish)
         self.assertEqual((job / "update.bat").read_bytes(), (self.repo / "update.bat").read_bytes())
         config = json.loads((job / "config.json").read_text())
         self.assertEqual(config["target"], self.control.plan["target"])
         self.assertEqual(config["state"], self.control.plan["state"])
         self.assertEqual(config["runsDir"], str(self.root / "runs"))
+        self.assertIn("--port", config["launchArgs"])
+        self.assertIn("8795", config["launchArgs"])
         self.assertIn("--port 8795", config["commandLine"])
         self.assertFalse(config["desktop"])
         process.kill.assert_not_called()
+
+    def test_helper_launch_uses_cmd_without_requiring_path(self):
+        windows = self.root / "Windows with spaces"
+        cmd = windows / "System32/cmd.exe"
+        process = Mock()
+        process.poll.return_value = None
+
+        def spawn(argv, **kwargs):
+            if argv[0] != str(cmd):
+                raise FileNotFoundError(2, "The system cannot find the file specified")
+            (kwargs["cwd"] / "ready").write_text("ready")
+            return process
+
+        plan = {"target": self.head, "head": self.head, "state": "approved"}
+        with (patch.dict(os.environ, {"SYSTEMROOT": str(windows), "PATH": ""}, clear=False),
+              patch("server.updater.subprocess.Popen", side_effect=spawn)):
+            self.control._launch_helper(plan, False)
+        process.kill.assert_not_called()
+
+    def test_helper_launch_falls_back_to_comspec_when_systemroot_missing(self):
+        comspec = str(self.root / "custom/cmd.exe")
+        process = Mock()
+        process.poll.return_value = None
+
+        def spawn(argv, **kwargs):
+            self.assertEqual(argv[0], comspec)
+            (kwargs["cwd"] / "ready").write_text("ready")
+            return process
+
+        plan = {"target": self.head, "head": self.head, "state": "approved"}
+        env = {k: v for k, v in os.environ.items() if k.upper() != "SYSTEMROOT"}
+        env["COMSPEC"] = comspec
+        env["PATH"] = ""
+        with (patch.dict(os.environ, env, clear=True),
+              patch("server.updater.subprocess.Popen", side_effect=spawn)):
+            self.control._launch_helper(plan, False)
+        process.kill.assert_not_called()
+
+    @unittest.skipUnless(os.name == "nt", "Windows process creation")
+    def test_real_helper_becomes_ready_without_path(self):
+        # Start the shipped cmd.exe helper, but never let it update the test checkout.
+        # It waits for this process, so explicitly disarm it before leaving.
+        spawn = subprocess.Popen
+        processes = []
+
+        def capture(*args, **kwargs):
+            process = spawn(*args, **kwargs)
+            processes.append(process)
+            return process
+
+        plan = {"target": self.head, "head": self.head, "state": "approved"}
+        try:
+            with (patch.dict(os.environ, {"PATH": ""}),
+                  patch("server.updater.subprocess.Popen", side_effect=capture)):
+                self.control._launch_helper(plan, False)
+            self.assertEqual(len(processes), 1)
+            self.assertIsNone(processes[0].poll())
+        finally:
+            for process in processes:
+                if process.poll() is None:
+                    subprocess.run(
+                        [str(Path(os.environ["SYSTEMROOT"]) / "System32/taskkill.exe"), "/F", "/T", "/PID", str(process.pid)],
+                        check=False, capture_output=True,
+                    )
+                process.wait(timeout=5)
+
+    def test_launch_failure_records_the_reason_and_keeps_fsne_running(self):
+        self.publish()
+        plan = self.control.check()
+        error = PermissionError(13, "Access is denied")
+        spawn = subprocess.Popen
+
+        def refuse_helper(argv, **kwargs):
+            if str(argv[0]).lower().endswith("cmd.exe"):
+                raise error
+            return spawn(argv, **kwargs)
+
+        with (patch("server.updater.subprocess.Popen", side_effect=refuse_helper),
+              self.assertRaisesRegex(UpdateError, "Access is denied") as raised):
+            self.control.start(plan["token"], False, True)
+        self.assertEqual(self.lifecycle.state(), "ready")
+        self.assertFalse(self.control.started)
+        job = next((self.config.state_dir / "updates").glob("update-*"))
+        self.assertIn("Access is denied", (job / "helper.log").read_text())
+        self.assertIn(str(job), str(raised.exception))
+        self.assertNotIn("run update.bat", str(raised.exception))
 
     def test_desktop_handoff_reuses_the_desktop_launcher_and_instance_settings(self):
         self.publish()
@@ -206,7 +316,7 @@ class UpdateTests(unittest.TestCase):
         process.poll.return_value = None
 
         def spawn(*args, **kwargs):
-            (kwargs["cwd"] / "ready").write_text("helper pid")
+            (kwargs["cwd"] / "ready").write_text("ready")
             return process
 
         with patch("server.updater.subprocess.Popen", side_effect=spawn):
@@ -214,6 +324,10 @@ class UpdateTests(unittest.TestCase):
         job = next((self.config.state_dir / "updates").glob("update-*"))
         config = json.loads((job / "config.json").read_text())
         self.assertTrue(config["desktop"])
+        self.assertEqual(config["launchArgs"][:3], ["-B", "-m", "desktop"])
+        self.assertIn("--port", config["launchArgs"])
+        self.assertIn("8795", config["launchArgs"])
+        self.assertIn(str(self.config.state_dir), config["launchArgs"])
         self.assertIn("-m desktop", config["commandLine"])
         self.assertIn("--port 8795", config["commandLine"])
         self.assertIn(str(self.config.state_dir), config["commandLine"])
@@ -230,6 +344,144 @@ class UpdateTests(unittest.TestCase):
             self.control._launch_helper(self.control.plan, False)
         process.kill.assert_called_once()
         process.wait.assert_called_once_with(timeout=5)
+
+
+class UpdateFinishTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.job = Path(self.temp.name) / "update-job"
+        self.job.mkdir()
+        self.repo = Path(self.temp.name) / "repo"
+        self.repo.mkdir()
+
+    def _start_health_server(self, responses: list[dict]):
+        remaining = list(responses)
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path != "/fsne/api/app":
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                payload = remaining.pop(0) if len(remaining) > 1 else remaining[0]
+                body = json.dumps(payload).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format, *args):
+                return
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
+        thread.start()
+        self.addCleanup(lambda: (server.shutdown(), server.server_close(), thread.join(5)))
+        return server.server_port
+
+    def test_clean_restart_env_strips_updater_vars_and_keeps_storage_overrides(self):
+        cleaned = update_finish.clean_restart_env({
+            "FSNE_UPDATE_ROOT": "C:/repo",
+            "fsne_update_target": "abc",
+            "FSNE_NO_PAUSE": "1",
+            "FSNE_RUNS_DIR": "D:/runs",
+            "FSNE_HISTORY_DIR": "D:/history",
+        })
+        self.assertEqual(cleaned, {"FSNE_RUNS_DIR": "D:/runs", "FSNE_HISTORY_DIR": "D:/history"})
+
+    def test_restart_and_verify_confirms_health_and_writes_success(self):
+        good = {
+            "app": "fsne",
+            "build": "target-sha",
+            "instance": "new-instance",
+            "state": "ready",
+            "desktop_ready": True,
+            "storage": {"runs_dir": "/data/runs", "history_dir": "/data/history"},
+        }
+        port = self._start_health_server([
+            {**good, "instance": "old-instance"},  # old backend still shutting down
+            {**good, "desktop_ready": False},      # Edge window not ready yet
+            {**good, "build": "wrong-sha"},        # wrong version
+            good,
+        ])
+        config = {
+            "repo": str(self.repo),
+            "target": "target-sha",
+            "instance": "old-instance",
+            "desktop": True,
+            "host": "127.0.0.1",
+            "port": port,
+            "runsDir": "/data/runs",
+            "historyDir": "/data/history",
+            "launchArgs": ["-B", "-m", "desktop", "--port", str(port)],
+        }
+        (self.job / "config.json").write_text(json.dumps(config), encoding="utf-8")
+        spawned = {}
+
+        def fake_popen(argv, **kwargs):
+            spawned["argv"] = argv
+            spawned["cwd"] = kwargs["cwd"]
+            spawned["env"] = kwargs["env"]
+            spawned["close_fds"] = kwargs["close_fds"]
+            return Mock()
+
+        with (patch.dict(os.environ, {"FSNE_UPDATE_ROOT": "x", "FSNE_NO_PAUSE": "1", "FSNE_RUNS_DIR": "/data/runs"}),
+              patch("server.update_finish.subprocess.Popen", side_effect=fake_popen)):
+            update_finish.restart_and_verify(self.job, config, timeout=5.0, poll_interval=0.02)
+
+        self.assertEqual(spawned["argv"][0], str(self.repo / "runtime/windows-x64/pythonw.exe"))
+        self.assertEqual(spawned["argv"][1:], config["launchArgs"])
+        self.assertEqual(spawned["cwd"], str(self.repo))
+        self.assertTrue(spawned["close_fds"])
+        self.assertNotIn("FSNE_UPDATE_ROOT", spawned["env"])
+        self.assertNotIn("FSNE_NO_PAUSE", spawned["env"])
+        self.assertEqual(spawned["env"]["FSNE_RUNS_DIR"], "/data/runs")
+        result = json.loads((self.job / "result.json").read_text(encoding="utf-8"))
+        self.assertEqual(result["status"], "success")
+
+    def test_restart_uses_fsne_exe_in_server_mode_and_warns_on_timeout(self):
+        port = self._start_health_server([{"app": "fsne", "state": "starting"}])
+        config = {
+            "repo": str(self.repo),
+            "target": "target-sha",
+            "instance": "old-instance",
+            "desktop": False,
+            "host": "127.0.0.1",
+            "port": port,
+            "runsDir": "/data/runs",
+            "historyDir": "/data/history",
+            "launchArgs": ["-B", "start.py", "--port", str(port)],
+        }
+        (self.job / "config.json").write_text(json.dumps(config), encoding="utf-8")
+        spawned = {}
+
+        def fake_popen(argv, **kwargs):
+            spawned["argv"] = argv
+            return Mock()
+
+        with (patch("server.update_finish.subprocess.Popen", side_effect=fake_popen),
+              patch("server.update_finish.wait_for_restart", return_value=False),
+              patch("server.update_finish.show_warning") as warn):
+            exit_code = update_finish.main([], job=self.job)
+
+        self.assertEqual(exit_code, 1)
+        self.assertEqual(spawned["argv"][0], str(self.repo / "runtime/windows-x64/fsne.exe"))
+        result = json.loads((self.job / "result.json").read_text(encoding="utf-8"))
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("did not confirm a successful restart", result["message"])
+        warn.assert_called_once()
+        self.assertEqual(warn.call_args.args[0], "FSNE restart needs attention")
+
+    def test_failed_mode_writes_result_and_warns(self):
+        with patch("server.update_finish.show_warning") as warn:
+            exit_code = update_finish.main(["--failed", "parent_timeout"], job=self.job)
+        self.assertEqual(exit_code, 1)
+        result = json.loads((self.job / "result.json").read_text(encoding="utf-8"))
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("did not close within two minutes", result["message"])
+        warn.assert_called_once_with("FSNE update needs attention", result["message"], self.job)
 
 
 if __name__ == "__main__":

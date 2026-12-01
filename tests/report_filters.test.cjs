@@ -47,7 +47,7 @@ test('movement merges selected town-parent facts in both units preserving missin
 test('town-level evolution and DOH scopes include every brand unless explicitly filtered',()=>{
   const template=fs.readFileSync('ui/template.html','utf8');
   const start=template.indexOf('function statusEvolutionFilters('),end=template.indexOf('function statusDohPairs(',start);
-  const context=vm.createContext({STATUS:{groups:[]},statusSelectedGroups:()=>[],statusFilters:{selection:()=>({})}});
+  const context=vm.createContext({STATUS:{groups:[]},statusSelectedGroups:()=>[],statusScope:null,statusCategoryScope:null,statusFilters:{selection:()=>({})}});
   context.statusData=()=>context.STATUS;
   vm.runInContext(template.slice(start,end),context);
   const scope=n=>JSON.parse(JSON.stringify(context.statusEvolutionFilters(n,'town')));
@@ -104,5 +104,12 @@ test('group keeps report scopes independent and preserves incompatible explicit 
   group.state.brand=new Set(['Missing']);await group.controls[1].open();
   assert.equal(group.controls[1].all.disabled,true);assert.equal(group.controls[1].ok.disabled,false);
   group.controls[1].ok.click();assert.deepEqual([...group.state.parent],['201']);assert.equal(group.rows().length,0);
+});
+test('global selectors can explicitly include none or all without broadening later',async()=>{
+  const {api,Element}=browser();let selected=new Set();
+  const control=new api.Dropdown({container:new Element(),key:'town',label:'Town',allowEmpty:true,allIsNull:false,options:()=>[{value:'A',label:'A'},{value:'B',label:'B'}],selection:()=>selected,apply:s=>{selected=s}});
+  await control.open();assert.equal(control.ok.disabled,false);control.ok.click();assert.equal(selected.size,0);
+  await control.open();control.all.checked=true;control.all.onchange();control.ok.click();assert.deepEqual([...selected],['A','B']);
+  assert.notEqual(selected,null);
 });
 process.on('beforeExit',()=>console.log('filter checks passed'));

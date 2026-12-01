@@ -1197,7 +1197,7 @@ def cached_artifact(history_dir: str | Path, data_dir: str | Path | None, out_di
     """Lease a payload through the response read, protecting it from concurrent cache eviction."""
     if lens not in LENS_BY_ID or unit not in UNITS:
         raise ValueError("Unknown lens or unit")
-    filters = {name: sorted(set(values)) for name, values in (filters or {}).items() if values and name in FILTER_KEYS}
+    filters = {name: sorted(set(values)) for name, values in (filters or {}).items() if name in FILTER_KEYS}
     cutoff = _report_cutoff(as_of)
     if selection is not None and (not selection or len(selection) > 240):
         raise InvalidFilter("Invalid category or band selection")

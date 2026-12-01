@@ -181,11 +181,13 @@ class RunLifecycleTests(unittest.TestCase):
         data = result['NOTACTIONABLES']
         # Status filters refresh at acceptance using the same private statuses.
         facets = result['STATUS']['facets']
-        non = next(r for r in facets if r['category'] == 'Non actionable')
-        self.assertEqual(sum(cell[0] for cell in non['m'][-1]), 200)
-        self.assertEqual(sum(cell[0] for cell in non['m'][0]), 100)
-        actionable = next(r for r in facets if r['category'] == 'Actionable')
-        self.assertEqual(sum(cell[0] for cell in actionable['m'][-1]), 100)
+        def category_stock(category, month):
+            return sum(cell[0] for row in facets if row['category'] == category
+                       for cell in row['m'][month] or [])
+
+        self.assertEqual(category_stock('Non actionable', -1), 200)
+        self.assertEqual(category_stock('Non actionable', 0), 100)
+        self.assertEqual(category_stock('Actionable', -1), 100)
         self.assertEqual([r['batch'] for r in rows(data)], ['Batch 1'])
         self.assertEqual([r['batch'] for r in rows(data, 0)], ['Batch 0'])
         self.assertEqual(rows(data)[0]['stock_bdt'], 200)

@@ -171,11 +171,12 @@ class ExternalStorageDefaultsTests(unittest.TestCase):
 class BatchScriptContractTests(unittest.TestCase):
     def test_start_fsne_bat_invokes_bundled_runtime_directly(self):
         text = (ROOT / "start-fsne.bat").read_text(encoding="utf-8")
-        self.assertIn('"runtime\\windows-x64\\python.exe" -B "start.py" --port 8770 --open-browser %*', text)
+        self.assertIn('"runtime\\windows-x64\\fsne.exe" -B "start.py" --port 8770 --open-browser %*', text)
         register = '"runtime\\windows-x64\\python.exe" -B -m desktop.registration --register >nul 2>&1'
         self.assertIn(register, text)
         self.assertLess(text.index(register), text.index('"start.py"'))
         self.assertIn('if not exist "runtime\\windows-x64\\python.exe"', text)
+        self.assertIn('if not exist "runtime\\windows-x64\\fsne.exe"', text)
         for forbidden in ("where uv", "Expand-Archive", "uv sync", "uv run"):
             self.assertNotIn(forbidden, text)
 
@@ -185,10 +186,11 @@ class BatchScriptContractTests(unittest.TestCase):
         self.assertIn('"runtime\\windows-x64\\python.exe" -B -m desktop.registration %*', text)
 
     def test_shipped_batch_files_contain_no_powershell(self):
-        for name in ("start-fsne.bat", "register-fsne.bat", "update.bat"):
+        for name in ("start-fsne.bat", "register-fsne.bat", "update.bat", "server/update_helper.bat"):
             text = (ROOT / name).read_text(encoding="utf-8").lower()
             self.assertNotIn("powershell", text, f"{name} must not call PowerShell")
             self.assertNotIn("pwsh", text, f"{name} must not call pwsh")
+        self.assertFalse((ROOT / "server/update_helper.ps1").exists())
 
     def test_update_bat_uses_cmd_lock_append_probe_before_client_and_restricts_clean(self):
         text = (ROOT / "update.bat").read_text(encoding="utf-8")
@@ -199,6 +201,7 @@ class BatchScriptContractTests(unittest.TestCase):
             'set "FSNE_STEP_OK=1"',
             "if not defined FSNE_LOCK_HELD (",
             '(type nul>>"runtime\\windows-x64\\python.exe") 2>nul || set "FSNE_IMG_BUSY=python.exe"',
+            '(type nul>>"runtime\\windows-x64\\fsne.exe") 2>nul || set "FSNE_IMG_BUSY=fsne.exe"',
             '(type nul>>"runtime\\windows-x64\\pythonw.exe") 2>nul || set "FSNE_IMG_BUSY=pythonw.exe"',
             '(type nul>>"runtime\\windows-x64\\python314.dll") 2>nul || set "FSNE_IMG_BUSY=python314.dll"',
             "if defined FSNE_IMG_BUSY (",
@@ -214,13 +217,15 @@ class BatchScriptContractTests(unittest.TestCase):
             'check-ignore -q ".fsne-provisioning.lock"',
             "Could not configure local Git excludes. Nothing was changed.",
             'stash push --include-untracked --quiet -m "Set aside by update.bat"',
-            'reset --hard --quiet "@{u}"',
+            'set "FSNE_TARGET=@{u}"',
+            'reset --hard --quiet "%FSNE_TARGET%"',
             'clean -fdxq -e "__pycache__/" -e "*.py[oc]" -- src server ui desktop',
         ):
             self.assertIn(required, text)
         # Never pass explicit :(top,exclude) pathspecs for ignored paths to git stash push.
         self.assertNotIn(":(top,exclude)", text)
         # Image probes must precede --check-update-safe, which must precede .git\index.lock.
+        self.assertLess(text.index("fsne.exe"), text.index("--check-update-safe"))
         self.assertLess(text.index("python314.dll"), text.index("--check-update-safe"))
         self.assertLess(text.index("--check-update-safe"), text.index(".git\\index.lock"))
         # N1: pause and exit /b must occur AFTER the 9>> lock block closes, never inside it.
@@ -234,7 +239,7 @@ class BatchScriptContractTests(unittest.TestCase):
         # Must not use rename-to-self or copy /b probes.
         self.assertNotRegex(text, r"(?im)\b(ren|rename)\b")
         self.assertNotIn("copy /b", text.lower())
-        # Ensure the outer parenthesized update block contains no goto/labels or parse-time %VAR% expansion.
+        # Only fixed update inputs may expand when cmd parses the outer block.
         match = re.search(
             r"^\(\r?\n(?P<block>.*?)^\)\r?$",
             text,
@@ -244,7 +249,8 @@ class BatchScriptContractTests(unittest.TestCase):
         assert match is not None
         block = match.group("block")
         self.assertNotRegex(block, r"(?im)^\s*(goto\b|:)")
-        self.assertNotRegex(block, r"(?<!%)%[A-Za-z_][A-Za-z0-9_]*%")
+        self.assertEqual(set(re.findall(r"(?<!%)%([A-Za-z_][A-Za-z0-9_]*)%", block)),
+                         {"FSNE_TARGET", "FSNE_UPDATE_HEAD", "FSNE_UPDATE_BACKUP", "FSNE_UPDATE_RESULT"})
 
 
 @unittest.skipUnless(shutil.which("git"), "Updater regression tests require Git")
@@ -261,6 +267,7 @@ class UpdaterGitTests(unittest.TestCase):
             assert inner is not None, f"Could not extract git command from for /f line: {line}"
             return shlex.split(inner.group(1))
         line = re.sub(r"\s+>nul(\s+2>&1)?(\s*\|\|\s*\()?\s*$", "", line)
+        line = re.sub(r"\s+<nul\s*$", "", line)
         return shlex.split(line)
 
     def test_cleanup_preserves_python_caches_and_locks_but_removes_obsolete_code(self):

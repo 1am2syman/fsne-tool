@@ -7,7 +7,9 @@ matching windows have the same observed profile identity.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
+import sys
 import time
 from collections.abc import Sequence
 from pathlib import Path
@@ -69,13 +71,74 @@ class EdgeBrowser:
         # owns a candidate HWND. Do not focus or signal an unbound window.
         return False
 
-    def open(self, url: str) -> BrowserIdentity:
+    def snapshot(self) -> set[int] | None:
+        """Visible window handles before a launch, or None when they cannot be read."""
         try:
-            before = windows_shell.visible_windows()
+            # Hidden windows count too, so a background Edge window is never mistaken for the new one.
+            return windows_shell.visible_windows(include_hidden=True)
+        except (OSError, ContractError, RuntimeError):
+            return None
+
+    def open_concealed(self, url: str, wait: float = 20.0) -> windows_shell.Window | None:
+        """Open the app window fully transparent; returns it, or None when it was not caught.
+
+        The page renders unseen; show it with ``reveal`` once it has painted, or
+        ``close`` it if startup fails. When the window cannot be caught (no hook,
+        or no window within ``wait``) Edge shows it normally.
+
+        Concealing waits for Edge's busy UI thread, so a starting Edge can show
+        the window blank for a frame before it turns transparent. A starting Edge
+        is therefore asked to open the window minimized (a running Edge ignores
+        this), and the window is restored once it is transparent.
+        """
+        with windows_shell.window_open_lock():
+            before = self.snapshot()
+            catcher = windows_shell.AppWindowCatcher(self.edge, exclude=before or frozenset())
+            try:
+                if not catcher.start():
+                    self.open_unbound(url)
+                    return None
+                self.open_unbound(url, minimized=True)
+                window = catcher.wait(wait)
+            finally:
+                catcher.stop()
+            try:
+                if window is not None:
+                    windows_shell.restore_window(window)
+                elif before is not None:
+                    # Never leave an uncaught window minimized.
+                    for other in windows_shell.edge_windows(self.edge, exclude=before):
+                        windows_shell.restore_window(other)
+            except (OSError, ContractError):
+                pass
+            return window
+
+    def reveal(self, window: windows_shell.Window) -> bool:
+        """Show a window concealed by ``open_concealed``; True if it was changed."""
+        try:
+            return windows_shell.unconceal_window(window)
         except (OSError, ContractError):
+            return False
+
+    def close(self, window: windows_shell.Window) -> None:
+        """Close a window opened by ``open_concealed``, shown or not; used when startup failed."""
+        try:
+            windows_shell.close_window(window, include_hidden=True)
+        except (OSError, ContractError):
+            return
+
+    def open(self, url: str, *, launched_before: set[int] | None = None, launched: bool = False) -> BrowserIdentity:
+        """Open the app window and observe its identity.
+
+        ``launched`` means the window was already opened by ``open_unbound``;
+        ``launched_before`` is the window snapshot taken before that launch.
+        """
+        before = launched_before
+        if not launched:
+            before = self.snapshot()
             self.open_unbound(url)
-            raise IdentityUnavailable("Cannot snapshot windows before Edge launch") from None
-        self.open_unbound(url)
+        if before is None:
+            raise IdentityUnavailable("Cannot snapshot windows before Edge launch")
         seen_at: dict[windows_shell.Window, float] = {}
         saw_new = False
         deadline = time.monotonic() + 10
@@ -107,9 +170,15 @@ class EdgeBrowser:
             raise ContractError("browser_unavailable", "Edge did not show an FSNE app window. Check browser policy and try again.")
         raise IdentityUnavailable("Edge window identity was unavailable or matched multiple profiles")
 
-    def open_unbound(self, url: str) -> None:
+    def open_unbound(self, url: str, *, minimized: bool = False) -> None:
+        """Launch Edge on ``url``; ``minimized`` asks a starting Edge to open its window minimized.
+
+        ``url`` is the app URL, optionally with a ``#fsne-window=<16 hex>`` name for the
+        loading window (Edge's app identity ignores the fragment).
+        """
         expected = f"http://{self.config.host}:{self.config.port}{self.config.app_path}"
-        if url != expected:
+        page, _, fragment = url.partition("#")
+        if page != expected or (fragment and not re.fullmatch(r"fsne-window=[0-9a-f]{16}", fragment)):
             raise ContractError("invalid_request", "Refusing to open an unexpected FSNE URL.")
         try:
             cwd = (
@@ -117,9 +186,14 @@ class EdgeBrowser:
                 if self.config.state_dir.is_dir()
                 else (self.edge.parent if self.edge.parent.is_dir() else None)
             )
+            startup = None
+            if sys.platform == "win32" and minimized:
+                startup = subprocess.STARTUPINFO()
+                startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+                startup.wShowWindow = 7  # SW_SHOWMINNOACTIVE
             process = subprocess.Popen([str(self.edge), "--app=" + url], cwd=cwd,
                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                       close_fds=True)
+                                       close_fds=True, startupinfo=startup)
             try:
                 code = process.wait(timeout=0.5)
             except subprocess.TimeoutExpired:
