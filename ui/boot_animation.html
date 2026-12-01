@@ -1,0 +1,161 @@
+<style id="fsne-boot-css">
+#fsne-boot{position:fixed;inset:0;z-index:2147483647;background:#f5f6f8;display:flex;align-items:center;justify-content:center;font:450 13px/1.4 "Segoe UI",system-ui,sans-serif;color:#4b5160;transition:opacity .3s ease;cursor:default;user-select:none;overflow:hidden}
+#fsne-boot.done{opacity:0;pointer-events:none}
+#fsne-boot *{box-sizing:border-box;margin:0;padding:0;font-style:normal}
+#fsne-boot .fb-wrap{display:flex;flex-direction:column;align-items:center}
+#fsne-boot .fb-brand{display:flex;align-items:center;gap:20px;margin-bottom:32px}
+#fsne-boot .fb-card *{animation:3s linear infinite both}
+#fsne-boot .fb-mark{display:block;width:68px;height:68px;stroke:none;flex:none;filter:drop-shadow(0 4px 10px rgba(18,21,40,.18))}
+#fsne-boot .fb-name{font:650 36px/1 "Segoe UI",system-ui,sans-serif;letter-spacing:.18em;color:#14161b}
+#fsne-boot .fb-card{background:#fff;border:1px solid #e3e6ed;border-radius:14px;padding:18px 26px 14px 22px;box-shadow:0 1px 2px rgba(18,21,40,.04),0 12px 32px -14px rgba(18,21,40,.16);transition:opacity .3s}
+#fsne-boot .fb-head{display:flex;align-items:baseline;justify-content:space-between;gap:24px;margin-bottom:4px}
+#fsne-boot .fb-ttl{font-weight:600;font-size:12.5px;color:#14161b}
+#fsne-boot .fb-ttl em{font-weight:450;color:#848b9a}
+#fsne-boot .fb-leg{display:flex;gap:16px;font-size:11.5px;color:#4b5160}
+#fsne-boot .fb-leg span{display:flex;align-items:center;gap:6px}
+#fsne-boot .fb-leg i{display:block;width:14px;height:6px;border-radius:2px}
+#fsne-boot .fb-leg .fb-ck i{width:9px;height:9px;border-radius:50%;background:#fff;border:2px solid #2243d8}
+#fsne-boot .fb-cs i,#fsne-boot .fb-st{background:#14161b}
+#fsne-boot .fb-ce i,#fsne-boot .fb-ex{background:#ee8b96}
+#fsne-boot .fb-cl i,#fsne-boot .fb-ld{background:#b01f2c}
+#fsne-boot .fb-res,#fsne-boot .fb-rh{position:absolute;left:674px;top:-8px;display:flex;align-items:center;gap:0;height:16px;font:500 11px/16px "Cascadia Mono",Consolas,monospace;color:#9aa1b1}
+#fsne-boot .fb-rh{top:-28px;font-size:9.5px;line-height:12px;color:#848b9a}
+#fsne-boot .fb-res em,#fsne-boot .fb-rh em{width:58px;text-align:right}
+#fsne-boot .fb-rh em:first-child{width:56px;text-align:left}
+#fsne-boot .fb-mb{position:relative;display:block;width:56px;height:8px;border-radius:2px;overflow:hidden}
+#fsne-boot .fb-mb b{position:absolute;top:0;bottom:0;left:0;right:0}
+#fsne-boot .fb-res .fb-ve{color:#d0475a;font-weight:600}
+#fsne-boot .fb-res .fb-vl{color:#b01f2c;font-weight:600}
+#fsne-boot .fb-sep{position:absolute;left:658px;top:4px;width:1px;height:158px;background:#eef0f4}
+#fsne-boot .fb-plot{position:relative;width:912px;height:184px}
+#fsne-boot .fb-lane{position:absolute;left:66px;top:0;width:640px;height:100%}
+#fsne-boot .fb-row{position:absolute;left:0;width:100%;height:0}
+#fsne-boot .fb-lab{position:absolute;right:calc(100% + 14px);top:-8px;white-space:nowrap;font:500 10.5px/16px "Cascadia Mono",Consolas,monospace;color:#848b9a}
+#fsne-boot .fb-trk{position:absolute;left:0;top:-1px;height:2px;background:#e8ebf2;border-radius:1px}
+#fsne-boot .fb-r4 .fb-trk{background:linear-gradient(90deg,#e8ebf2 75%,rgba(232,235,242,0))}
+#fsne-boot .fb-tk{position:absolute;top:-10px;width:2px;height:20px;border-radius:1px}
+#fsne-boot .fb-t3{background:#ee8b96}
+#fsne-boot .fb-t9{background:#b01f2c}
+#fsne-boot .fb-tx{background:#9aa1b1;height:10px;top:-5px;width:2px}
+#fsne-boot .fb-tl{position:absolute;top:-28px;transform:translateX(-50%);font:500 9.5px/12px "Cascadia Mono",Consolas,monospace;color:#848b9a;white-space:nowrap}
+#fsne-boot .fb-bar{position:absolute;top:-6px;height:12px;border-radius:3px;overflow:hidden;transform-origin:0 50%}
+#fsne-boot .fb-bar b,#fsne-boot .fb-live{position:absolute;top:0;bottom:0;left:0;right:0}
+#fsne-boot .fb-gh{background:#e3e7ef}
+#fsne-boot .fb-bar .fb-gp{background:#f8d2d7}
+#fsne-boot .fb-ph{position:absolute;left:0;top:0;height:100%}
+#fsne-boot .fb-ln{position:absolute;left:-1px;top:6px;width:2px;height:156px;background:linear-gradient(#2243d800,#2243d855 12%,#2243d855 88%,#2243d800)}
+#fsne-boot .fb-kn{position:absolute;left:-7px;top:-7px;width:14px;height:14px;border-radius:50%;background:#fff;border:3px solid #2243d8;box-shadow:0 1px 4px rgba(34,67,216,.35)}
+#fsne-boot .fb-pu{position:absolute;width:18px;height:18px;border-radius:50%;border:2px solid}
+#fsne-boot .fb-p3{border-color:#ee8b96}
+#fsne-boot .fb-p9{border-color:#b01f2c}
+#fsne-boot .fb-axl{position:absolute;left:0;right:0;top:162px;height:1px;background:#e3e6ed}
+#fsne-boot .fb-ax{position:absolute;top:168px;transform:translateX(-50%);font:500 10px/12px "Cascadia Mono",Consolas,monospace;color:#9aa1b1}
+#fsne-boot .fb-a0{transform:none}
+#fsne-boot .fb-tl3{color:#d0475a}
+#fsne-boot .fb-tl9{color:#b01f2c}
+@media (min-width:1300px) and (min-height:740px){#fsne-boot .fb-wrap{zoom:1.3}}@media (min-width:1700px) and (min-height:900px){#fsne-boot .fb-wrap{zoom:1.6}}
+#fsne-boot .fb-ax::before{content:"";position:absolute;left:50%;top:-6px;width:1px;height:4px;background:#cdd2df}
+#fsne-boot .fb-a0::before{left:0}
+#fsne-boot .fb-msg{margin-top:26px;font-size:15px;color:#848b9a;min-height:18px;max-width:560px;text-align:center}
+#fsne-boot .fb-msg.err{color:#c62d3a;font-weight:500}
+#fsne-boot .fb-msg i{animation:fb-blink 1.4s steps(1) infinite}
+#fsne-boot .fb-msg i:nth-child(2){animation-delay:.2s}
+#fsne-boot .fb-msg i:nth-child(3){animation-delay:.4s}
+#fsne-boot:has(.fb-msg.err) .fb-card{opacity:.5}
+#fsne-boot:has(.fb-msg.err) .fb-card *{animation-play-state:paused}
+@keyframes fb-blink{0%,100%{opacity:.25}50%{opacity:1}}
+@media (prefers-reduced-motion:reduce){#fsne-boot .fb-card *{animation-duration:9s!important}#fsne-boot .fb-pu{display:none}#fsne-boot .fb-msg i{animation-duration:3s}}
+#fsne-boot .fb-r1{top:34px}
+#fsne-boot .fb-r1 .fb-trk{width:400px}
+#fsne-boot .fb-r1 .fb-bar{left:0px;width:150px;animation-name:fb-g1}
+@keyframes fb-g1{0%,0.52%{transform:scaleX(0);opacity:1;animation-timing-function:cubic-bezier(.2,.8,.25,1)}6.25%,89.58%{transform:scaleX(1);opacity:1}96.88%,100%{transform:scaleX(1);opacity:0}}
+#fsne-boot .fb-r1 .fb-live{animation-name:fb-e1}
+@keyframes fb-e1{0%,9.38%{clip-path:inset(0 0 0 0)}23.49%,100%{clip-path:inset(0 0 0 150px)}}
+#fsne-boot .fb-r1 .fb-t3{left:219px}
+#fsne-boot .fb-r1 .fb-t9{left:345px}
+#fsne-boot .fb-r1 .fb-tx{left:399px}
+#fsne-boot .fb-r1 .fb-res{animation-name:fb-s1}
+@keyframes fb-s1{0%,24.01%{opacity:0;transform:translateX(-6px)}27.13%,89.58%{opacity:1;transform:none}96.88%,100%{opacity:0;transform:none}}
+#fsne-boot .fb-r2{top:68px}
+#fsne-boot .fb-r2 .fb-trk{width:455px}
+#fsne-boot .fb-r2 .fb-bar{left:150px;width:180px;animation-name:fb-g2}
+@keyframes fb-g2{0%,1.46%{transform:scaleX(0);opacity:1;animation-timing-function:cubic-bezier(.2,.8,.25,1)}7.19%,89.58%{transform:scaleX(1);opacity:1}96.88%,100%{transform:scaleX(1);opacity:0}}
+#fsne-boot .fb-r2 .fb-live{animation-name:fb-e2}
+@keyframes fb-e2{0%,23.49%{clip-path:inset(0 0 0 0)}40.42%,100%{clip-path:inset(0 0 0 180px)}}
+#fsne-boot .fb-r2 .fb-t3{left:274px}
+#fsne-boot .fb-r2 .fb-t9{left:400px}
+#fsne-boot .fb-r2 .fb-tx{left:454px}
+#fsne-boot .fb-r2 .fb-ex,#fsne-boot .fb-r2 .fb-gp{left:125px}
+#fsne-boot .fb-r2 .fb-ex{animation-name:fb-x2}
+@keyframes fb-x2{0%,35.04%{opacity:0}36.71%,100%{opacity:1}}
+#fsne-boot .fb-r2 .fb-res{animation-name:fb-s2}
+@keyframes fb-s2{0%,40.94%{opacity:0;transform:translateX(-6px)}44.07%,89.58%{opacity:1;transform:none}96.88%,100%{opacity:0;transform:none}}
+#fsne-boot .fb-r2 .fb-mb .fb-ex{left:69%}
+#fsne-boot .fb-r3{top:102px}
+#fsne-boot .fb-r3 .fb-trk{width:540px}
+#fsne-boot .fb-r3 .fb-bar{left:330px;width:206px;animation-name:fb-g3}
+@keyframes fb-g3{0%,2.4%{transform:scaleX(0);opacity:1;animation-timing-function:cubic-bezier(.2,.8,.25,1)}8.12%,89.58%{transform:scaleX(1);opacity:1}96.88%,100%{transform:scaleX(1);opacity:0}}
+#fsne-boot .fb-r3 .fb-live{animation-name:fb-e3}
+@keyframes fb-e3{0%,40.42%{clip-path:inset(0 0 0 0)}55.1%,100%{clip-path:inset(0 0 0 156px)}}
+#fsne-boot .fb-r3 .fb-t3{left:359px}
+#fsne-boot .fb-r3 .fb-t9{left:485px}
+#fsne-boot .fb-r3 .fb-tx{left:539px}
+#fsne-boot .fb-r3 .fb-ex,#fsne-boot .fb-r3 .fb-gp{left:30px}
+#fsne-boot .fb-r3 .fb-ex{animation-name:fb-x3}
+@keyframes fb-x3{0%,43.04%{opacity:0}44.7%,100%{opacity:1}}
+#fsne-boot .fb-r3 .fb-ld{left:156px}
+#fsne-boot .fb-r3 .fb-ld{animation-name:fb-l3}
+@keyframes fb-l3{0%,54.89%{opacity:0}56.56%,100%{opacity:1}}
+#fsne-boot .fb-r3 .fb-res{animation-name:fb-s3}
+@keyframes fb-s3{0%,55.62%{opacity:0;transform:translateX(-6px)}58.75%,89.58%{opacity:1;transform:none}96.88%,100%{opacity:0;transform:none}}
+#fsne-boot .fb-r3 .fb-mb .fb-ex{left:15%}
+#fsne-boot .fb-r3 .fb-mb .fb-ld{left:76%}
+#fsne-boot .fb-r4{top:136px}
+#fsne-boot .fb-r4 .fb-trk{width:640px}
+#fsne-boot .fb-r4 .fb-bar{left:486px;width:134px;animation-name:fb-g4}
+@keyframes fb-g4{0%,3.33%{transform:scaleX(0);opacity:1;animation-timing-function:cubic-bezier(.2,.8,.25,1)}9.06%,89.58%{transform:scaleX(1);opacity:1}96.88%,100%{transform:scaleX(1);opacity:0}}
+#fsne-boot .fb-r4 .fb-live{animation-name:fb-e4}
+@keyframes fb-e4{0%,55.1%{clip-path:inset(0 0 0 0)}67.71%,100%{clip-path:inset(0 0 0 134px)}}
+#fsne-boot .fb-r4 .fb-res{animation-name:fb-s4}
+@keyframes fb-s4{0%,68.23%{opacity:0;transform:translateX(-6px)}71.35%,89.58%{opacity:1;transform:none}96.88%,100%{opacity:0;transform:none}}
+#fsne-boot .fb-u1{left:266px;top:59px;animation-name:fb-pu1}
+@keyframes fb-pu1{0%,35.25%{transform:scale(.3);opacity:0}35.67%{transform:scale(.4);opacity:1;animation-timing-function:cubic-bezier(.1,.6,.3,1)}43.06%,100%{transform:scale(2.1);opacity:0}}
+#fsne-boot .fb-u2{left:351px;top:93px;animation-name:fb-pu2}
+@keyframes fb-pu2{0%,43.25%{transform:scale(.3);opacity:0}43.66%{transform:scale(.4);opacity:1;animation-timing-function:cubic-bezier(.1,.6,.3,1)}51.06%,100%{transform:scale(2.1);opacity:0}}
+#fsne-boot .fb-u3{left:477px;top:93px;animation-name:fb-pu3}
+@keyframes fb-pu3{0%,55.1%{transform:scale(.3);opacity:0}55.52%{transform:scale(.4);opacity:1;animation-timing-function:cubic-bezier(.1,.6,.3,1)}62.91%,100%{transform:scale(2.1);opacity:0}}
+#fsne-boot .fb-ph{animation-name:fb-phx,fb-pho}
+@keyframes fb-phx{0%,9.38%{transform:translateX(0)}67.71%,100%{transform:translateX(620px)}}
+@keyframes fb-pho{0%,5.21%{opacity:0}8.85%,89.58%{opacity:1}93.75%,100%{opacity:0}}
+#fsne-boot .fb-kn{animation-name:fb-kny}
+@keyframes fb-kny{0%,22.86%{transform:translateY(34px)}24.53%,39.8%{transform:translateY(68px)}41.47%,54.48%{transform:translateY(102px)}56.14%,100%{transform:translateY(136px)}}
+#fsne-boot .fb-ce{animation-name:fb-ce}
+@keyframes fb-ce{0%,35.25%{opacity:.32}37.33%,89.58%{opacity:1}96.88%,100%{opacity:.32}}
+#fsne-boot .fb-cl{animation-name:fb-cl}
+@keyframes fb-cl{0%,55.1%{opacity:.32}57.18%,89.58%{opacity:1}96.88%,100%{opacity:.32}}
+#fsne-boot .fb-a0{left:0.0px}
+#fsne-boot .fb-a6{left:109.5px}
+#fsne-boot .fb-a12{left:219.0px}
+#fsne-boot .fb-a18{left:328.5px}
+#fsne-boot .fb-a24{left:438.0px}
+#fsne-boot .fb-a30{left:547.5px}
+#fsne-boot .fb-tl3{left:220px}#fsne-boot .fb-tl9{left:346px}#fsne-boot .fb-tlx{left:400px}
+</style>
+<div id="fsne-boot" role="status" aria-live="polite">
+<div class="fb-wrap">
+<div class="fb-brand"><svg class="fb-mark" width="40" height="40" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#121528"/><rect x="7" y="7" width="18" height="4" rx="1.5" fill="#fff"/><path d="M7 14.5h13.5l-2.2 4H7z" fill="#F0AE3C"/><rect x="7" y="11" width="4.2" height="14" rx="1.5" fill="#fff"/><circle cx="22.5" cy="22.5" r="2.5" fill="#4cc27a"/></svg><span class="fb-name">FSNE</span></div>
+<div class="fb-card" aria-hidden="true">
+<div class="fb-head"><span class="fb-ttl">Selling queue <em>&middot; one town &amp; SKU, earliest expiry first</em></span><span class="fb-leg"><span class="fb-ck"><i></i>Run rate</span><span class="fb-cs"><i></i>Stock</span><span class="fb-ce"><i></i>Exposure</span><span class="fb-cl"><i></i>LND FC</span></span></div>
+<div class="fb-plot"><div class="fb-lane">
+<div class="fb-row fb-r1"><span class="fb-lab">Batch 1</span><i class="fb-trk"></i><i class="fb-tk fb-t3"></i><i class="fb-tk fb-t9"></i><i class="fb-tk fb-tx"></i><span class="fb-tl fb-tl3">300 d</span><span class="fb-tl fb-tl9">90 d</span><span class="fb-tl fb-tlx">expiry</span><span class="fb-rh"><em>Stock</em><em>Exposure</em><em>LND FC</em></span><div class="fb-bar"><b class="fb-gh"></b><div class="fb-live"><b class="fb-st"></b></div></div><span class="fb-res"><i class="fb-mb"><b class="fb-st"></b></i><em>0%</em><em>0%</em></span></div>
+<div class="fb-row fb-r2"><span class="fb-lab">Batch 2</span><i class="fb-trk"></i><i class="fb-tk fb-t3"></i><i class="fb-tk fb-t9"></i><i class="fb-tk fb-tx"></i><div class="fb-bar"><b class="fb-gh"></b><b class="fb-gp"></b><div class="fb-live"><b class="fb-st"></b><b class="fb-ex"></b></div></div><span class="fb-res"><i class="fb-mb"><b class="fb-st"></b><b class="fb-ex"></b></i><em class="fb-ve">31%</em><em>0%</em></span></div>
+<div class="fb-row fb-r3"><span class="fb-lab">Batch 3</span><i class="fb-trk"></i><i class="fb-tk fb-t3"></i><i class="fb-tk fb-t9"></i><i class="fb-tk fb-tx"></i><div class="fb-bar"><b class="fb-gh"></b><b class="fb-gp"></b><div class="fb-live"><b class="fb-st"></b><b class="fb-ex"></b><b class="fb-ld"></b></div></div><span class="fb-res"><i class="fb-mb"><b class="fb-st"></b><b class="fb-ex"></b><b class="fb-ld"></b></i><em class="fb-ve">85%</em><em class="fb-vl">24%</em></span></div>
+<div class="fb-row fb-r4"><span class="fb-lab">Batch 4</span><i class="fb-trk"></i><div class="fb-bar"><b class="fb-gh"></b><div class="fb-live"><b class="fb-st"></b></div></div><span class="fb-res"><i class="fb-mb"><b class="fb-st"></b></i><em>0%</em><em>0%</em></span></div>
+<i class="fb-axl"></i><i class="fb-sep"></i><span class="fb-ax fb-a0">Today</span><span class="fb-ax fb-a6">6M</span><span class="fb-ax fb-a12">12M</span><span class="fb-ax fb-a18">18M</span><span class="fb-ax fb-a24">24M</span><span class="fb-ax fb-a30">30M</span>
+<i class="fb-pu fb-p3 fb-u1"></i><i class="fb-pu fb-p3 fb-u2"></i><i class="fb-pu fb-p9 fb-u3"></i>
+<div class="fb-ph"><i class="fb-ln"></i><i class="fb-kn"></i></div>
+</div></div>
+</div>
+<div class="fb-msg" id="fsne-boot-msg">Starting<i>.</i><i>.</i><i>.</i></div>
+</div>
+</div>

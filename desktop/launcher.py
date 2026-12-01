@@ -131,12 +131,108 @@ def _candidate_exit_error(config: RuntimeConfig, code: int) -> ContractError:
     return ContractError("startup_failed", message, config.log_path)
 
 
+def _boot_status(config: RuntimeConfig) -> dict | None:
+    """Read the loading page status from the app port; None while nothing answers."""
+    connection = http.client.HTTPConnection(config.host, config.port, timeout=2)
+    try:
+        connection.request("GET", config.app_path + "__boot")
+        result = connection.getresponse()
+        body = result.read()
+        if result.status != 200:
+            return None
+        status = json.loads(body)
+        return status if isinstance(status, dict) and isinstance(status.get("painted"), list) else None
+    except (OSError, ValueError, http.client.HTTPException):
+        return None
+    finally:
+        connection.close()
+
+
+class _LoadingWindow:
+    """The app window, opened transparent on an FSNE page and shown only once that page has painted.
+
+    The loading page and the app page both report their first paint to the
+    app port (``/__boot/painted``), naming the window from the URL fragment the
+    launcher opened it with. Until this window's paint is reported, the window
+    stays transparent, so nothing Edge draws before it (blank frame, address
+    title, its own error page) is ever visible. A watcher thread shows the
+    window as soon as the paint arrives. ``close`` removes the window whether
+    or not it was shown; ``show`` is the last resort once the app is ready.
+    """
+
+    def __init__(self, config: RuntimeConfig, browser: EdgeBrowser, before: set[int] | None) -> None:
+        self.browser = browser
+        self.before = before
+        self._config = config
+        self.name = secrets.token_hex(8)
+        self._lock = threading.Lock()
+        self._shown = threading.Event()
+        self._stop = threading.Event()
+        self._closed = False
+        self.window = browser.open_concealed(f"http://{config.host}:{config.port}{config.app_path}#fsne-window={self.name}")
+        if self.window is None:
+            self._shown.set()  # Not concealed: Edge shows it by itself.
+            return
+        threading.Thread(target=self._watch, name="fsne-show-window", daemon=True).start()
+
+    def _watch(self) -> None:
+        while not self._stop.is_set():
+            status = _boot_status(self._config)
+            if status is not None and self.name in status["painted"]:
+                self._reveal()
+                return
+            self._stop.wait(0.05)
+
+    def _reveal(self) -> None:
+        with self._lock:
+            if self._closed or self._shown.is_set() or self.window is None:
+                return
+            self.browser.reveal(self.window)
+            self._shown.set()
+
+    def show(self, wait: float) -> None:
+        """The app is ready: wait up to ``wait`` for the page to paint, then show the window anyway."""
+        if not self._shown.wait(wait):
+            _log(self._config, f"No paint reported by the FSNE page within {wait:.0f}s; showing the window anyway.")
+            self._reveal()
+        self._stop.set()
+
+    def close(self) -> None:
+        """Startup failed: close the window, shown or not, so Edge's error page is never left behind."""
+        self._stop.set()
+        with self._lock:
+            self._closed = True
+            if self.window is not None:
+                self.browser.close(self.window)
+
+
+def _open_loading(config: RuntimeConfig, candidate: subprocess.Popen | None) -> _LoadingWindow | None:
+    """Open the app window on the loading page as soon as the app port answers.
+
+    Returns None when nothing answered before the backend exited (or within
+    30 s); the caller then opens the window after readiness, as before.
+    """
+    status = None
+    deadline = time.monotonic() + 30
+    while status is None and time.monotonic() < deadline:
+        status = _boot_status(config)
+        if status is None:
+            if candidate is not None and candidate.poll() is not None:
+                return None  # _ready reports why the backend exited.
+            time.sleep(0.05)
+    if status is None:
+        return None
+    browser = EdgeBrowser(config)
+    return _LoadingWindow(config, browser, browser.snapshot())
+
+
 def _ready(config: RuntimeConfig, candidate: subprocess.Popen | None, initial: ControlResponse | None,
-           tracked: _Candidate | None = None) -> ControlResponse:
+           tracked: _Candidate | None = None, *, patient: bool = False) -> ControlResponse:
     response = initial
     spawned = candidate is not None
-    notice = time.monotonic() + 30
-    retry_deadline = notice
+    retry_deadline = time.monotonic() + 30
+    # With the loading page on screen, only ask after a long wait.
+    notice = time.monotonic() + (120 if patient else 30)
     pipe_gap_error: ContractError | None = None
     while True:
         if pipe_gap_error is not None and time.monotonic() >= retry_deadline:
@@ -231,6 +327,7 @@ def open_app(config: RuntimeConfig) -> None:
     tracked = None
     deferred_error = None
     stray_warning = None
+    loading = None
     with locks.maintenance_shared(30):
         response = _status(config)
         if response is None:
@@ -243,19 +340,26 @@ def open_app(config: RuntimeConfig) -> None:
                     except (OSError, ValueError):
                         created = "unavailable"
                     tracked = _Candidate(candidate, created)
-            # Backend needs the startup lock itself: never wait while holding it.
-            if candidate is not None and os.name == "nt":
-                threading.Thread(
-                    target=windows_shell.message,
-                    args=(
-                        "FSNE is starting. You may dismiss this message while it prepares.\n\n"
-                        + f"Log: {config.log_path}\nLauncher log: {launcher_log_path(config)}",
-                    ),
-                    daemon=True,
-                ).start()
+        # Backend needs the startup lock itself: never wait while holding it.
+        if os.name == "nt" and (response is None or response["state"] == "starting"):
+            try:
+                loading = _open_loading(config, candidate)
+            except ContractError as exc:
+                _log(config, f"Loading window failed ({exc.code}): {exc}")
+        if candidate is not None and os.name == "nt" and loading is None:
+            threading.Thread(
+                target=windows_shell.message,
+                args=(
+                    "FSNE is starting. You may dismiss this message while it prepares.\n\n"
+                    + f"Log: {config.log_path}\nLauncher log: {launcher_log_path(config)}",
+                ),
+                daemon=True,
+            ).start()
         try:
-            response = _ready(config, candidate, response, tracked)
+            response = _ready(config, candidate, response, tracked, patient=loading is not None)
         except Exception as exc:  # noqa: BLE001 - settle a spawned candidate on any startup error.
+            if loading is not None:
+                loading.close()  # The launcher's message is the only thing left on screen.
             warning = _settle_candidate(config, tracked)
             if warning:
                 deferred_error = ContractError("startup_failed", warning, config.log_path)
@@ -268,7 +372,7 @@ def open_app(config: RuntimeConfig) -> None:
         raise deferred_error
     if response is None:
         raise ContractError("startup_failed", "FSNE readiness was not established.", config.log_path)
-    _open_ready(config, response)
+    _open_ready(config, response, loading)
     if stray_warning and tracked is not None:
         windows_shell.message(
             f"FSNE opened, but an extra starting FSNE process (PID {tracked.process.pid}) is still running "
@@ -277,14 +381,21 @@ def open_app(config: RuntimeConfig) -> None:
         )
 
 
-def _open_ready(config: RuntimeConfig, response: ControlResponse) -> None:
+def _open_ready(config: RuntimeConfig, response: ControlResponse, loading: _LoadingWindow | None = None) -> None:
     instance = _instance(response)
     if not instance.endpoint:
         raise ContractError("startup_failed", "FSNE reported readiness without an endpoint.", config.log_path)
     _log(config, "Startup and maintenance locks released; activation disabled (AUMID excludes port); opening " + instance.endpoint)
-    browser = EdgeBrowser(config)
+    if loading is None and os.name == "nt":
+        # A running app page reports its first paint too, so a reopened window is held the same way.
+        loading = _open_loading(config, None)
+    browser = loading.browser if loading is not None else EdgeBrowser(config)
     try:
-        identity = browser.open(instance.endpoint)
+        if loading is not None:
+            loading.show(15)
+            identity = browser.open(instance.endpoint, launched_before=loading.before, launched=True)
+        else:
+            identity = browser.open(instance.endpoint)
     except IdentityUnavailable as exc:
         _log(config, f"Edge opened; shortcut identity unavailable: {exc}")
         return

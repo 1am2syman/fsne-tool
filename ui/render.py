@@ -20,6 +20,7 @@ def render(payload: dict | None = None, run: dict | None = None) -> str:
     if payload is None:
         payload = {name: ([] if name == "BATCH" else {}) for name in NAMES}
     template = ((UI / "template.html").read_text(encoding="utf-8")
+                .replace("<!--BOOT_ANIMATION-->", (UI / "boot_animation.html").read_text(encoding="utf-8"))
                 .replace("/*DOH_OVERLAY*/", (UI / "doh_overlay.js").read_text(encoding="utf-8"))
                 .replace("/*ONBOARDING*/", (UI / "onboarding.js").read_text(encoding="utf-8"))
                 .replace("/*STORAGE*/", (UI / "storage.js").read_text(encoding="utf-8"))
