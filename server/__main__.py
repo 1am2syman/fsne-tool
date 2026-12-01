@@ -13,6 +13,7 @@ import socket
 import sys
 import tempfile
 import threading
+import time
 import webbrowser
 from dataclasses import replace
 from pathlib import Path
@@ -22,6 +23,7 @@ from desktop.contracts import ContractError, ErrorCode, Failure, LiveInstance
 from desktop.control import connect, current_process_created, locate_force_target, serve
 from desktop.instance import create_locks, runtime_config
 from desktop.processes import create_child_owner
+from server.boot import BootServer, BootState
 from server.diagnostics import start_logging
 from server.lifecycle import create_lifecycle
 from server.updater import AppControl
@@ -69,7 +71,8 @@ def main(*, provision: bool = False) -> None:
     locks = create_locks(config)
     lifecycle = create_lifecycle()
     owner = create_child_owner()
-    maintenance = startup = control = listener = store = httpd = thread = None
+    maintenance = startup = control = listener = store = httpd = thread = boot = None
+    boot_state = BootState()
     serving = threading.Event()
     cache_dir = None
     diagnostic_handler = None
@@ -96,7 +99,13 @@ def main(*, provision: bool = False) -> None:
         instance = LiveInstance(os.getpid(), current_process_created(), secrets.token_hex(32), None)
         control = serve(config, lifecycle, instance)
         control.start()
+        # Bind first and answer immediately, so the window opens on the loading
+        # animation at the real URL while the slow startup work below runs.
+        listener = _listener(config.host, config.port)
+        boot = BootServer(listener, boot_state)
+        boot.start()
         control.set_progress("Preparing dependencies")
+        boot_state.set_progress("Preparing")
         if provision:
             from start import ensure_packages
             with locks.provisioning(30):
@@ -108,7 +117,7 @@ def main(*, provision: bool = False) -> None:
         if lifecycle.cancel_event.is_set():
             raise InterruptedError("Startup cancelled")
         control.set_progress("Opening listener and storage")
-        listener = _listener(config.host, config.port)
+        boot_state.set_progress("Opening your data")
         from server.app import make_server
         from server.runs import Store, default_history_dir, default_runs_dir
 
@@ -124,7 +133,9 @@ def main(*, provision: bool = False) -> None:
                 f"history folder: {default_history_dir()}. Quit the other FSNE instance using these folders, "
                 "or choose different storage folders.", config.log_path,
             ) from exc
-        httpd = make_server(store, config.host, config.port, listener=listener)
+        boot.stop()  # The listener stays open; queued requests wait for the real server.
+        boot = None
+        httpd = make_server(store, config.host, config.port, listener=listener, boot=boot_state)
         httpd.app_control = AppControl(replace(config, port=httpd.server_port), lifecycle, instance.nonce,
                                        store.dir, store.history_dir)
         listener = None
@@ -141,6 +152,7 @@ def main(*, provision: bool = False) -> None:
         port = httpd.server_port
         control.set_endpoint(f"http://{config.host}:{port}/fsne/")
         lifecycle.ready()
+        boot_state.set_ready()
         control.set_progress("Ready")
         startup.close()
         startup = None
@@ -162,6 +174,10 @@ def main(*, provision: bool = False) -> None:
         if lifecycle.state() == "starting":
             lifecycle.fail_startup(failure)
         logging.getLogger(__name__).exception("FSNE startup failed")
+        if boot is not None:
+            # Let an open loading page read the reason before the port closes.
+            boot_state.fail(failure.message)
+            time.sleep(1.0)
         print(f"FSNE startup failed: {exc}", file=sys.stderr, flush=True)
         if isinstance(exc, ContractError):
             # The launcher may observe process exit before reading the failed status.
@@ -178,6 +194,8 @@ def main(*, provision: bool = False) -> None:
                 thread.join()
             httpd.interrupt_connections()
             httpd.server_close()
+        if boot is not None:
+            boot.stop()
         if listener is not None:
             listener.close()
         if store is not None:
