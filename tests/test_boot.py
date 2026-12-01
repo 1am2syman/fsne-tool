@@ -439,6 +439,10 @@ class AppPageTests(unittest.TestCase):
         # Splash strips the window fragment only when reporting paint, so an early
         # ready-redirect carries the token into the real app page.
         self.assertGreater(splash.index("history.replaceState"), splash.index("function send()"))
+        # While #fsne-window=... is still present, location.replace(location.href) is a
+        # same-document hash no-op in Chromium/Edge; reload() always fetches the app page.
+        self.assertIn("location.reload()", splash)
+        self.assertNotIn("location.replace(location.href)", splash)
 
 
 if __name__ == "__main__":
