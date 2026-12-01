@@ -457,13 +457,16 @@
       const rslCategoryItems = includeRslOver10M
         ? [['>10M', '>10M'], ['6M–10M', '6M–10M'], ['3M–6M', '3M–6M'], ['<3M', '<3M'], ['Unknown', 'Unknown']]
         : [[RSL_DOWNGRADE_CATEGORY, RSL_DOWNGRADE_LABEL], ['6M–10M', '6M–10M'], ['3M–6M', '3M–6M'], ['<3M', '<3M'], ['Unknown', 'Unknown']];
-      const mitigationExitItems = splitExitLens ? [['sec_sales', 'Sec Sales'], ['rotated_adjusted', 'Rotated/Adjusted']] : [['resolved', 'Resolved/Reduced']];
+      const mitigationExitItems = splitExitLens ? [['sec_sales', 'Sec Sales'], ['rotated_adjusted', 'Other/unattributed reduction']] : [['resolved', 'Resolved/Reduced']];
       const extraCategories = [['good_stock', 'Good stock'], ['unclassified', 'Unclassified']]
         .filter(([key]) => (DATA.nodes || []).some(node => node.category === key));
       const items = rslLens
-        ? [['month', 'Month total hub'], ...rslCategoryItems, ['added', 'Added/Increased'], ...(splitExitLens ? mitigationExitItems : [['resolved', 'Reduced/Exited']])]
-        : [['month', 'Month total hub'], ['sales_push', 'Sales push'], ['rotation', 'Rotation'], ['strategic_misc', 'Strategic Misc'], ['incorrect_stock', 'Incorrect stock'], ['tbc', 'TBC'], ['not_actionable', 'Not actionable'], ...extraCategories, ['added', 'Added/New'], ...mitigationExitItems];
-      const color = {month:'#23395d', sales_push:'#2f80ed', rotation:'#9b51e0', incorrect_stock:'#f2994a', tbc:'#f2c94c', strategic_misc:'#8b5cf6', not_actionable:'#27ae60', good_stock:'#059669', unclassified:'#64748B', added:'#eb5757', resolved:'#00a896', sec_sales:'#00A896', rotated_adjusted:'#64748B', sales_unavailable:'#94A3B8', ...RSL_COLORS};
+        ? [['month', 'Month total hub'], ...rslCategoryItems, ['added', 'Measure increase'], ...(splitExitLens ? mitigationExitItems : [['resolved', 'Reduced/Exited']])]
+        : [['month', 'Month total hub'], ['sales_push', 'Sales push'], ['rotation', 'Rotation'], ['strategic_misc', 'Strategic Misc'], ['incorrect_stock', 'Incorrect stock'], ['tbc', 'TBC'], ['not_actionable', 'Not actionable'], ...extraCategories, ['added', 'Measure increase'], ...mitigationExitItems];
+      for (const [kind,label] of [['scope_entry','Entered selected scope'],['scope_exit','Left selected scope']]) {
+        if ((DATA.nodes || []).some(node => node.kind === kind)) items.push([kind,label]);
+      }
+      const color = {scope_entry:'#eb5757',scope_exit:'#7c6f9b',month:'#23395d', sales_push:'#2f80ed', rotation:'#9b51e0', incorrect_stock:'#f2994a', tbc:'#f2c94c', strategic_misc:'#8b5cf6', not_actionable:'#27ae60', good_stock:'#059669', unclassified:'#64748B', added:'#eb5757', resolved:'#00a896', sec_sales:'#00A896', rotated_adjusted:'#64748B', sales_unavailable:'#94A3B8', ...RSL_COLORS};
       if ((DATA.nodes || []).some(node => node.kind === 'sales_unavailable')) items.push(['sales_unavailable', 'Sales unavailable']);
       d3.select(host.legend).selectAll('span').data(items).join('span')
         .html(d => `<i class="swatch${d[0] === 'sales_unavailable' ? ' hatch' : ''}" style="background:${color[d[0]]}"></i>${d[1]}`);
@@ -607,7 +610,7 @@
       });
 
       function contributionMonthKey(d) {
-        if (d.kind === 'added' || d.kind === 'rsl_downgrade') {
+        if (d.kind === 'added' || d.kind === 'scope_entry' || d.kind === 'rsl_downgrade') {
           const intakeLink = DATA.links.find(link => link.source === d.id && (nodeMetaById.get(link.target) || {}).kind === 'month');
           if (intakeLink) return nodeMetaById.get(intakeLink.target).month_key;
         }
@@ -696,16 +699,6 @@
         return record._lineageMap;
       }
 
-      function intersectMaps(left, right) {
-        const out = new Map();
-        left.forEach((value, key) => {
-          const other = right.get(key) || 0;
-          const selected = Math.min(value, other);
-          if (selected > 0) out.set(key, selected);
-        });
-        return out;
-      }
-
       function mapTotal(map) {
         let total = 0;
         map.forEach(value => { total += value; });
@@ -729,46 +722,55 @@
         focus.nodes.add(focusedLink.target);
       }
 
-      function traceUpstream(focus, focusedLink, selectedMap, depth) {
-        if (!focusedLink || depth > 12 || mapTotal(selectedMap) <= 0) return;
-        if (focusedLink.source.kind === 'month') {
-          const transitions = transitionsByJunctionTarget.get(`${focusedLink.source.id}|${focusedLink.target.id}`) || [];
-          transitions.forEach(transition => {
-            const transitionMap = intersectMaps(lineageMapFor(transition), selectedMap);
-            const parentLink = linkByKey.get(`${transition.source}|${transition.junction}`);
-            const parentMap = parentLink ? intersectMaps(lineageMapFor(parentLink), transitionMap) : new Map();
-            addFocusedLink(focus, parentLink, parentMap);
-            traceUpstream(focus, parentLink, parentMap, depth + 1);
-          });
-          return;
+      function traceDirection(focus, seeds, upstream) {
+        const pending = new Map();
+        function enqueue(edge, amounts) {
+          if (!edge) return;
+          const merged = pending.get(edge) || new Map();
+          const capacity = lineageMapFor(edge);
+          amounts.forEach((value,id) => merged.set(id, Math.min(capacity.get(id) || 0, (merged.get(id) || 0) + value)));
+          pending.set(edge, merged);
         }
-
-        (focusedLink.source.targetLinks || []).forEach(parentLink => {
-          const parentMap = intersectMaps(lineageMapFor(parentLink), selectedMap);
-          addFocusedLink(focus, parentLink, parentMap);
-          traceUpstream(focus, parentLink, parentMap, depth + 1);
+        seeds.forEach(([edge,amounts]) => enqueue(edge,amounts));
+        // Every edge advances a timeline column. Process each edge once in DAG order,
+        // after all nearer branches have contributed their selected shares.
+        const ordered = [...graph.links].sort((a,b) => {
+          const delta = a.source.column-b.source.column || a.target.column-b.target.column;
+          return upstream ? -delta : delta;
         });
-      }
-
-      function traceDownstream(focus, focusedLink, selectedMap, depth) {
-        if (!focusedLink || depth > 12 || mapTotal(selectedMap) <= 0) return;
-        if (focusedLink.target.kind === 'month') {
-          const transitions = transitionsByJunctionSource.get(`${focusedLink.target.id}|${focusedLink.source.id}`) || [];
-          transitions.forEach(transition => {
-            const transitionMap = intersectMaps(lineageMapFor(transition), selectedMap);
-            const childLink = linkByKey.get(`${transition.junction}|${transition.target}`);
-            const childMap = childLink ? intersectMaps(lineageMapFor(childLink), transitionMap) : new Map();
-            addFocusedLink(focus, childLink, childMap);
-            traceDownstream(focus, childLink, childMap, depth + 1);
-          });
-          return;
+        for (const edge of ordered) {
+          const selected = pending.get(edge);
+          if (!selected || mapTotal(selected) <= 0) continue;
+          addFocusedLink(focus,edge,selected);
+          const junction = upstream ? edge.source : edge.target;
+          if (junction.kind === 'month') {
+            const index = upstream ? transitionsByJunctionTarget : transitionsByJunctionSource;
+            const endpoint = upstream ? edge.target.id : edge.source.id;
+            const capacity = lineageMapFor(edge);
+            for (const transition of index.get(`${junction.id}|${endpoint}`) || []) {
+              const amounts = new Map();
+              lineageMapFor(transition).forEach((value,id) => {
+                const base = capacity.get(id) || 0;
+                if (base > 0) amounts.set(id, value * Math.min(1,(selected.get(id) || 0)/base));
+              });
+              const adjacent = upstream ? `${transition.source}|${transition.junction}` : `${transition.junction}|${transition.target}`;
+              enqueue(linkByKey.get(adjacent),amounts);
+            }
+          } else {
+            const totals = new Map();
+            for (const incoming of (upstream ? junction.sourceLinks : junction.targetLinks) || []) {
+              lineageMapFor(incoming).forEach((value,id) => totals.set(id,(totals.get(id) || 0)+value));
+            }
+            for (const adjacent of (upstream ? junction.targetLinks : junction.sourceLinks) || []) {
+              const amounts = new Map();
+              lineageMapFor(adjacent).forEach((value,id) => {
+                const total = totals.get(id) || 0;
+                if (total > 0) amounts.set(id,value * Math.min(1,(selected.get(id) || 0)/total));
+              });
+              enqueue(adjacent,amounts);
+            }
+          }
         }
-
-        (focusedLink.target.sourceLinks || []).forEach(childLink => {
-          const childMap = intersectMaps(lineageMapFor(childLink), selectedMap);
-          addFocusedLink(focus, childLink, childMap);
-          traceDownstream(focus, childLink, childMap, depth + 1);
-        });
       }
 
       function selectedValueForFocus(focus, d) {
@@ -796,23 +798,15 @@
         const anchorMap = lineageMapFor(anchor);
         const focus = makeFocus(anchor.displayValue ?? mapTotal(anchorMap), null);
         addFocusedLink(focus, anchor, anchorMap);
-        traceUpstream(focus, anchor, anchorMap, 0);
-        traceDownstream(focus, anchor, anchorMap, 0);
+        traceDirection(focus, [[anchor,anchorMap]], true);
+        traceDirection(focus, [[anchor,anchorMap]], false);
         return finalizeFocus(focus, null);
       }
 
       function collectSliceFocusFromNode(anchor) {
         const focus = makeFocus(anchor.displayValue ?? anchor.value, anchor);
-        (anchor.targetLinks || []).forEach(parentLink => {
-          const parentMap = lineageMapFor(parentLink);
-          addFocusedLink(focus, parentLink, parentMap);
-          traceUpstream(focus, parentLink, parentMap, 0);
-        });
-        (anchor.sourceLinks || []).forEach(childLink => {
-          const childMap = lineageMapFor(childLink);
-          addFocusedLink(focus, childLink, childMap);
-          traceDownstream(focus, childLink, childMap, 0);
-        });
+        traceDirection(focus, (anchor.targetLinks || []).map(edge => [edge,lineageMapFor(edge)]), true);
+        traceDirection(focus, (anchor.sourceLinks || []).map(edge => [edge,lineageMapFor(edge)]), false);
         return finalizeFocus(focus, anchor);
       }
 
@@ -1232,6 +1226,11 @@
         if (host.onLock) host.onLock({id: d.id, type: 'node'});
       }
 
+      function showDetailError(error) {
+        if (controller.current?.graph !== graph) return;
+        tooltip.html(`<h3>Detail load failed</h3><div>${escapeHtml(error && error.message ? error.message : error)}</div>`).style('opacity', 1);
+      }
+
       async function openSelectionMenu(event, d) {
         event.preventDefault();
         event.stopPropagation();
@@ -1242,7 +1241,7 @@
           hideTip();
           showDrilldownContextMenu(event, d);
         } catch (error) {
-          tooltip.html(`<h3>Detail load failed</h3><div>${escapeHtml(error.message)}</div>`).style('opacity', 1);
+          showDetailError(error);
         }
       }
 
@@ -1255,7 +1254,7 @@
         } else if (event.key === 'Enter' || event.key === ' ') {
           event.preventDefault();
           const lock = d.source ? lockLinkFocus : lockNodeFocus;
-          lock(event, d).catch(error => tooltip.html(`<h3>Detail load failed</h3><div>${escapeHtml(error.message)}</div>`).style('opacity', 1));
+          lock(event, d).catch(showDetailError);
         }
       }
 
@@ -1281,10 +1280,10 @@
         .attr('d', visualLinkPath)
         .attr('stroke', linkColor)
         .attr('stroke-width', baseLinkWidth)
-        .on('pointerenter', async function(event, d) { if (lockedFocusState) return; try { await ensureRenderDetails(); if (lockedFocusState || controller.current?.graph !== graph || !this.matches(':hover')) return; const focus = collectSliceFocusFromLink(d); applyFocus(focus); showFocusedLinkTip(event, d, focus); } catch (error) { tooltip.html(`<h3>Detail load failed</h3><div>${escapeHtml(error && error.message ? error.message : error)}</div>`).style('opacity', 1); } })
+        .on('pointerenter', async function(event, d) { if (lockedFocusState) return; try { await ensureRenderDetails(); if (lockedFocusState || controller.current?.graph !== graph || !this.matches(':hover')) return; const focus = collectSliceFocusFromLink(d); applyFocus(focus); showFocusedLinkTip(event, d, focus); } catch (error) { if (!lockedFocusState && this.matches(':hover')) showDetailError(error); } })
         .on('pointermove', function(event) { if (!lockedFocusState) moveTip(event); })
         .on('pointerleave', function() { if (lockedFocusState) return; clearFocus(); hideTip(); })
-        .on('click', function(event, d) { event.stopPropagation(); hideDrilldownContextMenu(); lockLinkFocus(event, d).catch(error => tooltip.html(`<h3>Detail load failed</h3><div>${escapeHtml(error && error.message ? error.message : error)}</div>`).style('opacity', 1)); })
+        .on('click', function(event, d) { event.stopPropagation(); hideDrilldownContextMenu(); lockLinkFocus(event, d).catch(showDetailError); })
         .on('contextmenu', openSelectionMenu);
 
       const node = svg.append('g').selectAll('g')
@@ -1296,10 +1295,10 @@
         .attr('role', 'button')
         .attr('aria-label', d => `${d.label}, ${nodeDisplayValue(d)}`)
         .on('keydown', selectionKeydown)
-        .on('pointerenter', async function(event, d) { if (lockedFocusState) return; try { await ensureRenderDetails(); if (lockedFocusState || controller.current?.graph !== graph || !this.matches(':hover')) return; const focus = collectSliceFocusFromNode(d); applyFocus(focus); showFocusedNodeTip(event, d, focus); } catch (error) { tooltip.html(`<h3>Detail load failed</h3><div>${escapeHtml(error && error.message ? error.message : error)}</div>`).style('opacity', 1); } })
+        .on('pointerenter', async function(event, d) { if (lockedFocusState) return; try { await ensureRenderDetails(); if (lockedFocusState || controller.current?.graph !== graph || !this.matches(':hover')) return; const focus = collectSliceFocusFromNode(d); applyFocus(focus); showFocusedNodeTip(event, d, focus); } catch (error) { if (!lockedFocusState && this.matches(':hover')) showDetailError(error); } })
         .on('pointermove', function(event) { if (!lockedFocusState) moveTip(event); })
         .on('pointerleave', function() { if (lockedFocusState) return; clearFocus(); hideTip(); })
-        .on('click', function(event, d) { event.stopPropagation(); hideDrilldownContextMenu(); lockNodeFocus(event, d).catch(error => tooltip.html(`<h3>Detail load failed</h3><div>${escapeHtml(error && error.message ? error.message : error)}</div>`).style('opacity', 1)); })
+        .on('click', function(event, d) { event.stopPropagation(); hideDrilldownContextMenu(); lockNodeFocus(event, d).catch(showDetailError); })
         .on('contextmenu', openSelectionMenu);
 
       node.append('rect')

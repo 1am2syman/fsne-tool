@@ -10,6 +10,7 @@ const context = vm.createContext({STATUS:{groups:[]},statusSelectedGroups:()=>[]
   selection: () => Object.fromEntries(Object.entries(selections).map(([key, values]) => [key, [...values]])),
   matches: row => matches(row, selections),
 }});
+context.statusData=()=>context.STATUS;
 vm.runInContext(summarySource, context);
 vm.runInContext(template.slice(template.indexOf('function statusEvolutionFilters('), template.indexOf('const statusHierarchy=')), context);
 const summary = pairs => context.dohSummary(pairs, new Set(['< 3M']));

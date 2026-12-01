@@ -24,6 +24,8 @@ beforeEach(() => {
       selection:()=>Object.fromEntries(Object.entries(selections).filter(([,s])=>s!=null).map(([k,s])=>[k,[...s]]))},
     sum:items=>items.reduce((a,b)=>a+b,0),
   });
+  context.statusFacts=null;
+  vm.runInContext(template.slice(template.indexOf('function statusData('),template.indexOf('let statusMetricNames=')),context);
   vm.runInContext(template.slice(template.indexOf('const statusLeafKey='),template.indexOf('function setStatusView(')),context);
   vm.runInContext(template.slice(template.indexOf('function statusEvolutionFilters('),template.indexOf('const statusHierarchy=')),context);
   vm.runInContext(template.slice(template.indexOf('function dohSummary('),template.indexOf('let B,TOT,TPTS;')),context);

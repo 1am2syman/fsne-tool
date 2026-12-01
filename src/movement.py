@@ -30,7 +30,8 @@ import polars as pl
 
 from .cli import run
 from .io import EXCEL_SUFFIXES, resolve_path
-from .saved_reports import read_saved_report
+from .io import date as parse_date
+from .saved_reports import canonical_history_sources, read_saved_report
 
 BRAND = "Brand Name"
 KEY = "_key"
@@ -45,8 +46,8 @@ OUTPUT = [
     "reduction_pct",
     "remarks",
 ]
-REMARKS = ("action_plan_remarks", "action_plan")
-STATUS = ("mitigation_status_category", "mitigation_status")
+REMARKS = ("action_plan", "action_plan_remarks")
+STATUS = ("mitigation_status", "mitigation_status_category")
 
 
 def batch_key(column: str = "batch_index") -> pl.Expr:
@@ -54,8 +55,7 @@ def batch_key(column: str = "batch_index") -> pl.Expr:
     return (
         pl.col(column)
         .cast(pl.String)
-        .str.replace(r"-[^-]*$", "")
-        .str.replace(r"-[^-]*$", "")
+        .str.replace(r"-\d+(?:\.\d+)?-\d+(?:\.\d+)?$", "")
         .alias(KEY)
     )
 
@@ -76,7 +76,7 @@ def _optional(frame: pl.DataFrame, name: str) -> pl.Expr:
 def normalise(frame: pl.DataFrame) -> pl.DataFrame:
     """One schema for every saved report, whatever the column spelling."""
     return frame.select(
-        pl.col("report_date").cast(pl.String).str.slice(0, 10).str.to_date(strict=False),
+        parse_date("report_date"),
         pl.col("batch_index").cast(pl.String),
         pl.col(BRAND).cast(pl.String),
         _optional(frame, "Town").fill_null("").alias("town"),
@@ -97,13 +97,14 @@ def read_raw_reports(history_dir: str | Path) -> list[pl.DataFrame]:
     """Read each monthly record once, preferring Parquet to its Excel export."""
     root = resolve_path(history_dir)
     paths = (
-        sorted(p for p in root.rglob("*") if p.suffix.lower() in EXCEL_SUFFIXES)
+        sorted(p for p in root.rglob("*") if p.suffix.lower() in EXCEL_SUFFIXES and not p.name.startswith("~$"))
         if root.is_dir()
         else []
     )
     if not paths:
         raise FileNotFoundError(f"No saved reports in {root}")
-    return [read_saved_report(p) for p in paths]
+    return [read_saved_report(p).with_columns(parse_date("report_date"))
+            .filter(pl.col("report_date").is_in(dates)) for p, dates in canonical_history_sources(paths)]
 
 
 def read_reports(history_dir: str | Path) -> pl.DataFrame:
@@ -413,7 +414,8 @@ PARENT = "parent_code"
 
 
 def transform_parent_series(
-    history: pl.DataFrame, rsl: bool = False, **kw: object
+    history: pl.DataFrame, rsl: bool = False, *, months: int = 6,
+    stock_column: str = "total_closing_stock_bdt",
 ) -> pl.DataFrame:
     """Same monthly movement as ``transform_series`` but per (brand, parent material).
 
@@ -437,7 +439,7 @@ def transform_parent_series(
         .select(PARENT, pl.coalesce("_own", "_mode").alias("parent_desc"))
     )
     keys = (BRAND, PARENT, RSL) if rsl else (BRAND, PARENT)
-    out = transform_series(history, keys=keys, **kw)  # type: ignore[arg-type]
+    out = transform_series(history, months=months, keys=keys, stock_column=stock_column)
     return out.join(desc, on=PARENT, how="left").with_columns(
         pl.coalesce("parent_desc", PARENT).alias("parent_desc")
     )

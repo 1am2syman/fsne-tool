@@ -3457,30 +3457,33 @@ new ResizeObserver(()=>{
 
 
 /* town / brand status: one spreadsheet renderer with projections of the same facts */
+let statusFacts=null;
+function statusData(){return statusFacts||STATUS}
 let statusMetricNames=['stock-bdt','exposure-bdt','lnd-bdt'];
-let statusOpen=new Set(),statusNodes=new Map(),statusRoot=STATUS.total,statusView='town';
+let statusOpen=new Set(),statusNodes=new Map(),statusRoot=statusData().total,statusView='town';
 function indexStatus(n){statusNodes.set(n.id,n);n.kids.forEach(indexStatus)}
 indexStatus(statusRoot);
 let statusMetric=0,statusSort={k:'total',d:-1},statusFocus=null;
 const statusSortMetrics=['Stock','Exposure','LND FC'];
-const statusSortFields=[
+const statusSortFields=()=>[
   {k:'total',label:'Selected metric · Total',section:'Totals'},
   ...statusSortMetrics.map((label,metric)=>({k:'m'+metric,label:'Total '+label,metric,section:'Totals'})),
-  ...STATUS.groups.map((group,i)=>statusSortMetrics.map((label,metric)=>({k:'g'+i+'m'+metric,label:group.replace(/\s/g,'').replaceAll('-','–')+' · '+label,metric,group:i,section:group}))).reverse().flat(),
+  ...statusData().groups.map((group,i)=>statusSortMetrics.map((label,metric)=>({k:'g'+i+'m'+metric,label:group.replace(/\s/g,'').replaceAll('-','–')+' · '+label,metric,group:i,section:group}))).reverse().flat(),
   {k:'doh',label:'DOH · Latest cohort',section:'Other'},
   {k:'name',label:'Name',section:'Other'},
 ];
 function syncStatusSort(selected){
-  let field=statusSortFields.find(f=>f.k===statusSort.k);
-  if(!field||(field.group!=null&&!selected.includes(STATUS.groups[field.group]))){statusSort={k:'total',d:-1};field=statusSortFields[0]}
-  const sections=[...new Set(statusSortFields.map(f=>f.section))];
-  $('#sSort').html=sections.map(section=>`<optgroup label="${esc(section)}">${statusSortFields.filter(f=>f.section===section).map(f=>`<option value="${f.k}"${f.group!=null&&!selected.includes(STATUS.groups[f.group])?' disabled':''}>${esc(f.label)}</option>`).join('')}</optgroup>`).join('');
+  const fields=statusSortFields();
+  let field=fields.find(f=>f.k===statusSort.k);
+  if(!field||(field.group!=null&&!selected.includes(statusData().groups[field.group]))){statusSort={k:'total',d:-1};field=fields[0]}
+  const sections=[...new Set(fields.map(f=>f.section))];
+  $('#sSort').html=sections.map(section=>`<optgroup label="${esc(section)}">${fields.filter(f=>f.section===section).map(f=>`<option value="${f.k}"${f.group!=null&&!selected.includes(statusData().groups[f.group])?' disabled':''}>${esc(f.label)}</option>`).join('')}</optgroup>`).join('');
   $('#sSort').value=statusSort.k;
   const name=statusSort.k==='name',direction=name?(statusSort.d>0?'A → Z':'Z → A'):(statusSort.d>0?'Low → high':'High → low');
   const reverse=name?(statusSort.d>0?'Z → A':'A → Z'):(statusSort.d>0?'High → low':'Low → high');
   const button=$('#sSortDirection');button.textContent=direction;
   button.title=button.ariaLabel='Sort direction: '+direction+'. Reverse to '+reverse;
-  $('#sSort').title=field.label+(name?'':field.k==='doh'?' · '+SERIES.doh.date+' · days':' · '+STATUS.labels[statusEnd()]+' · '+unitLabel());
+  $('#sSort').title=field.label+(name?'':field.k==='doh'?' · '+SERIES.doh.date+' · days':' · '+statusData().labels[statusEnd()]+' · '+unitLabel());
   return field;
 }
 function statusSortValue(n,cover,field){
@@ -3494,24 +3497,24 @@ function statusSortColumn(field){
   if(field.metric!=null)return field.metric===statusMetric?(field.group==null?'total':'g'+field.group):null;
   return field.k;
 }
-const statusFilters=new FSNEFilters.Group({container:$('#sFilters'),dimensions:[...FSNEFilters.dimensions,{key:'category',label:'Stock category'}],rows:()=>statusLeaves(STATUS.total),onChange:()=>{if(!$('#doh').hidden)closeDohExplanation();drawStatus();$('#mv').hidden=true}});
-if(STATUS.categories)for(const scope of ['town','brand'])statusFilters.states.set(scope,{category:new Set(STATUS.categories.filter(c=>c!=='Incorrect stock'))});
+const statusFilters=new FSNEFilters.Group({container:$('#sFilters'),dimensions:[...FSNEFilters.dimensions,{key:'category',label:'Stock category'}],rows:()=>statusLeaves(statusData().total),onChange:()=>{if(!$('#doh').hidden)closeDohExplanation();drawStatus();$('#mv').hidden=true}});
+if(statusData().categories)for(const scope of ['town','brand'])statusFilters.states.set(scope,{category:new Set(statusData().categories.filter(c=>c!=='Incorrect stock'))});
 statusFilters.use('town');
 const statusStates=new Map(),statusRslSelections=new Map();
 const statusRslFilter=new FSNEFilters.Dropdown({container:$('#sRslFilter'),key:'rsl',label:'RSL group',
-  options:()=>STATUS.groups.map(g=>({value:g,label:g})),selection:()=>statusRslSelections.get(statusFilters.scope)??null,
+  options:()=>statusData().groups.map(g=>({value:g,label:g})),selection:()=>statusRslSelections.get(statusFilters.scope)??null,
   apply:selected=>{statusRslSelections.set(statusFilters.scope,selected);if(!$('#doh').hidden)closeDohExplanation();drawStatus();$('#mv').hidden=true}});
 /* While the scoped overlay is open, statusScope maps each JSON [town,brand,parent] key it may show to the amount the
- * chart traced for that row, and statusSnap is the saved snapshot (index into STATUS.labels) the chart node refers to. */
+ * chart traced for that row, and statusSnap is the saved snapshot (index into statusData().labels) the chart node refers to. */
 let statusScope=null,statusSnap=null,statusGroup=null,statusCategoryScope=null;
 const statusCategoryLabel=()=>{const selected=statusFilters.selection().category||statusCategoryScope;return selected?.length?selected.join(' + '):'All stock categories'};
 const statusLeafKey=(town,brand,parent)=>JSON.stringify([town,brand,String(parent)]);
 function statusSelectedGroups(){
   const selected=statusRslSelections.get(statusFilters.scope);
-  return STATUS.groups.filter(g=>selected==null||selected.has(g));
+  return statusData().groups.filter(g=>selected==null||selected.has(g));
 }
 function statusLeaves(root){
-  const leaves=STATUS.facets?STATUS.facets.filter(r=>!statusCategoryScope||statusCategoryScope.includes(r.category)).map(r=>({...r,m:root===STATUS.total_kl?r.m_kl:r.m})):root.kids.flatMap(t=>t.kids.flatMap(b=>b.kids.map(p=>({town:t.name,brand:b.name,parent:String(p.code),pdesc:p.name,m:p.m}))));
+  const leaves=statusData().facets?statusData().facets.filter(r=>!statusCategoryScope||statusCategoryScope.includes(r.category)).map(r=>({...r,m:root===statusData().total_kl?r.m_kl:r.m})):root.kids.flatMap(t=>t.kids.flatMap(b=>b.kids.map(p=>({town:t.name,brand:b.name,parent:String(p.code),pdesc:p.name,m:p.m}))));
   if(!statusScope)return leaves;
   // Category parts of a leaf share one scale, so their sum equals the traced amount.
   const totals=new Map();
@@ -3530,23 +3533,23 @@ function statusLeaves(root){
 // DOH always describes the latest saved cohort of the rows, whichever snapshot the node refers to.
 function statusPairs(){
   const pairs=SERIES.doh.pairs;
-  if(!STATUS.facets)return statusScope?pairs.filter(p=>statusScope.has(statusLeafKey(p.t,p.b,p.p))):pairs;
+  if(!statusData().facets)return statusScope?pairs.filter(p=>statusScope.has(statusLeafKey(p.t,p.b,p.p))):pairs;
   const rates=new Map(pairs.map(p=>[statusLeafKey(p.t,p.b,p.p),p.rate])),selected=new Map();
-  for(const r of STATUS.facets){
+  for(const r of statusData().facets){
     const key=statusLeafKey(r.town,r.brand,r.parent);
     if(!statusFilters.matches(r)||(statusScope&&!statusScope.has(key))||(statusCategoryScope&&!statusCategoryScope.includes(r.category)))continue;
     const latest=r.m_kl.at(-1);if(!latest)continue;
     if(!selected.has(key))selected.set(key,{t:r.town,b:r.brand,p:r.parent,rate:rates.get(key)??null,stock:{}});
     const pair=selected.get(key);
-    latest.forEach((cell,g)=>{pair.stock[STATUS.groups[g]]=(pair.stock[STATUS.groups[g]]||0)+cell[0]});
+    latest.forEach((cell,g)=>{pair.stock[statusData().groups[g]]=(pair.stock[statusData().groups[g]]||0)+cell[0]});
   }
   return [...selected.values()];
 }
 function filteredStatusTree(){
-  const source=reportUnit==='bdt'?STATUS.total:STATUS.total_kl;
-  const root={name:statusView==='town'?'All towns':'All brands',id:'total',m:source.m.map(cs=>cs?STATUS.groups.map(()=>[0,0,0]):null),kids:[]};
+  const source=reportUnit==='bdt'?statusData().total:statusData().total_kl;
+  const root={name:statusView==='town'?'All towns':'All brands',id:'total',m:source.m.map(cs=>cs?statusData().groups.map(()=>[0,0,0]):null),kids:[]};
   const nodes=new Map(),selected=new Set(statusSelectedGroups());
-  function add(n,m){m.forEach((cs,i)=>{if(!cs)return;if(!n.m[i])n.m[i]=STATUS.groups.map(()=>[0,0,0]);cs.forEach((c,g)=>{if(selected.has(STATUS.groups[g]))c.forEach((v,j)=>n.m[i][g][j]+=v)})})}
+  function add(n,m){m.forEach((cs,i)=>{if(!cs)return;if(!n.m[i])n.m[i]=statusData().groups.map(()=>[0,0,0]);cs.forEach((c,g)=>{if(selected.has(statusData().groups[g]))c.forEach((v,j)=>n.m[i][g][j]+=v)})})}
   for(const row of statusLeaves(source)){
     if(!statusFilters.matches(row))continue;
     add(root,row.m);
@@ -3555,7 +3558,7 @@ function filteredStatusTree(){
     order.forEach((key,level)=>{
       ids.push(row[key]);path.push(key==='parent'?row.pdesc:row[key]);const id=encodeURIComponent(JSON.stringify(ids));
       let n=nodes.get(id);
-      if(!n){n={id,name:path.at(-1),level,path:[...path],town:row.town,brand:row.brand,code:key==='parent'?row.parent:undefined,parentCode:row.parent,m:STATUS.labels.map(()=>null),kids:[]};nodes.set(id,n);parent.kids.push(n)}
+      if(!n){n={id,name:path.at(-1),level,path:[...path],town:row.town,brand:row.brand,code:key==='parent'?row.parent:undefined,parentCode:row.parent,m:statusData().labels.map(()=>null),kids:[]};nodes.set(id,n);parent.kids.push(n)}
       add(n,row.m);parent=n;
     });
   }
@@ -3577,7 +3580,7 @@ function setStatusView(view){
 }
 function statusEvolutionFilters(n,view){
   const selected=statusSelectedGroups(),selection=statusFilters.selection();
-  if(selected.length!==STATUS.groups.length)selection.rsl=selected.map(normalizeEvolutionRsl);
+  if(selected.length!==statusData().groups.length)selection.rsl=selected.map(normalizeEvolutionRsl);
   if(n.id==='total')return selection;
   let town,brand,parent;
   if(view==='town'){town=n.level===0?n.name:n.town;brand=n.level>=1?(n.level===1?n.name:n.brand):undefined;parent=n.code}
@@ -3589,7 +3592,7 @@ function statusDohPairs(n,view,pairs){
   return pairs.filter(p=>statusFilters.matches({town:p.t,brand:p.b,parent:p.p},'category')&&(!filters.town||filters.town.includes(p.t))&&(!filters.brand||filters.brand.includes(p.b))&&(!filters.parent||filters.parent.includes(p.p)));
 }
 const statusHierarchy=()=>statusView==='town'?'Town → Brand → Parent':statusView==='brand-town'?'Brand → Town → Parent':'Brand → Parent → Town';
-const statusEnd=()=>statusSnap!=null?statusSnap:STATUS.labels.length-1;
+const statusEnd=()=>statusSnap!=null?statusSnap:statusData().labels.length-1;
 const statusPts=n=>n.m.slice(0,statusEnd()+1).map(cs=>cs==null?null:sum(cs.map(c=>c[statusMetric])));
 const statusMetricLabel=()=>['Stock','Exposure','LND FC'][statusMetric];
 const statusLatest=n=>n.m[statusEnd()];
@@ -3603,12 +3606,12 @@ function statusSpark(n){
 }
 function statusCell(n,i){
   const c=statusLatest(n)?.[i],v=c?.[statusMetric];
-  const group=STATUS.groups[i].replace(/\s/g,''),total=statusAmount(n);
+  const group=statusData().groups[i].replace(/\s/g,'').replaceAll('–','-'),total=statusAmount(n);
   const share=v>0&&total>0?Math.min(100,Math.max(0,v/total*100)):0;
   const stockComposition=statusMetric===0&&group==='>10M',exposureComposition=statusMetric===1;
   const color=statusMetric===0?({'3M-6M':'rsl-red','6M-10M':'rsl-amber','>10M':'rsl-green'}[group]||''):'';
   const totals=statusLatest(n)?.[0]?.map((_,j)=>sum(statusLatest(n).map(values=>values[j])));
-  const info=esc(JSON.stringify({group:STATUS.groups[i],values:c??null,totals:totals??null,stockComposition,exposureComposition}));
+  const info=esc(JSON.stringify({group:statusData().groups[i],values:c??null,totals:totals??null,stockComposition,exposureComposition}));
   const main=`<span class="status-main">${v==null?'—':amount(v)}</span>`;
   if(exposureComposition){
     // Each cell is its own exposure denominator; light red exposure contains red LND, both painted as the cell background.
@@ -3648,7 +3651,7 @@ function statusName(n){
 function drawStatus(){
   statusTip.hidden=true;
   statusRoot=filteredStatusTree();statusNodes=new Map();indexStatus(statusRoot);
-  const dohPairs=statusPairs(),selected=statusSelectedGroups(),groupIndices=selected.map(g=>STATUS.groups.indexOf(g));
+  const dohPairs=statusPairs(),selected=statusSelectedGroups(),groupIndices=selected.map(g=>statusData().groups.indexOf(g));
   const field=syncStatusSort(selected),headerSort={k:statusSortColumn(field),d:statusSort.d};
   const flat=[],decorate=n=>{
     const cover=dohSummary(statusDohPairs(n,statusView,dohPairs),new Set(selected));
@@ -3665,17 +3668,17 @@ function drawStatus(){
   statusRoot.kids.slice().sort(compare).forEach(n=>visit(n));
   flat.forEach((n,i)=>{if(i%2)n.trc+=' alt'});
   const cols=[{k:'name',h:statusHierarchy().replaceAll(' → ',' / '),cls:'name',r:statusName},
-    ...groupIndices.map(i=>({k:'g'+i,h:esc(STATUS.groups[i]),num:1,cls:'rsl-cell'+(STATUS.groups[i].replace(/\s/g,'')==='>10M'?' long-rsl':''),r:n=>statusCell(n,i)})),
+    ...groupIndices.map(i=>({k:'g'+i,h:esc(statusData().groups[i]),num:1,cls:'rsl-cell'+(statusData().groups[i].replace(/\s/g,'')==='>10M'?' long-rsl':''),r:n=>statusCell(n,i)})),
     {k:'total',h:'Total ('+unitLabel()+')',num:1,r:n=>n.total==null?'—':amount(n.total)},
     {k:'spark',h:statusMetricLabel()+' trend',ctr:1,nosort:1,cls:'hmc sp',r:statusSpark},
     {k:'doh',h:'DOH (days)',help:'doh',num:1,r:statusDohCell},
-    {k:'now',h:(statusEnd()?STATUS.labels[0].split(' ')[0]+'→':'')+STATUS.labels[statusEnd()].split(' ')[0]+' ('+unitLabel()+')',num:1,nosort:1,r:n=>{const p=statusPts(n);if(p.length<2)return `<b style="font-weight:600">${p[0]==null?'—':amount(p[0],1)}</b>`;return `${p[0]==null?'—':amount(p[0],1)} → <b style="font-weight:600">${p.at(-1)==null?'—':amount(p.at(-1),1)}</b>`}}];
+    {k:'now',h:(statusEnd()?statusData().labels[0].split(' ')[0]+'→':'')+statusData().labels[statusEnd()].split(' ')[0]+' ('+unitLabel()+')',num:1,nosort:1,r:n=>{const p=statusPts(n);if(p.length<2)return `<b style="font-weight:600">${p[0]==null?'—':amount(p[0],1)}</b>`;return `${p[0]==null?'—':amount(p[0],1)} → <b style="font-weight:600">${p.at(-1)==null?'—':amount(p.at(-1),1)}</b>`}}];
   const all=row(statusRoot),foot=[all.name,...groupIndices.map(i=>statusCell(all,i)),amount(statusAmount(all)),statusSpark(all),statusDohCell(all),cols.at(-1).r(all)];
-  table({t:'#sT',cols,rows:flat,sort:headerSort,groups:[{span:1,label:statusHierarchy()}, {span:selected.length+1,label:STATUS.labels[statusEnd()]+' · '+statusMetricNames[statusMetric]+' · '+unitLabel()},{span:3,label:statusMetricLabel()+' overview'}],
+  table({t:'#sT',cols,rows:flat,sort:headerSort,groups:[{span:1,label:statusHierarchy()}, {span:selected.length+1,label:statusData().labels[statusEnd()]+' · '+statusMetricNames[statusMetric]+' · '+unitLabel()},{span:3,label:statusMetricLabel()+' overview'}],
     onSort:k=>{const key=k.startsWith('g')?k+'m'+statusMetric:k;statusSort={k:key,d:headerSort.k===k?-statusSort.d:k==='name'?1:-1};drawStatus()},foot,
     onSelect:(n,c)=>cols[c].k==='doh'?openStatusDoh(n,$('#sT').closest('.tw')):openStatusChart(n),emptyMsg:'No records match the selected filters. Clear a filter to see more records.'});
   if(!statusScope&&statusSnap==null){
-    const date=new Date('1 '+STATUS.labels.at(-1)+' UTC');date.setUTCMonth(date.getUTCMonth()+1,0);
+    const date=new Date('1 '+statusData().labels.at(-1)+' UTC');date.setUTCMonth(date.getUTCMonth()+1,0);
     // Closing stock uses the RSL lens so Good stock and Unclassified remain included.
     const lens=['rsl','exposure','lnd'][statusMetric];
     const specs=[...selected.map((g,i)=>({column:i+1,lens,scope:n=>({filters:{...statusEvolutionFilters(n,statusView),rsl:[normalizeEvolutionRsl(g)]},asOf:date.toISOString().slice(0,10),label:n.name+' · '+g})})),
@@ -3704,22 +3707,22 @@ function openStatusChart(n){
   let g='';
   for(let j=0;j<=Math.round(top/step);j++){const v=j*step;g+=`<line x1="${L}" x2="${W-R}" y1="${Y(v)}" y2="${Y(v)}" style="stroke:var(--line)" stroke-dasharray="3 4"/><text x="${L-10}" y="${Y(v)+4}" text-anchor="end" style="fill:var(--ink3);font:11px var(--mono)">${amount(v)}</text>`}
   g+=`<text x="${L}" y="14" style="fill:var(--ink3);font:500 11px var(--font)">${statusMetricNames[statusMetric]} (${unitLabel()})</text>`;
-  const selected=statusSelectedGroups(),groupIndices=selected.map(group=>STATUS.groups.indexOf(group));
+  const selected=statusSelectedGroups(),groupIndices=selected.map(group=>statusData().groups.indexOf(group));
   groupIndices.forEach(j=>{
-    const group=STATUS.groups[j],lower=i=>sum(cs[i].slice(0,j).map(v=>v[statusMetric])),upper=i=>lower(i)+cs[i][j][statusMetric];
+    const group=statusData().groups[j],lower=i=>sum(cs[i].slice(0,j).map(v=>v[statusMetric])),upper=i=>lower(i)+cs[i][j][statusMetric];
     let run=[];const flush=()=>{if(!run.length)return;const color=statusColors[j%statusColors.length];
       if(run.length===1){const i=run[0];g+=`<rect x="${X(i)-3}" y="${Y(upper(i))}" width="6" height="${Math.max(0,Y(lower(i))-Y(upper(i)))}" style="fill:${color};fill-opacity:.7"/>`}
       else g+=`<path data-area="${esc(group)}" d="${overviewArea(run,i=>[lower(i),upper(i)],X,Y)}" style="fill:${color};fill-opacity:.65;stroke:${color};stroke-width:1"><title>${esc(group)}</title></path>`;
       run=[]};
     cs.forEach((c,i)=>{if(c==null)flush();else run.push(i)});flush();
   });
-  cs.forEach((c,i)=>{const x=X(i),step=N>1?(W-L-R)/(N-1):W-L-R,title=c?`${STATUS.labels[i]} · Total ${amount(totals[i])} ${unitLabel()}\n`+groupIndices.map(j=>`${STATUS.groups[j]}: ${amount(c[j][statusMetric])} ${unitLabel()}`).join('\n'):`${STATUS.labels[i]} · No saved stock for this row`;
-    g+=`<g data-status-month="${i}" tabindex="0" role="button" aria-label="${esc(title)}" style="cursor:pointer"><rect x="${Math.max(L,x-step/2)}" y="${T}" width="${step/2+(i&&i<N-1?step/2:N===1?step/2:0)}" height="${ph}" fill="transparent"><title>${esc(title)}</title></rect><text x="${x}" y="${H-20}" text-anchor="middle" style="fill:var(--ink2);font:500 12px var(--font)">${STATUS.labels[i].split(' ')[0]}</text></g>`;
+  cs.forEach((c,i)=>{const x=X(i),step=N>1?(W-L-R)/(N-1):W-L-R,title=c?`${statusData().labels[i]} · Total ${amount(totals[i])} ${unitLabel()}\n`+groupIndices.map(j=>`${statusData().groups[j]}: ${amount(c[j][statusMetric])} ${unitLabel()}`).join('\n'):`${statusData().labels[i]} · No saved stock for this row`;
+    g+=`<g data-status-month="${i}" tabindex="0" role="button" aria-label="${esc(title)}" style="cursor:pointer"><rect x="${Math.max(L,x-step/2)}" y="${T}" width="${step/2+(i&&i<N-1?step/2:N===1?step/2:0)}" height="${ph}" fill="transparent"><title>${esc(title)}</title></rect><text x="${x}" y="${H-20}" text-anchor="middle" style="fill:var(--ink2);font:500 12px var(--font)">${statusData().labels[i].split(' ')[0]}</text></g>`;
   });
   $('#mvTitle').textContent=(n.path||[n.town,n.brand,n.name].filter(Boolean)).join(' · ');
-  $('#mvSub').textContent=`${STATUS.labels[0]}${N>1?' → '+STATUS.labels[N-1]:''} · ${statusMetricNames[statusMetric]} stacked by RSL group${n.code?' · parent '+n.code:''}`;
+  $('#mvSub').textContent=`${statusData().labels[0]}${N>1?' → '+statusData().labels[N-1]:''} · ${statusMetricNames[statusMetric]} stacked by RSL group${n.code?' · parent '+n.code:''}`;
   $('#mvBody').html=`<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:100%;stroke:none" role="img" aria-label="Monthly ${statusMetricNames[statusMetric]} stacked by RSL group">${g}</svg>`;
-  function monthInfo(i){$('#mvFoot').html=`<div class="legend" style="flex-wrap:wrap">${groupIndices.map(j=>`<span><i style="background:${statusColors[j%statusColors.length]}"></i>${esc(STATUS.groups[j])}${cs[i]?' · '+amount(cs[i][j][statusMetric]):''}</span>`).join('')}</div><span class="mono">${STATUS.labels[i]} · ${totals[i]==null?'No saved stock':amount(totals[i])+' '+unitLabel()}</span>`}
+  function monthInfo(i){$('#mvFoot').html=`<div class="legend" style="flex-wrap:wrap">${groupIndices.map(j=>`<span><i style="background:${statusColors[j%statusColors.length]}"></i>${esc(statusData().groups[j])}${cs[i]?' · '+amount(cs[i][j][statusMetric]):''}</span>`).join('')}</div><span class="mono">${statusData().labels[i]} · ${totals[i]==null?'No saved stock':amount(totals[i])+' '+unitLabel()}</span>`}
   monthInfo(N-1);
   $$('#mvBody [data-status-month]').forEach(el=>{el.onmouseenter=()=>monthInfo(+el.dataset.statusMonth);el.onclick=()=>monthInfo(+el.dataset.statusMonth);el.onfocus=()=>monthInfo(+el.dataset.statusMonth)});
   $('#mv').hidden=false;$('#mvClose').focus();
@@ -3733,11 +3736,12 @@ FSNEQuick.attach('#sT',{group:statusFilters,sheetState:()=>SHEETS['#sT'],tree:tr
 const SCOPE_MODALS=['#mv','#doh','#help'],SCOPE_METRIC={exposure:1,lnd:2,stock:0,rsl:0,cohort:1};
 const SCOPE_ORDERS='<option value="town">Brand → Town → Parent</option><option value="parent">Brand → Parent → Town</option><option value="town-first">Town → Brand → Parent</option>';
 let statusSaved=null,scopeHomes=[],scopeActive=null,scopeOpener=null;
-function openStatusScope({leaves=null,lens,metric,snapshot,group=null,note,categories=null,order='parent',filters=null,rsl=null,expandFirst=false}){
+function openStatusScope({leaves=null,lens,metric,snapshot,group=null,note,categories=null,order='parent',filters=null,rsl=null,expandFirst=false,facts=null}){
   const orderEl=$('#sOrder');
   if(!statusSaved){
     statusSaved={view:statusView,metric:statusMetric,sort:statusSort,open:statusOpen,states:new Map(statusStates),filterStates:statusFilters.states,filterScope:statusFilters.scope,order:orderEl.value,orderHtml:orderEl.innerHTML,orderHidden:orderEl.hidden,hidden:$('#r-status').hidden};
   }
+  statusFacts=facts;
   statusSnap=snapshot;statusGroup=group;statusCategoryScope=categories?.length?categories:null;
   if(leaves){
     statusScope=new Map();
@@ -3766,7 +3770,7 @@ function openStatusScope({leaves=null,lens,metric,snapshot,group=null,note,categ
 }
 function closeStatusScope(){
   const saved=statusSaved;if(!saved)return;
-  statusSaved=null;statusScope=null;statusSnap=null;statusGroup=null;statusCategoryScope=null;
+  statusSaved=null;statusFacts=null;statusScope=null;statusSnap=null;statusGroup=null;statusCategoryScope=null;
   statusRslSelections.delete('scoped');
   statusFilters.histories.delete('scoped');
   statusStates.clear();saved.states.forEach((v,k)=>statusStates.set(k,v));
@@ -3790,13 +3794,14 @@ function showScopedData(request){
   const dialog=$('#scopeDialog'),page=$('#r-status');
   if(!dialog.open&&(statusSaved||scopeHomes.length))closeScopedData();
   if(dialog.open)return;
+  const data=request.facts||STATUS;
   let snapshot=request.snapshotIndex;
   if(snapshot==null){
     const when=new Date(request.snapshot+'T00:00:00Z');
-    snapshot=STATUS.labels.findIndex(l=>{const d=new Date('1 '+l+' UTC');return d.getUTCFullYear()===when.getUTCFullYear()&&d.getUTCMonth()===when.getUTCMonth()});
+    snapshot=data.labels.findIndex(l=>{const d=new Date('1 '+l+' UTC');return d.getUTCFullYear()===when.getUTCFullYear()&&d.getUTCMonth()===when.getUTCMonth()});
     if(snapshot<0){toast('No saved stock snapshot for '+when.toLocaleString('en-US',{month:'long',year:'numeric',timeZone:'UTC'}));return}
   }
-  const groupIndex=request.group==null?-1:STATUS.groups.findIndex(g=>normalizeEvolutionRsl(g)===request.group);
+  const groupIndex=request.group==null?-1:data.groups.findIndex(g=>normalizeEvolutionRsl(g)===request.group);
   const resolved={...request,snapshot,group:groupIndex<0?null:groupIndex,order:request.order||(request.leaves?'parent':'town')};
   scopeOpener=captureOverviewReturn(request.opener);
   const homeOf=el=>{const mark=document.createComment('scope home');el.before(mark);return {el,mark}};
@@ -3809,7 +3814,7 @@ function showScopedData(request){
   let note=resolved.note;
   if(!note){
     const categoryNote=resolved.categories?.length?' · '+resolved.categories.join(' + '):'';
-    note=`${resolved.scope}${categoryNote} · ${STATUS.labels[snapshot]} snapshot · ${resolved.leaves.length.toLocaleString('en-US')} brand · parent · town rows · each row shows only the part of its stock traced to this selection`;
+    note=`${resolved.scope}${categoryNote} · ${data.labels[snapshot]} snapshot · ${(resolved.leaves?.length||data.facets?.length||0).toLocaleString('en-US')} brand · parent · town rows · each row shows only the part of its stock traced to this selection`;
   }
   $('#scopeDialogScope').textContent=note;
   syncScopeDialogControls(resolved);

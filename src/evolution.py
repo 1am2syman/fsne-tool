@@ -32,7 +32,13 @@ from pathlib import Path
 import polars as pl
 
 from .io import EXCEL_SUFFIXES, resolve_path
-from .saved_reports import publication_scope, read_saved_report
+from .io import date as parse_date
+from .movement import batch_key
+from .saved_reports import (
+    canonical_history_sources,
+    publication_scope,
+    read_saved_report,
+)
 from .stock_categories import CATEGORIES as STOCK_CATEGORIES
 from .stock_categories import category
 
@@ -57,7 +63,8 @@ EXITS = {
     "resolved": ("Resolved/Reduced", "#00a896", 91),
     "sec_sales": ("Sec Sales", "#00A896", 91),
     "sales_unavailable": ("Sales unavailable", "#94A3B8", 91.5),
-    "rotated_adjusted": ("Rotated/Adjusted", "#64748B", 92),
+    "rotated_adjusted": ("Other/unattributed reduction", "#64748B", 92),
+    "scope_exit": ("Left selected scope", "#7c6f9b", 93),
 }
 ADDED_COLOR = "#eb5757"
 HUB_COLOR = "#23395d"
@@ -72,7 +79,7 @@ LENSES = [
 LENS_BY_ID = {lens["id"]: lens for lens in LENSES}
 UNITS = {"bdt": {"div": CR, "label": "Cr", "title": "Cr BDT", "scale": 1.0}, "kl": {"div": 1000.0, "label": "KL", "title": "KL", "scale": 1000.0}}
 
-SCHEMA = 17
+SCHEMA = 21
 MAX_SELECTION_DEPTH = 32
 FILTER_KEYS = ("town", "parent", "material", "brand", "rsl", "category")
 MIN_LINK = 0.5  # a link below half a BDT (or half a litre) is rounding noise; the cut is made after summing the link
@@ -104,8 +111,8 @@ def _number(frame: pl.DataFrame, name: str) -> pl.Expr:
 
 def _normalise(frame: pl.DataFrame) -> pl.DataFrame:
     return frame.select(
-        pl.col("report_date").cast(pl.String).str.slice(0, 10).str.to_date(strict=False).alias("date"),
-        pl.col("batch_index").cast(pl.String).str.strip_chars().alias("batch"),
+        parse_date("report_date").alias("date"),
+        batch_key().str.strip_chars().alias("batch"),
         _text(frame, ("Brand Name",)).fill_null("Unknown brand").alias("brand"),
         _text(frame, ("Town",)).fill_null("Unknown town").alias("town"),
         _text(frame, ("parent_material_code",)).fill_null("Unknown parent").alias("parent"),
@@ -114,8 +121,8 @@ def _normalise(frame: pl.DataFrame) -> pl.DataFrame:
         _text(frame, ("Batch code",)).fill_null("").alias("batch_code"),
         _text(frame, ("rsl_group",)).alias("rsl_text"),
         pl.col("rsl_days").cast(pl.Float64, strict=False).alias("rsl_days") if "rsl_days" in frame.columns else pl.lit(None, dtype=pl.Float64).alias("rsl_days"),
-        _text(frame, ("mitigation_status_category", "mitigation_status")).alias("status"),
-        _text(frame, ("action_plan_remarks", "action_plan")).fill_null("").alias("remarks"),
+        _text(frame, ("mitigation_status", "mitigation_status_category")).alias("status"),
+        _text(frame, ("action_plan", "action_plan_remarks")).fill_null("").alias("remarks"),
         *[_number(frame, n) for n in _NUMBERS],
     )
 
@@ -129,26 +136,29 @@ def history_files(history_dir: str | Path) -> list[Path]:
 
 def _stat_key(path: Path) -> str:
     st = path.stat()
-    return f"{path.name}:{st.st_size}:{st.st_mtime_ns}"
+    return f"{path.resolve()}:{st.st_size}:{st.st_mtime_ns}"
+
+
+def authoritative_history_files(history_dir: str | Path) -> list[Path]:
+    """The exact saved inputs consumed by both loading and cache identity."""
+    return [p.with_suffix(".parquet") if p.with_suffix(".parquet").is_file() else p for p in history_files(history_dir)]
 
 
 def load_history(history_dir: str | Path, cache_dir: Path | None = None) -> pl.DataFrame:
     """Normalised rows of every saved report. Each workbook is parsed once and cached as parquet."""
-    paths = history_files(history_dir)
+    paths = authoritative_history_files(history_dir)
     if not paths:
         raise FileNotFoundError(f"No saved reports in {history_dir}")
     cache = cache_dir or _cache_dir()
     with publication_scope():
         cache.mkdir(parents=True, exist_ok=True)
     frames = []
-    for path in paths:
-        if path.with_suffix(".parquet").is_file():
-            path = path.with_suffix(".parquet")
+    for path, dates in canonical_history_sources(paths):
         digest = hashlib.blake2b(f"{SCHEMA}:{path.resolve()}:{_stat_key(path)}".encode(), digest_size=10).hexdigest()
         owner = hashlib.blake2b(str(path.resolve()).encode(), digest_size=6).hexdigest()
         target = cache / f"{owner}-{path.stem}-{digest}.parquet"
         if target.exists():
-            frames.append(pl.read_parquet(target))
+            frames.append(pl.read_parquet(target).filter(pl.col("date").is_in(dates)))
             continue
         frame = _normalise(read_saved_report(path))
         tmp = target.with_suffix(f".{os.getpid()}.tmp")
@@ -162,13 +172,12 @@ def load_history(history_dir: str | Path, cache_dir: Path | None = None) -> pl.D
                             stale.unlink(missing_ok=True)
         finally:
             tmp.unlink(missing_ok=True)
-        frames.append(frame)
+        frames.append(frame.filter(pl.col("date").is_in(dates)))
     for old in cache.glob("*.parquet"):  # this module's own files from before the per-path prefix: <report stem>-<20 hex>.parquet
         if re.fullmatch(r"\d{4}_\d{2}_\d{2}-[0-9a-f]{20}\.parquet", old.name):
             with publication_scope(), contextlib.suppress(FileNotFoundError, PermissionError):
                 old.unlink(missing_ok=True)
-    history = pl.concat(frames, how="vertical_relaxed").filter(pl.col("date").is_not_null() & (pl.col("batch") != ""))
-    return history
+    return pl.concat(frames, how="vertical_relaxed").filter(pl.col("date").is_not_null() & (pl.col("batch") != ""))
 
 
 def load_sales(data_dir: str | Path | None) -> pl.DataFrame | None:
@@ -217,7 +226,7 @@ def _rsl_bucket() -> pl.Expr:
 
 def _mitigation() -> pl.Expr:
     """Mitigation category id; 'good_stock', 'blended' (sales push and rotation, split 50/50) or null."""
-    status = pl.col("status").fill_null("").str.to_lowercase()
+    status = category(pl.col("status"))
     remark = pl.col("remarks").fill_null("").str.strip_chars().str.to_lowercase()
     sales = remark.str.contains("sales push", literal=True) | remark.str.replace_all(" ", "").str.contains("salespush", literal=True)
     rotation = remark.str.contains("rotation", literal=True) | remark.str.contains("rotate", literal=True)
@@ -228,11 +237,10 @@ def _mitigation() -> pl.Expr:
         .otherwise(pl.lit("strategic_misc"))
     )
     return (
-        pl.when(status == "").then(None)
-        .when(status.str.contains("good", literal=True)).then(pl.lit("good_stock"))
-        .when(status.str.contains("not actionable", literal=True)).then(pl.lit("not_actionable"))
-        .when(status.str.contains("actionable", literal=True)).then(action)
-        .when(status.str.contains("incorrect", literal=True)).then(pl.lit("incorrect_stock"))
+        pl.when(status == "Good stock").then(pl.lit("good_stock"))
+        .when(status == "Non actionable").then(pl.lit("not_actionable"))
+        .when(status == "Actionable").then(action)
+        .when(status == "Incorrect stock").then(pl.lit("incorrect_stock"))
         .otherwise(None)
     )
 
@@ -241,12 +249,14 @@ class Prepared:
     """History rows with batch and month indexes, classification and the report-date calendar."""
 
     def __init__(self, history: pl.DataFrame, sales: pl.DataFrame | None):
+        self.history = history
+        history = history.filter(pl.col("date") == pl.col("date").max().over(pl.col("date").dt.truncate("1mo")))
         self.dates: list[dt.date] = sorted(history["date"].unique().to_list())
         index = {d: i for i, d in enumerate(self.dates)}
-        batches = history.select("batch").unique().sort("batch").with_row_index("b").with_columns(pl.col("b").cast(pl.Int64))
+        batches = history.select("batch", "town", "material_code").unique().sort("batch", "town", "material_code").with_row_index("b").with_columns(pl.col("b").cast(pl.Int64))
         self.batches = batches
         self.frame = (
-            history.join(batches, on="batch")
+            history.join(batches, on=["batch", "town", "material_code"])
             .with_columns(
                 pl.col("date").replace_strict(index, return_dtype=pl.Int64).alias("j"),
                 _rsl_bucket().alias("rsl"),
@@ -254,6 +264,7 @@ class Prepared:
                 category(pl.col("status")),
             )
         )
+        self.reference = self.frame
         self.sales = sales
         self.sales_months = set(sales["ym"].unique().to_list()) if sales is not None else set()
         rate = (
@@ -264,9 +275,12 @@ class Prepared:
 
     def scoped(self, filters: dict[str, list[str]], as_of: dt.date | None = None) -> Prepared:
         """Match each snapshot's rows, preserving batch ids and the calendar through the report date."""
-        scoped = copy.copy(self)
+        base = self
+        if as_of is not None and any(d > as_of and d.replace(day=1) == as_of.replace(day=1) for d in self.dates):
+            base = Prepared(self.history.filter(pl.col("date") <= as_of), self.sales)
+        scoped = copy.copy(base)
         if as_of is not None:
-            scoped.dates = [date for date in self.dates if date <= as_of]
+            scoped.dates = [date for date in base.dates if date <= as_of]
             scoped.frame = scoped.frame.filter(pl.col("date") <= as_of)
         for name, values in filters.items():
             scoped.frame = scoped.frame.filter(pl.col("material_code" if name == "material" else name).is_in(values))
@@ -312,6 +326,8 @@ def _category_rows(prep: Prepared, lens: dict, unit: str) -> tuple[pl.DataFrame,
     column = f"{lens['base']}_{unit}"
     f = prep.frame.with_columns(pl.col(column).alias("v"))
     excluded = []
+    if lens["id"] == "stock" and not lens["rsl"]:
+        return _group_history(_history_rows(prep, lens, unit), False), [{} for _ in range(prep.months)]
     if lens["rsl"]:
         long = f.filter(pl.col("v") > EPS).with_columns(("rsl:" + pl.col("rsl")).alias("cat"))
         long = long.group_by("j", "b", "cat").agg(pl.col("v").sum())
@@ -378,12 +394,34 @@ def build_lens(prep: Prepared, lens: dict, unit: str) -> dict:
     return payload
 
 
+def _scope_fractions(prep: Prepared, lens: dict, unit: str, wide: pl.DataFrame) -> pl.DataFrame:
+    """Fraction of scoped growth/reduction caused by membership rather than measure change."""
+    measure = f"{lens['base']}_{unit}"
+    raw = prep.reference.filter(pl.col("j") < prep.months).group_by("b", "j").agg(pl.col(measure).sum().alias("v"))
+    full = _wide_totals(raw, prep.months).select("b", *[pl.col(f"T{j}").alias(f"F{j}") for j in range(prep.months)])
+    joined = wide.join(full, on="b", how="left").fill_null(0)
+    parts = []
+    for j in range(prep.months):
+        growth = pl.col(f"T{j}") if not j else (pl.col(f"T{j}") - pl.col(f"T{j-1}")).clip(lower_bound=0)
+        full_growth = pl.col(f"F{j}") if not j else (pl.col(f"F{j}") - pl.col(f"F{j-1}")).clip(lower_bound=0)
+        reduction = (pl.col(f"T{j}") - pl.col(f"T{j+1}")).clip(lower_bound=0) if j+1 < prep.months else pl.lit(0.0)
+        full_reduction = (pl.col(f"F{j}") - pl.col(f"F{j+1}")).clip(lower_bound=0) if j+1 < prep.months else pl.lit(0.0)
+        parts.append(joined.select("b", pl.lit(j, dtype=pl.Int64).alias("j"),
+                     ((growth-full_growth).clip(lower_bound=0)/growth.clip(lower_bound=EPS)).alias("entry_scope"),
+                     ((reduction-full_reduction).clip(lower_bound=0)/reduction.clip(lower_bound=EPS)).alias("exit_scope")))
+    result = pl.concat(parts)
+    if lens["key"].startswith("selected_"):
+        result = result.with_columns(pl.lit(0.0).alias("entry_scope"), pl.lit(0.0).alias("exit_scope"))
+    return result
+
+
 def _flow_rows(prep: Prepared, lens: dict, unit: str, long: pl.DataFrame) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame]:
     """Unrounded flow quantities shared by the overview and exact selection resolver."""
     months = prep.months
     scale = UNITS[unit]["scale"]
     wide = _wide_totals(long, months)
     layers = _layers(wide, months)
+    scope_fractions = _scope_fractions(prep, lens, unit, wide)
     entries = layers.filter(pl.col("e") == pl.col("j")).select("b", "e").sort("b", "e").with_row_index("lid").with_columns(pl.col("lid").cast(pl.Int64))
     layers = layers.join(entries, on=["b", "e"])
     share = long.with_columns((pl.col("v") / pl.col("v").sum().over("b", "j")).alias("share")).select("b", "j", "cat", "share")
@@ -406,10 +444,17 @@ def _flow_rows(prep: Prepared, lens: dict, unit: str, long: pl.DataFrame) -> tup
     link_parts.append(
         moving.select("lid", node("category", pl.col("j"), pl.col("cat")).alias("s"), node("month", pl.col("j") + 1).alias("t"), (pl.col("alive") * pl.col("keep") * pl.col("share")).alias("val"))
     )
-    added = layers.filter((pl.col("e") == pl.col("j")) & (pl.col("e") > 0))
-    link_parts.append(added.select("lid", pl.format("outcome:M{}:added", pl.col("e")).alias("s"), node("month", pl.col("e")).alias("t"), pl.col("alive").alias("val")))
+    added = layers.filter((pl.col("e") == pl.col("j")) & (pl.col("e") > 0)).join(scope_fractions, on=["b", "j"])
+    added = pl.concat([
+        added.with_columns(pl.lit(kind).alias("origin"), (pl.col("alive") * fraction).alias("alive"))
+        for kind, fraction in (("added", 1-pl.col("entry_scope")), ("scope_entry", pl.col("entry_scope")))
+    ]).filter(pl.col("alive") > EPS)
+    link_parts.append(added.select("lid", pl.format("outcome:M{}:{}", pl.col("e"), pl.col("origin")).alias("s"), node("month", pl.col("e")).alias("t"), pl.col("alive").alias("val")))
 
     exits = moving.select("lid", "b", "j", "cat", (pl.col("alive") * (1 - pl.col("keep")) * pl.col("share")).alias("val")).filter(pl.col("val") > EPS)
+    exits = exits.join(scope_fractions, on=["b", "j"])
+    link_parts.append(exits.select("lid", node("category", pl.col("j"), pl.col("cat")).alias("s"), node("outcome", pl.col("j"), pl.lit("scope_exit")).alias("t"), (pl.col("val") * pl.col("exit_scope")).alias("val")))
+    exits = exits.with_columns(pl.col("val") * (1-pl.col("exit_scope")))
     if lens["split"]:
         exits = _split_exits(prep, wide, exits, unit)
         for kind in ("sec_sales", "rotated_adjusted", "sales_unavailable"):
@@ -428,7 +473,7 @@ def _flow_rows(prep: Prepared, lens: dict, unit: str, long: pl.DataFrame) -> tup
         "lid", "junction", "s", node("category", pl.col("j") + 1, pl.col("dcat")).alias("t"), (pl.col("carry") * pl.col("share_src") * pl.col("share_dst")).alias("val"),
     )
     added_tr = added.join(share.rename({"cat": "dcat", "share": "share_dst"}), on=["b", "j"]).select(
-        "lid", node("month", pl.col("e")).alias("junction"), pl.format("outcome:M{}:added", pl.col("e")).alias("s"), node("category", pl.col("e"), pl.col("dcat")).alias("t"), (pl.col("alive") * pl.col("share_dst")).alias("val"),
+        "lid", node("month", pl.col("e")).alias("junction"), pl.format("outcome:M{}:{}", pl.col("e"), pl.col("origin")).alias("s"), node("category", pl.col("e"), pl.col("dcat")).alias("t"), (pl.col("alive") * pl.col("share_dst")).alias("val"),
     )
     # the first month has no earlier month, so its opening stock is its own source (keeps every month hub covered)
     opening_tr = x.filter(pl.col("j") == 0).select(
@@ -479,7 +524,7 @@ def _group_history(history: pl.DataFrame, rsl: bool) -> pl.DataFrame:
     return history.select("b", "j", cat.alias("cat"), "v").group_by("b", "j", "cat").agg(pl.col("v").sum())
 
 
-def _selection_rows(prep: Prepared, lens: dict, unit: str, step: dict, long: pl.DataFrame) -> tuple[pl.DataFrame, int, str, str]:
+def _selection_rows(prep: Prepared, lens: dict, unit: str, step: dict, long: pl.DataFrame, *, allow_objects: bool = False) -> tuple[pl.DataFrame, int, str, str]:
     """Resolve a visible node/band against unrounded source flows, never the hover lists."""
     if long.is_empty():
         raise InvalidFilter("The selection has no stock in this report scope")
@@ -488,14 +533,33 @@ def _selection_rows(prep: Prepared, lens: dict, unit: str, step: dict, long: pl.
     target = step.get("target")
     mode = "present"
     if target is None:
-        if not re.fullmatch(r"category:M\d+:.+", source):
+        if not allow_objects and not source.startswith("category:"):
             raise InvalidFilter("Choose a category, RSL group or flow band")
-        selected = links.filter(pl.col("t") == source)
+        if not re.fullmatch(r"(?:category:M\d+:.+|month:M\d+|outcome:M\d+:.+)", source):
+            raise InvalidFilter("Choose a category, RSL group or flow band")
+        if source.startswith("month:"):
+            selected = links.filter(pl.col("s") == source)
+        elif source.endswith((":added", ":scope_entry")):
+            selected = links.filter(pl.col("s") == source)
+            mode = "added"
+        else:
+            selected = links.filter(pl.col("t") == source)
+            if source.startswith("outcome:"):
+                mode = "exited"
+        if step.get("hide10") and lens["rsl"]:
+            if mode == "added":
+                selected = transitions.filter((pl.col("s") == source) & ~pl.col("t").str.ends_with(":rsl:>10M"))
+            elif mode == "exited":
+                selected = selected.filter(~pl.col("s").str.ends_with(":rsl:>10M"))
+            else:
+                selected = selected.filter(~pl.col("t").str.ends_with(":rsl:>10M"))
         anchor_id = source
+        if mode == "added":
+            anchor_id = f"month:M{int(source.split(':')[1][1:]) + 1}"
     else:
         selected = links.filter((pl.col("s") == source) & (pl.col("t") == target))
         anchor_id = source
-        if source.startswith("outcome:") and source.endswith(":added") and target.startswith("month:"):
+        if source.startswith("outcome:") and source.endswith((":added", ":scope_entry")) and target.startswith("month:"):
             mode, anchor_id = "added", target
         elif source.startswith("category:"):
             mode = "carried" if target.startswith("month:") else "exited"
@@ -510,6 +574,10 @@ def _selection_rows(prep: Prepared, lens: dict, unit: str, step: dict, long: pl.
     if selected.is_empty() or selected["val"].sum() < MIN_LINK:
         raise InvalidFilter("This category or band is not present in the selected report scope")
     anchor = int(anchor_id.split(":")[1][1:]) - 1
+    if source.endswith(":scope_entry"):
+        mode = "scope_enter"
+    if source.endswith(":scope_exit") or (target or "").endswith(":scope_exit"):
+        mode = "scope_left"
     amounts = selected.join(attrs.select("lid", "b"), on="lid").group_by("b").agg((pl.col("val").sum() / UNITS[unit]["scale"]).alias("selected"))
     category_id = source if source.startswith("category:") else target or ""
     category = category_id.split(":", 2)[-1]
@@ -538,17 +606,20 @@ def _allocate_selection(raw: pl.DataFrame, source_long: pl.DataFrame, amounts: p
     fraction = pl.col("selected") / pl.col("total")
     if mode == "added":
         growth = (pl.col("total") - pl.col("previous")).clip(lower_bound=0.0)
-        scope_growth = (pl.col("scope_total") - pl.col("scope_previous")).clip(lower_bound=EPS)
-        new_share = (growth / scope_growth).clip(0.0, 1.0)
-        fraction = pl.when(pl.col("e") == anchor).then(pl.col("selected") * new_share / growth.clip(lower_bound=EPS)).otherwise(
-            pl.col("selected") * (1 - new_share) / (pl.col("total") - growth).clip(lower_bound=EPS))
+        fraction = pl.when(pl.col("e") == anchor).then(pl.col("selected") / growth.clip(lower_bound=EPS)).otherwise(0.0)
+    if mode == "scope_enter":
+        growth = (pl.col("total") - pl.col("previous")).clip(lower_bound=0)
+        carried = pl.col("total") - growth
+        # A report category bound may hide the batch before entry. Its newly
+        # visible layer still belongs to this scope entry, rather than receipts.
+        fraction = pl.when(pl.col("e") < anchor).then(
+            pl.min_horizontal("selected", carried) / carried.clip(lower_bound=EPS)
+        ).otherwise((pl.col("selected") - carried).clip(lower_bound=0) / growth.clip(lower_bound=EPS))
     survival = pl.col("keep")
-    if mode == "carried":
+    if mode in {"carried", "scope_left"}:
         survival = pl.lit(1.0)
     elif mode == "exited":
-        real_exit = pl.col("total") * (1 - pl.col("keep"))
-        scope_exit = (pl.col("scope_total") * (1 - pl.col("scope_keep"))).clip(lower_bound=EPS)
-        survival = 1 - (real_exit / scope_exit).clip(0.0, 1.0)
+        survival = pl.lit(0.0)
     allocation = pools.with_columns((pl.col("anchor_alive") * fraction).alias("allocation"), survival.alias("survival")).select(
         "b", "e", "allocation", "survival", (pl.col("anchor_alive") * pl.col("keep")).alias("next_alive"))
     chosen = layers.join(allocation, on=["b", "e"]).with_columns(
@@ -570,7 +641,9 @@ def _condition_history(history: pl.DataFrame, lens: dict, step: dict, anchor: in
         keep = keep & ((pl.col("j") != anchor) | matches)
     if anchor_rsl:
         keep = keep & ((pl.col("j") != anchor) | pl.col("rsl").is_in(anchor_rsl))
-    if step.get("hide10") and lens["rsl"] and mode in {"carried", "added"}:
+    if not lens["rsl"] and not lens["key"].startswith("selected_") and lens["id"] != "stock":
+        keep = keep & ((pl.col("j") != anchor) | ~pl.col("mit").is_in(["good_stock", "unclassified"]))
+    if step.get("hide10") and lens["rsl"]:
         destination = anchor + 1 if mode == "carried" else anchor
         keep = keep & ((pl.col("j") != destination) | (pl.col("rsl") != ">10M"))
     return history.filter(keep)
@@ -584,8 +657,8 @@ def _selected_lens(lens: dict, rsl: bool) -> dict:
             "rsl": rsl, "split": False, "cohort": False}
 
 
-def build_selection_path(prep: Prepared, lens: dict, unit: str, filters: dict[str, list[str]], path: list[dict]) -> dict:
-    """Replay exact selections on their parent histories, alternating the displayed grouping."""
+def _resolve_selection_path(prep: Prepared, lens: dict, unit: str, filters: dict[str, list[str]], path: list[dict], *, allow_objects: bool = False) -> tuple:
+    """Replay selectors into exact batch/month/classification quantities for all consumers."""
     path = validate_selection_path(path)
     source = prep.scoped(filters)
     full = prep.scoped({key: values for key, values in filters.items() if key != "rsl"})
@@ -594,9 +667,15 @@ def build_selection_path(prep: Prepared, lens: dict, unit: str, filters: dict[st
     current_lens = lens
     selections = []
     for index, step in enumerate(path):
-        amounts, anchor, mode, label = _selection_rows(full, current_lens, unit, step, long)
+        amounts, anchor, mode, label = _selection_rows(full, current_lens, unit, step, long, allow_objects=allow_objects)
         chosen = _allocate_selection(_group_history(history, current_lens["rsl"]), long, amounts, anchor, mode, full.months)
         conditioned = _condition_history(history, current_lens, step, anchor, mode, filters.get("rsl", []) if index == 0 else [])
+        if index == 0 and lens["cohort"]:
+            eligible = _cohort_scope(source).filter(pl.col("j") == anchor).select("b")
+            conditioned = pl.concat([conditioned.filter(pl.col("j") != anchor),
+                                     conditioned.filter(pl.col("j") == anchor).join(eligible, on="b", how="semi")])
+        # Category bounds already constrain the quantity history. Normalize the
+        # selected mix once; a carried destination must not lose its share twice.
         mix = conditioned.with_columns((pl.col("v") / pl.col("v").sum().over("b", "j")).alias("share"))
         history = mix.join(chosen, on=["b", "j"]).select(
             "b", "j", "rsl", "mit", (pl.col("share") * pl.col("selected_v")).alias("v"),
@@ -608,6 +687,13 @@ def build_selection_path(prep: Prepared, lens: dict, unit: str, filters: dict[st
                            "measure": "Closing stock" if lens["id"] == "rsl" else lens["short"]})
         current_lens = _selected_lens(lens, not current_lens["rsl"])
         long = _group_history(history, current_lens["rsl"])
+    return full, history, current_lens, selections
+
+
+def build_selection_path(prep: Prepared, lens: dict, unit: str, filters: dict[str, list[str]], path: list[dict]) -> dict:
+    """Replay exact selections on their parent histories, alternating the displayed grouping."""
+    full, history, current_lens, selections = _resolve_selection_path(prep, lens, unit, filters, path)
+    long = _group_history(history, current_lens["rsl"])
     links, transitions, attrs = _flow_rows(full, current_lens, unit, long)
     payload = _assemble(full, current_lens, unit, links, transitions, attrs, [{} for _ in full.dates], UNITS[unit]["scale"])
     payload["metadata"]["lens"]["tooltip_mix_mode"] = "none"
@@ -617,6 +703,71 @@ def build_selection_path(prep: Prepared, lens: dict, unit: str, filters: dict[st
     payload["selection_path"] = path
     payload["anchor_filters"] = filters
     return payload
+
+
+def selected_facts(prep: Prepared, lens: dict, unit: str, filters: dict[str, list[str]], path: list[dict]) -> dict:
+    """Exact selected source facts, before parent aggregation, at saved snapshot prices.
+
+    The selected measure determines row shares; the same shares apply to all six
+    saved measures. Blended plans split the source facts before applying shares.
+    No client amounts or truncated hover lineage lists participate in this query.
+    """
+    full, history, _, selections = _resolve_selection_path(prep, lens, unit, filters, path, allow_objects=True)
+    rows = full.frame.with_columns(pl.col("mit").fill_null("unclassified"))
+    blended = rows.filter(pl.col("mit") == "blended")
+    rows = pl.concat([rows.filter(pl.col("mit") != "blended"), *[
+        blended.with_columns(pl.lit(cat).alias("mit"), *[pl.col(n) * 0.5 for n in _NUMBERS])
+        for cat in ("sales_push", "rotation")
+    ]])
+    keys = ["b", "j", "rsl", "mit"]
+    measure = f"{lens['base']}_{unit}"
+    rows = rows.with_columns(pl.col(measure).sum().over(keys).alias("pool"))
+    selected = rows.join(history.rename({"v": "selected"}), on=keys).filter(pl.col("pool") > EPS)
+    selected = selected.with_columns(*[(pl.col(n) * pl.col("selected") / pl.col("pool")).alias(n) for n in _NUMBERS])
+    last = selections[-1]
+    snapshot = int(last["anchor"][1:]) - 1 + (last["mode"] == "carried")
+    snapshot = min(snapshot, full.months - 1)
+    groups = list(reversed(RSL_ORDER[:-1])) + ["Unknown"]
+    labels = [d.strftime("%b %Y") for d in full.dates]
+    facets: dict[tuple, dict] = {}
+    for row in selected.sort("j", "town", "brand", "parent", "batch", "mit").iter_rows(named=True):
+        key = (row["town"], row["brand"], row["parent"], row["category"])
+        facet = facets.setdefault(key, {"town": row["town"], "brand": row["brand"], "parent": row["parent"],
+                                      "pdesc": row["material"] or row["parent"], "category": row["category"],
+                                      "m": [None] * full.months, "m_kl": [None] * full.months})
+        for suffix, field in (("bdt", "m"), ("kl", "m_kl")):
+            cells = facet[field][row["j"]]
+            if cells is None:
+                cells = facet[field][row["j"]] = [[0.0, 0.0, 0.0] for _ in groups]
+            cell = cells[groups.index(row["rsl"])]
+            for i, name in enumerate(("total_closing_stock", "exposure", "lnd_fc")):
+                cell[i] += row[f"{name}_{suffix}"]
+    def total(field):
+        values = [[[0.0, 0.0, 0.0] for _ in groups] for _ in labels]
+        for facet in facets.values():
+            for j, cells in enumerate(facet[field]):
+                if cells:
+                    for g, cell in enumerate(cells):
+                        for i, value in enumerate(cell):
+                            values[j][g][i] += value
+        return {"name": "Selected stock", "id": "total", "kids": [], "m": values}
+    present = selected.filter(pl.col("j") == snapshot)["rsl"].unique().to_list()
+    return {"snapshot": full.dates[snapshot].isoformat(), "snapshotIndex": snapshot,
+            "group": present[0] if len(present) == 1 else None, "selection": last,
+            "facts": {"labels": labels, "groups": groups, "categories": STOCK_CATEGORIES,
+                      "facets": list(facets.values()), "total": total("m"), "total_kl": total("m_kl")},
+            "rows": selected.select("batch", "material_code", "j", "rsl", "mit", "category", *_NUMBERS).to_dicts()}
+
+
+def query_selected_facts(history_dir: Path, data_dir: Path | None, lens: str, unit: str,
+                         filters: dict[str, list[str]], path: list[dict], *, as_of: str | None = None) -> dict:
+    if lens not in LENS_BY_ID or unit not in UNITS:
+        raise InvalidFilter("Unknown lens or unit")
+    prep = _prepared(history_dir, data_dir, _signature(history_dir, data_dir))
+    for name, values in filters.items():
+        if not set(values).issubset(_filter_catalog(prep)[name]):
+            raise InvalidFilter(f"Unknown {name} filter value")
+    return selected_facts(prep.scoped({}, _report_cutoff(as_of)), LENS_BY_ID[lens], unit, filters, path)
 
 
 def build_selection(prep: Prepared, lens: dict, unit: str, filters: dict[str, list[str]], selection: str) -> dict:
@@ -697,9 +848,44 @@ def _pairs(rows: list, digits: int) -> list:
     return [[k, round(v, digits)] for k, v in rows if v > 10 ** -digits]
 
 
+def _snapshot_attributes(prep: Prepared, attrs: pl.DataFrame, lens: dict, unit: str) -> pl.DataFrame:
+    """Weighted facts for each snapshot and category, including split physical rows."""
+    rows = prep.frame.filter(pl.col(f"{lens['base']}_{unit}") > EPS)
+    if not lens["rsl"] and lens["id"] != "stock" and not lens["key"].startswith("selected_"):
+        rows = rows.filter(pl.col("mit").is_not_null() & (pl.col("mit") != "good_stock"))
+    if lens["cohort"]:
+        rows = rows.join(_cohort_scope(prep), on=["b", "j"], how="semi")
+    rows = rows.with_columns(pl.col("mit").fill_null("unclassified"))
+    blended = rows.filter(pl.col("mit") == "blended")
+    rows = pl.concat([rows.filter(pl.col("mit") != "blended"), *[
+        blended.with_columns(pl.lit(cat).alias("mit"), *[pl.col(n) * 0.5 for n in _NUMBERS])
+        for cat in ("sales_push", "rotation")
+    ]])
+    cat = "rsl:" + pl.col("rsl") if lens["rsl"] else pl.col("mit")
+    rows = rows.with_columns(cat.alias("cat"))
+    # Hubs/carry bands use the whole destination; category nodes/exits use that category.
+    rows = pl.concat([rows, rows.with_columns(pl.lit("*").alias("cat"))])
+    facts = rows.group_by("b", "j", "cat", "rsl").agg(
+        pl.col("brand").sort().first(),
+        pl.col(f"{lens['base']}_{unit}").sum().alias("weight"),
+        pl.col(f"exposure_{unit}").sum().alias("exp"),
+        pl.col(f"total_closing_stock_{unit}").sum().alias("stock"),
+    ).with_columns(
+        (pl.col("weight") / pl.col("weight").sum().over("b", "j", "cat")).alias("weight"),
+        pl.when(pl.col("stock") > EPS).then((pl.col("exp") / pl.col("stock")).clip(0, 1)).otherwise(0.0).alias("exp_share"),
+    )
+    return attrs.select("lid", "b").join(facts, on="b")
+
+
 def _aggregate(links: pl.DataFrame, attrs: pl.DataFrame, keys: list[str], rsl_lens: bool) -> dict[tuple, dict]:
-    """Per (keys): RSL, brand and exposure-mix totals for tooltips."""
-    joined = links.join(attrs.select("lid", "brand", "rsl", "exp_share"), on="lid").sort(*keys, "lid")
+    """Mixes use the destination snapshot, except exits which use their source."""
+    context = pl.when(pl.col("t").str.starts_with("outcome:")).then(pl.col("s")).otherwise(pl.col("t"))
+    timed = links.with_columns(
+        (context.str.extract(r":M(\d+)", 1).cast(pl.Int64) - 1).alias("j"),
+        context.str.extract(r"^category:M\d+:(.+)$", 1).fill_null("*").alias("cat"),
+    )
+    joined = timed.join(attrs.select("lid", "j", "cat", "brand", "rsl", "exp_share", "weight"), on=["lid", "j", "cat"])
+    joined = joined.with_columns((pl.col("val") * pl.col("weight")).alias("val")).sort(*keys, "lid")
     out: dict[tuple, dict] = {}
     for name, column in (("rsl", "rsl"), ("brand", "brand")):
         for row in joined.group_by(*keys, column).agg(pl.col("val").sum()).sort(*keys, column).iter_rows():
@@ -708,6 +894,21 @@ def _aggregate(links: pl.DataFrame, attrs: pl.DataFrame, keys: list[str], rsl_le
         for row in joined.group_by(*keys).agg((pl.col("val") * pl.col("exp_share")).sum().alias("e"), (pl.col("val") * (1 - pl.col("exp_share"))).sum().alias("n")).sort(*keys).iter_rows():
             out.setdefault(tuple(row[:-2]), {})["exposure"] = [("Exposure", row[-2]), ("Non-exposure closing stock", row[-1])]
     return out
+
+
+def _snapshot_mixes(attributes: pl.DataFrame, rsl_index: dict[str, int]) -> dict:
+    contexts: dict[tuple, dict] = {}
+    for lid, j, cat, rsl, weight, exposure in attributes.select("lid", "j", "cat", "rsl", "weight", "exp_share").sort("j", "lid", "cat", "rsl").iter_rows():
+        contexts.setdefault((lid, j), {}).setdefault(cat, []).append([rsl_index.get(rsl, 4), round(weight, 9), round(exposure, 6)])
+    snapshots: dict[str, dict] = {}
+    for (lid, j), mixes in contexts.items():
+        base = mixes["*"]
+        dominant = max(base, key=lambda row: row[1])[0]
+        entry = [dominant, round(sum(row[1] * row[2] for row in base), 6)]
+        if len(base) > 1 or any(mix != base for mix in mixes.values()):
+            entry.append(mixes)
+        snapshots.setdefault(f"M{j + 1}", {})[str(lid)] = entry
+    return snapshots
 
 
 def _assemble(prep: Prepared, lens: dict, unit: str, links: pl.DataFrame, transitions: pl.DataFrame, attrs: pl.DataFrame, excluded: list[dict], scale: float) -> dict:
@@ -738,9 +939,9 @@ def _assemble(prep: Prepared, lens: dict, unit: str, links: pl.DataFrame, transi
     def outcome_node(identifier: str) -> dict:
         _, month_part, kind = identifier.split(":", 2)
         j = int(month_part[1:]) - 1
-        if kind == "added":
-            label = ("Added/Increased after " if rsl_lens else "Added/New after ") + labels[j]
-            return {"id": identifier, "label": label, "kind": "added", "column": 2 * j + 1, "color": ADDED_COLOR, "sort": 90, "category": "added", **month_info(j)}
+        if kind in {"added", "scope_entry"}:
+            label = ("Entered selected scope after " if kind == "scope_entry" else f"{lens['short']} increase after ") + labels[j]
+            return {"id": identifier, "label": label, "kind": kind, "column": 2 * j + 1, "color": ADDED_COLOR, "sort": 90, "category": kind, **month_info(j)}
         name, color, order = EXITS[kind]
         prefix = ("Reduced/Exited after " if rsl_lens else "Resolved/Reduced after ") if kind == "resolved" else f"{name} after "
         return {"id": identifier, "label": prefix + labels[j], "kind": kind, "column": 2 * j + 2, "color": color, "sort": order, "category": kind, "hatch": kind == "sales_unavailable", **month_info(j)}
@@ -752,7 +953,8 @@ def _assemble(prep: Prepared, lens: dict, unit: str, links: pl.DataFrame, transi
             nodes[identifier] = category_node(identifier) if identifier.startswith("category:") else outcome_node(identifier)
 
     floor = LINEAGE_FLOOR[unit]
-    link_agg = _aggregate(links, attrs, ["s", "t"], rsl_lens)
+    snapshot_attrs = _snapshot_attributes(prep, attrs, lens, unit)
+    link_agg = _aggregate(links, snapshot_attrs, ["s", "t"], rsl_lens)
     link_rows = (
         links.group_by("s", "t").agg(pl.col("val").sum().alias("value"), pl.col("lid").filter(pl.col("val") >= floor), pl.col("val").filter(pl.col("val") >= floor)).filter(pl.col("value") >= MIN_LINK).sort("s", "t")
     )
@@ -765,7 +967,7 @@ def _assemble(prep: Prepared, lens: dict, unit: str, links: pl.DataFrame, transi
             "rsl_values": _pairs(mix.get("rsl", []), digits), "brand_values": _pairs(mix.get("brand", []), digits),
             "exposure_mix_values": _pairs(mix.get("exposure", []), digits),
         })
-    tr_agg = _aggregate(transitions, attrs, ["junction", "s", "t"], rsl_lens)
+    tr_agg = _aggregate(transitions, snapshot_attrs, ["junction", "s", "t"], rsl_lens)
     tr_rows = transitions.group_by("junction", "s", "t").agg(pl.col("val").sum().alias("value"), pl.col("lid").filter(pl.col("val") >= floor), pl.col("val").filter(pl.col("val") >= floor)).filter(pl.col("value") >= MIN_LINK).sort("junction", "s", "t")
     out_trs = []
     for i, (junction, s, t, value, lids, vals) in enumerate(tr_rows.iter_rows()):
@@ -802,11 +1004,12 @@ def _assemble(prep: Prepared, lens: dict, unit: str, links: pl.DataFrame, transi
     parent_index = {p: i for i, p in enumerate(parents)}
     rsl_index = {g: i for i, g in enumerate(RSL_ORDER)}
     lineage = attrs.sort("lid")
+    snapshots = _snapshot_mixes(snapshot_attrs, rsl_index)
     lens_meta = {
         "key": lens["key"], "lens_key": lens["key"], "label": lens["label"],
         "category_dimension": "rsl_group" if rsl_lens else "mitigation_category",
         "tooltip_mix_mode": "exposure_non_exposure" if rsl_lens else "rsl_mix",
-        "included_good_stock_policy": "included" if rsl_lens else "excluded",
+        "included_good_stock_policy": "included" if rsl_lens or lens["id"] == "stock" or lens["key"].startswith("selected_") else "excluded",
     }
     if lens["cohort"]:
         lens_meta["drilldown_scope_column"] = "included_in_over_10m_exposure_cohort_lens"
@@ -824,6 +1027,7 @@ def _assemble(prep: Prepared, lens: dict, unit: str, links: pl.DataFrame, transi
             "rsl": [rsl_index.get(g, 4) for g in lineage["rsl"].to_list()],
             "exp": [round(v, 3) for v in lineage["exp_share"].to_list()],
             "entry": lineage["e"].to_list(),
+            "snapshots": snapshots,
         },
         "brands": brands, "towns": towns, "parents": parents, "rsl_groups": RSL_ORDER,
         "excluded": [{k: round(v * scale, digits) for k, v in row.items()} for row in excluded],
@@ -842,7 +1046,7 @@ def _empty_payload(prep: Prepared, lens: dict, unit: str) -> dict:
 # ---------------------------------------------------------------- artifacts
 
 def _signature(history_dir: Path, data_dir: Path | None) -> str:
-    parts = [str(SCHEMA), str(history_dir.resolve()), str(data_dir.resolve()) if data_dir else ""] + [_stat_key(p) for p in history_files(history_dir)]
+    parts = [str(SCHEMA), str(history_dir.resolve()), str(data_dir.resolve()) if data_dir else ""] + [_stat_key(p) for p in authoritative_history_files(history_dir)]
     if data_dir is not None:
         from .io import matching_files
 
@@ -1062,6 +1266,10 @@ def build_all(history_dir: str | Path, data_dir: str | Path | None, out_dir: str
         if manifest.get("signature") == signature and manifest.get("snapshots") and all(artifact_path(out, spec["id"], u).exists() for spec in LENSES for u in units):
             return {**manifest, "cached": True}
         prep = Prepared(load_history(history_dir), load_sales(data_dir))
+        if _signature(history_dir, data_dir) != signature:
+            # First Excel read may publish its authoritative sibling record.
+            # Publish the warm graph under that resulting manifest, not the old one.
+            return build_all(history_dir, data_dir, out_dir, units)
         timings = {}
         for lens in LENSES:
             for unit in units:

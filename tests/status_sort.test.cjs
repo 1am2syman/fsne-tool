@@ -36,6 +36,8 @@ function harness(facets=fixture()){
     statusTip:{},SHEETS:{},indexStatus(){},statusName:n=>n.name,statusCell:()=>'',statusDohCell:()=>'',bindEvolutionCells(){},
     normalizeEvolutionRsl:g=>g.replace(/\s/g,''),spark:()=>'',amount:String,esc:s=>String(s).replaceAll('<','&lt;'),unitLabel:()=>'Cr BDT',
     sum:a=>a.reduce((s,v)=>s+(v??0),0),$:element,$$:()=>[],table:options=>{rendered=options}});
+  ctx.statusFacts=null;
+  ctx.statusData=()=>ctx.statusFacts||ctx.STATUS;
   function load(start,end){vm.runInContext(template.slice(template.indexOf(start),template.indexOf(end)),ctx)}
   load('const cmp=','/*ONBOARDING*/');
   load('function dohSummary(','let B,TOT,TPTS;');
@@ -50,9 +52,9 @@ function harness(facets=fixture()){
 test('the menu offers totals, every RSL metric, DOH and name, with excluded bands disabled',()=>{
   const h=harness();h.rsl(['> 10M']);h.draw();
   const html=h.element('#sSort').html;
-  for(const key of ['total','m0','m1','m2','doh','name'])assert.match(html,new RegExp('value="'+key+'"'));
+  for(const key of ['total','m0','m1','m2','doh','name'])assert.match(html,new RegExp(`value="${key}"`));
   for(let g=0;g<4;g++)for(let m=0;m<3;m++){
-    assert.match(html,new RegExp('value="g'+g+'m'+m+'"'+(g===3?'':' disabled')));
+    assert.match(html,new RegExp(`value="g${g}m${m}"${g===3?'':' disabled'}`));
   }
   assert.ok(html.indexOf('label="> 10M"')<html.indexOf('label="6M - 10M"'));
   assert.equal((html.match(/<option /g)||[]).length,18);

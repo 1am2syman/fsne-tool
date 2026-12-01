@@ -384,15 +384,17 @@ class EvolutionSelectionTests(unittest.TestCase):
 
     def test_report_bucket_exit_continues_in_next_rsl_while_real_reduction_exits(self):
         payload = self.graph('category:M2:sales_push>outcome:M2:resolved', rsl=True)
-        self.assert_totals(payload, [200, 500, 300, 300])
-        self.assertEqual(payload['selection']['value'], 500)
-        exits = [link for link in payload['links'] if link['target'] == 'outcome:M2:resolved']
-        self.assertEqual(sum(link['value'] for link in exits), 200)
+        self.assert_totals(payload, [80, 200, 0, 0])
+        self.assertEqual(payload['selection']['value'], 200)
+        scoped = self.graph('category:M2:sales_push>outcome:M2:scope_exit', rsl=True)
+        self.assert_totals(scoped, [120, 300, 300, 300])
+        self.assertEqual(scoped['selection']['value'], 300)
 
     def test_added_band_distinguishes_actual_growth_from_entry_into_report_rsl(self):
         selection = 'outcome:M1:added>month:M2'
         self.assert_totals(self.graph(selection), [0, 600, 360, 360])
-        self.assert_totals(self.graph(selection, rsl=True), [400, 1000, 600, 600])
+        self.assert_totals(self.graph(selection, rsl=True), [0, 600, 360, 360])
+        self.assert_totals(self.graph('outcome:M1:scope_entry>month:M2', rsl=True), [400, 400, 240, 240])
 
     def test_measure_unit_and_report_cutoff_are_preserved(self):
         for lens, ratio in [('exposure', 1), ('lnd', .5)]:

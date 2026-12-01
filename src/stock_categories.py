@@ -11,7 +11,7 @@ def category(status: pl.Expr) -> pl.Expr:
             .then(pl.lit('Actionable'))
             .when(text == 'not actionable').then(pl.lit('Non actionable'))
             .when(text == 'incorrect stock').then(pl.lit('Incorrect stock'))
-            .when(text == 'rsl>10m_good stock').then(pl.lit('Good stock'))
+            .when(text.is_in(['rsl>10m_good stock', 'good stock'])).then(pl.lit('Good stock'))
             .otherwise(pl.lit('Unclassified')).alias('category'))
 
 
