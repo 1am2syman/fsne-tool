@@ -186,10 +186,11 @@ class BatchScriptContractTests(unittest.TestCase):
         self.assertIn('"runtime\\windows-x64\\python.exe" -B -m desktop.registration %*', text)
 
     def test_shipped_batch_files_contain_no_powershell(self):
-        for name in ("start-fsne.bat", "register-fsne.bat", "update.bat"):
+        for name in ("start-fsne.bat", "register-fsne.bat", "update.bat", "server/update_helper.bat"):
             text = (ROOT / name).read_text(encoding="utf-8").lower()
             self.assertNotIn("powershell", text, f"{name} must not call PowerShell")
             self.assertNotIn("pwsh", text, f"{name} must not call pwsh")
+        self.assertFalse((ROOT / "server/update_helper.ps1").exists())
 
     def test_update_bat_uses_cmd_lock_append_probe_before_client_and_restricts_clean(self):
         text = (ROOT / "update.bat").read_text(encoding="utf-8")
