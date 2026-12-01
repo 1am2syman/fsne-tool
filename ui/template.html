@@ -90,7 +90,7 @@ svg{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.6;stroke
 :focus-visible{outline:none;box-shadow:var(--ring)}
 .num,.mono{font-family:var(--mono);font-variant-numeric:tabular-nums;font-size:12.5px}
 
-.app{display:grid;grid-template-columns:var(--nav) 1fr;height:100vh;transition:grid-template-columns .2s ease}
+.app{display:grid;grid-template-columns:var(--nav) 1fr;height:100vh}
 .app.rail{grid-template-columns:var(--rail) 1fr}
 
 /* sidebar */
@@ -510,7 +510,7 @@ input[type=checkbox]:disabled{opacity:.45;cursor:not-allowed}
 .fx .nb{width:64px;display:grid;place-items:center;border-right:1px solid var(--line2);font:500 12px var(--mono);color:var(--ink2);background:var(--sunken)}
 .fx .fi{width:34px;display:grid;place-items:center;border-right:1px solid var(--line2);font:italic 500 13px var(--serif);color:var(--ink3)}
 .fx .fv{padding:0 10px;display:flex;align-items:center;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.tw{overflow:auto;max-height:calc(100vh - 340px);min-height:220px;outline:0}
+.tw{overflow:auto;max-height:calc(100vh - 340px);min-height:220px;outline:0;contain:layout style}
 /* quick filter (ui/quick_filter.js): formula-bar chips, live query editor, cell selection, guide */
 .fx .fv{cursor:text}
 .fx .qf{display:flex;align-items:center;gap:5px;flex:0 1 auto;max-width:64%;min-width:0;padding:0 8px;border-left:1px solid var(--line);overflow:hidden;cursor:text;white-space:nowrap}
@@ -637,7 +637,7 @@ tfoot td.rn{z-index:4}
 
 /* movement heatmap */
 td.hmc{padding:0}
-.hm{display:flex;align-items:center;justify-content:center;height:25px;font:500 12px var(--mono);font-variant-numeric:tabular-nums}
+.hm{display:block;text-align:center;height:25px;font:500 12px/25px var(--mono);font-variant-numeric:tabular-nums}
 td.hmc.sp{width:92px}
 #mT{min-width:0}
 #mT th .ar{width:0;margin-left:2px;overflow:visible}
@@ -659,7 +659,7 @@ tr.par td{background:color-mix(in srgb,var(--accent-soft) 32%,var(--surface))}
 :is(#mT,#sT,#rT) tr.par-first td:not(.rn){border-top:2px solid var(--accent)}
 :is(#mT,#sT,#rT) tr.par-last td:not(.rn){border-bottom:2px solid var(--accent)}
 /* super subtle row banding, layered over any cell background */
-:is(#mT,#sT,#rT) tbody tr.alt td:not(.rn){background-image:linear-gradient(rgba(127,127,127,.06),rgba(127,127,127,.06))}
+:is(#mT,#sT) tbody tr:nth-child(even) td:not(.rn),#rT tbody tr.alt td:not(.rn){background-image:linear-gradient(rgba(127,127,127,.06),rgba(127,127,127,.06))}
 tr.par td.name{font-weight:400}
 .pn{display:inline-flex;align-items:baseline;gap:8px;padding-left:26px;max-width:380px;overflow:hidden;text-overflow:ellipsis}
 .pn small{color:var(--ink3);font:11px var(--mono)}
@@ -840,7 +840,7 @@ tbody td.hmc:hover .hm{filter:brightness(.95)}
 :is(#r-move,#r-status)>.sheet{flex:1;min-height:0;display:flex;flex-direction:column}
 :is(#r-batch,#rcBody,#naBody,#r-salespush)>.sheet{flex:0 1 auto;min-height:0;display:flex;flex-direction:column}
 :is(#r-batch,#r-move,#r-status,#r-plan,#r-not-actionables,#r-salespush) .fx{flex:none}
-:is(#r-move,#r-status) .tw{flex:1;height:auto;max-height:none;min-height:220px}
+:is(#r-move,#r-status) .tw{flex:1;height:auto;max-height:none;min-height:220px;contain:strict}
 :is(#r-batch,#r-salespush) .tw{flex:0 1 auto;max-height:none;min-height:220px}
 :is(#r-plan,#r-not-actionables) .tw{flex:0 1 auto;max-height:none;min-height:200px}
 
@@ -924,12 +924,12 @@ tbody td.hmc:hover .hm{filter:brightness(.95)}
 #naT td.na-plans{min-width:140px;max-width:210px;overflow:hidden;text-overflow:ellipsis;color:var(--ink2)}
 #r-not-actionables .tw{min-height:200px}
 /* brand-status uses the movement sheet's existing tokens and expansion treatment */
-#sT{min-width:100%;--exposure-fill:#ee8b96;--lnd-fill:#b01f2c}[data-theme=dark] #sT{--lnd-fill:#e2505e}#sT td.name{min-width:220px;max-width:300px;overflow:hidden;text-overflow:ellipsis}
+#sT{table-layout:fixed;min-width:100%;--exposure-fill:#ee8b96;--lnd-fill:#b01f2c}[data-theme=dark] #sT{--lnd-fill:#e2505e}#sT td.name{min-width:220px;overflow:hidden;text-overflow:ellipsis}
 #sT th .ar{width:0;margin-left:2px;overflow:visible}
 #sT td.num{text-align:left}
 #sT td.rsl-cell{padding:0}
-#sT .status-value{min-width:104px;display:flex;align-items:center;justify-content:flex-start;height:25px;padding:0 8px}
-#sT .long-value{min-width:140px;height:25px;display:flex;align-items:center;padding:0 8px}
+#sT .status-value{min-width:104px;display:block;height:25px;line-height:25px;padding:0 8px}
+#sT .long-value{min-width:140px;height:25px;line-height:25px;display:block;padding:0 8px}
 #sT .rsl-red{--fill-light:#fce1e4;--fill-deep:#c62d3a}
 #sT .rsl-amber{--fill-light:#fff0cf;--fill-deep:#d99519}
 #sT .rsl-green{--fill-light:#dcf3e4;--fill-deep:#17803d}
@@ -2246,6 +2246,7 @@ button.doh-value:focus-visible{outline:2px solid var(--accent);outline-offset:3p
 <div class="toast" id="toast" role="status"></div>
 
 <script>
+/*PAYLOAD_CODEC*/
 /*REPORT_FILTERS*/
 /*QUICK_FILTER*/
 (() => {
@@ -2254,6 +2255,7 @@ const SAMPLES = /*SAMPLES*/{};
 const BATCH = /*BATCH*/[];
 const SERIES = /*SERIES*/{};
 const STATUS = /*STATUS*/{};
+if(typeof FSNECodec!=='undefined')FSNECodec.install(STATUS,SERIES);
 const MEASURES = /*MEASURES*/{};
 const TRANSFER = /*TRANSFER*/{};
 const SALESPUSH = /*SALESPUSH*/{};
@@ -2268,13 +2270,17 @@ const $=(s,r=document)=>r.querySelector(s), $$=(s,r=document)=>[...r.querySelect
 Object.defineProperty(Element.prototype,'html',{set(h){const r=document.createRange();r.selectNodeContents(this);const fr=r.createContextualFragment(h);
   fr.querySelectorAll('script,iframe,object,embed').forEach(n=>n.remove());
   fr.querySelectorAll('*').forEach(n=>[...n.attributes].forEach(a=>/^on/i.test(a.name)&&n.removeAttribute(a.name)));this.replaceChildren(fr)}});
+/* Fast fragment writer for internal esc()-escaped templates (tables, charts) without walking every cell's attributes. */
+const setFragment=(el,h)=>{const r=document.createRange();r.selectNodeContents(el);el.replaceChildren(r.createContextualFragment(h))};
 $$('[data-sheet]').forEach(el=>{el.className='sheet';el.html=`<div class="fx"><span class="nb">A1</span><span class="fi">ƒx</span><span class="fv"></span></div><div class="tw" tabindex="0"><table id="${el.dataset.sheet}"><thead></thead><tbody></tbody><tfoot></tfoot></table></div>`});
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 let reportUnit='bdt',bdtScale=localStorage.fsneBdtScale==='lac'?'lac':'cr';
 const bdtDivisor=()=>bdtScale==='lac'?1e5:1e7,bdtLabel=()=>bdtScale==='lac'?'Lac BDT':'Cr BDT';
 const unitLabel=()=>reportUnit==='bdt'?bdtLabel():'KL', unitDivisor=()=>reportUnit==='bdt'?bdtDivisor():1;
 const amount=(v,d=2)=>v==null?f(null):f(v/unitDivisor(),d);
-const f=(n,d=0)=>n==null?'<span style="color:var(--line2)">–</span>':Number(n).toLocaleString('en-US',{minimumFractionDigits:d,maximumFractionDigits:d});
+const _nf=new Map();
+const nf=d=>{let x=_nf.get(d);if(!x){x=new Intl.NumberFormat('en-US',{minimumFractionDigits:d,maximumFractionDigits:d});_nf.set(d,x)}return x};
+const f=(n,d=0)=>n==null?'<span style="color:var(--line2)">–</span>':nf(d).format(Number(n));
 // Every monetary view shares one preference; frozen amounts always remain in base BDT.
 const unitControls='#reportUnit,#mvUnit,#scopeDialogUnit,#evoDialogUnit';
 $$(unitControls).forEach(control=>{
@@ -2328,7 +2334,14 @@ function decoratePlanFlag(){
   el.replaceChildren(...kids);el.title=text;
 }
 decoratePlanFlag();
-function showRep(k){$('#unitLabel').textContent=k==='transfer'?'Exposure':'Display';$('#reportUnit').setAttribute('aria-label',k==='transfer'?'Source exposure unit':'Report unit');const isStatus=k==='status'||k==='town',historical=isStatus||k==='overview'||k==='move'||k==='evolution'||k==='not-actionables';$('#repName').textContent={overview:'Overview',move:'total-stock-movement',batch:'total-batch-wise',town:'town-status',status:'brand-status',transfer:'transfer-candidates',salespush:'sales-push',evolution:'inventory-evolution','not-actionables':'not-actionables',rescue:'rescue',rebalance:'rebalance','loading-watch':'loading-watch'}[k];const ap=ACTION_PLANS.includes(k);['overview','batch','move','status','transfer','salespush','plan','evolution','not-actionables'].forEach(n=>$('#r-'+n).hidden=n!==(isStatus?'status':ap?'plan':k));$$('.movement-notes[open]').forEach(d=>d.open=false);$('#unitTools').hidden=k==='salespush';$('#repGroup').textContent=ap?'Action plans':'Reports';$('#repRange').hidden=!ap;if(ap)$('#repRange').textContent=$(`.item[data-r="${k}"] small`).textContent;$('#repRun').textContent=k==='evolution'?evoOpening()+' opening · '+STATUS.labels.at(-1)+' snapshot':historical?STATUS.labels.at(-1)+' snapshot':new Date(SERIES.doh.date+'T00:00:00Z').toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric',timeZone:'UTC'})+' · recalculated';$('#repDate').hidden=true;$('#repSep').hidden=false;if(isStatus)setStatusView(k);if(ap){rcSelect(k);drawRescue()}if(k==='overview')drawOverview();if(k==='not-actionables')drawNotActionables();if(k==='transfer')drawTransfer();if(k==='salespush')drawSP();if(k==='evolution')openEvolution()}
+const repDirty={batch:true,transfer:true,salespush:true,move:true,status:true};
+function ensureRep(k){
+  if(k==='batch'){if(repDirty.batch){repDirty.batch=false;drawB()}}
+  else if(k==='transfer'){if(repDirty.transfer){repDirty.transfer=false;drawTransfer()}}
+  else if(k==='salespush'){if(repDirty.salespush){repDirty.salespush=false;drawSP()}}
+  else if(k==='move'){if(repDirty.move){repDirty.move=false;buildData();drawNote();drawScale();drawRsl();drawM()}}
+}
+function showRep(k){$('#unitLabel').textContent=k==='transfer'?'Exposure':'Display';$('#reportUnit').setAttribute('aria-label',k==='transfer'?'Source exposure unit':'Report unit');const isStatus=k==='status'||k==='town',historical=isStatus||k==='overview'||k==='move'||k==='evolution'||k==='not-actionables';$('#repName').textContent={overview:'Overview',move:'total-stock-movement',batch:'total-batch-wise',town:'town-status',status:'brand-status',transfer:'transfer-candidates',salespush:'sales-push',evolution:'inventory-evolution','not-actionables':'not-actionables',rescue:'rescue',rebalance:'rebalance','loading-watch':'loading-watch'}[k];const ap=ACTION_PLANS.includes(k);['overview','batch','move','status','transfer','salespush','plan','evolution','not-actionables'].forEach(n=>$('#r-'+n).hidden=n!==(isStatus?'status':ap?'plan':k));$$('.movement-notes[open]').forEach(d=>d.open=false);$('#unitTools').hidden=k==='salespush';$('#repGroup').textContent=ap?'Action plans':'Reports';$('#repRange').hidden=!ap;if(ap)$('#repRange').textContent=$(`.item[data-r="${k}"] small`).textContent;$('#repRun').textContent=k==='evolution'?evoOpening()+' opening · '+STATUS.labels.at(-1)+' snapshot':historical?STATUS.labels.at(-1)+' snapshot':new Date(SERIES.doh.date+'T00:00:00Z').toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric',timeZone:'UTC'})+' · recalculated';$('#repDate').hidden=true;$('#repSep').hidden=false;if(k==='batch'||k==='transfer'||k==='salespush'||k==='move')ensureRep(k);if(isStatus){repDirty.status=false;setStatusView(k)}if(ap){rcSelect(k);drawRescue()}if(k==='overview')drawOverview();if(k==='not-actionables')drawNotActionables();if(k==='evolution')openEvolution();FSNEQuick.refreshVisible()}
 let curRep='batch',lastRep='batch';
 /* inventory-evolution: scripts and chart styles load on first visit */
 let evoLoad=null;
@@ -2351,13 +2364,16 @@ function openEvolution(scope,onDrillChange){
 }
 const ACTION_PLANS=['rescue','rebalance','loading-watch'];
 $$('.item[data-view]').forEach(b=>b.onclick=()=>{
-  if(b.dataset.view==='reports'){if(!HAS_REPORT)return;
+  if(b.dataset.view==='reports'&&!HAS_REPORT)return;
+  if(b.dataset.view==='reports'){
     // Each group header reopens its own last child; Reports never lands on an action plan.
     curRep=b.dataset.r||(b.dataset.group==='ap'?(ACTION_PLANS.includes(curRep)?curRep:ACTION_PLANS[0]):ACTION_PLANS.includes(curRep)?lastRep:curRep);
-    if(!ACTION_PLANS.includes(curRep))lastRep=curRep;showRep(curRep)}
+    if(!ACTION_PLANS.includes(curRep))lastRep=curRep;
+  }
   const cur=x=>x.dataset.view==='reports'?(b.dataset.view==='reports'&&(b.dataset.r?x===b:x.dataset.r===curRep)):x===b;
   $$('.item[data-view]').forEach(x=>{x.toggleAttribute('aria-current',cur(x)&&!(x.dataset.view==='reports'&&!x.dataset.r))}); $$('.item[aria-current]').forEach(x=>x.setAttribute('aria-current','page'));
   $$('.view').forEach(v=>v.classList.toggle('on',v.id==='v-'+b.dataset.view));
+  if(b.dataset.view==='reports')showRep(curRep);
 });
 $('.overview-nav').onchange=e=>{const k=e.target.value;const target=(k==='onboarding'||k==='storage')?`[data-view="${k}"]`:`.item[data-r="${k}"]`;$(target).click();e.target.value='overview'};
 if(!HAS_REPORT){
@@ -2371,28 +2387,50 @@ $$('.sw').forEach(s=>s.onclick=()=>s.setAttribute('aria-checked',s.getAttribute(
 
 /* spreadsheet table: column letters, row numbers (header is row 1), frozen header + first column, cell selection, formula bar */
 const L=i=>String.fromCharCode(65+i), SHEETS={};
+function insertRowsFragment(tb,html,beforeNode){
+  if(!html)return;
+  const range=document.createRange();range.selectNodeContents(tb);
+  tb.insertBefore(range.createContextualFragment(html),beforeNode||null);
+}
 function table({t,cols,rows,sort,onSort,foot,emptyMsg,onSelect,groups}){
   const T=$(t),th=T.tHead,tb=T.tBodies[0],tf=T.tFoot,wrap=T.closest('.tw'),fx=T.closest('.sheet').querySelector('.fx');
-  th.html=`<tr><th class="rn col"></th>${cols.map((c,i)=>`<th class="col">${L(i)}</th>`).join('')}</tr><tr><th class="rn hd">1</th>${cols.map(c=>{const s=onSort&&!c.nosort,on=s&&sort.k===c.k;return `<th class="hd${c.num?' num':''}${c.ctr?' ctr':''}${s?' s':''}" ${on?`aria-sort="${sort.d>0?'ascending':'descending'}"`:''} data-k="${c.k}">${c.h}${s?`<span class="ar">${on&&sort.d>0?'↑':'↓'}</span>`:''}${c.help?`<button class="help" data-help="${c.help}" aria-label="How ${esc(c.h)} is calculated" title="How ${esc(c.h)} is calculated">?</button>`:''}</th>`}).join('')}</tr>`;
-  T.classList.toggle('grouped',!!groups);
-  if(groups){
-    const tr=document.createElement('tr'),corner=document.createElement('th');corner.className='rn group-h';tr.append(corner);
-    groups.forEach(g=>{const h=document.createElement('th');h.className='group-h';h.colSpan=g.span;h.textContent=g.label;tr.append(h)});th.prepend(tr);
-  }
-  $$('th.s',th).forEach(h=>h.onclick=()=>onSort(h.dataset.k));
-  tb.html=rows.map((r,i)=>`<tr${r.trc?` class="${r.trc}"`:''}><td class="rn">${i+2}</td>${cols.map(c=>`<td class="${(c.num?'num ':'')+(c.cls||'')}">${c.r(r)}</td>`).join('')}</tr>`).join('')||`<tr><td class="rn"></td><td class="empty" colspan="${cols.length}">${emptyMsg||'No rows match these filters.'}</td></tr>`;
-  tf.html=foot?`<tr><td class="rn">Σ</td>${foot.map((h,i)=>`<td class="${cols[i].num?'num ':''}${cols[i].cls||''}">${h}</td>`).join('')}</tr>`:'';
   const st=SHEETS[t]||(SHEETS[t]={r:0,c:0,on:false});
+  st.onSort=onSort;
+  if(cols.some(c=>c.w)){
+    let minW=44,cgHtml='<col style="width:44px">';
+    for(const c of cols){minW+=c.w||260;cgHtml+=c.w?`<col style="width:${c.w}px">`:'<col>'}
+    if(st.cgHtml!==cgHtml){
+      st.cgHtml=cgHtml;
+      let cg=T.querySelector(':scope>colgroup');
+      if(!cg){cg=document.createElement('colgroup');T.insertBefore(cg,th)}
+      setFragment(cg,cgHtml);
+      T.style.minWidth=`max(100%,${minW}px)`;
+      T.style.width='100%';
+    }
+  }
+  const gRow=groups?`<tr><th class="rn group-h"></th>${groups.map(g=>`<th class="group-h" colspan="${g.span}">${esc(g.label)}</th>`).join('')}</tr>`:'';
+  const thHtml=`${gRow}<tr><th class="rn col"></th>${cols.map((c,i)=>`<th class="col">${L(i)}</th>`).join('')}</tr><tr><th class="rn hd">1</th>${cols.map(c=>{const s=onSort&&!c.nosort,on=s&&sort.k===c.k;return `<th class="hd${c.num?' num':''}${c.ctr?' ctr':''}${s?' s':''}" ${on?`aria-sort="${sort.d>0?'ascending':'descending'}"`:''} data-k="${c.k}">${c.h}${s?`<span class="ar">${on&&sort.d>0?'↑':'↓'}</span>`:''}${c.help?`<button class="help" data-help="${c.help}" aria-label="How ${esc(c.h)} is calculated" title="How ${esc(c.h)} is calculated">?</button>`:''}</th>`}).join('')}</tr>`;
+  if(st.thHtml!==thHtml){
+    st.thHtml=thHtml;
+    T.classList.toggle('grouped',!!groups);
+    setFragment(th,thHtml);
+  }
+  const tbHtml=rows.length?rows.map((r,i)=>`<tr${r.trc?` class="${r.trc}"`:''}><td class="rn">${i+2}</td>${cols.map(c=>`<td class="${(c.num?'num ':'')+(c.cls||'')}">${c.r(r)}</td>`).join('')}</tr>`).join(''):`<tr><td class="rn"></td><td class="empty" colspan="${cols.length}">${emptyMsg||'No rows match these filters.'}</td></tr>`;
+  setFragment(tb,tbHtml);
+  const tfHtml=foot?`<tr><td class="rn">Σ</td>${foot.map((h,i)=>`<td class="${cols[i].num?'num ':''}${cols[i].cls||''}">${h}</td>`).join('')}</tr>`:'';
+  if(st.tfHtml!==tfHtml){st.tfHtml=tfHtml;setFragment(tf,tfHtml)}
   st.nr=rows.length;st.nc=cols.length;st.rows=rows;st.onSelect=onSelect;
   st.paint=scroll=>{
-    $$('.sel,.hl',T).forEach(x=>x.classList.remove('sel','hl'));
+    if(st.hadSel){$$('.sel,.hl',T).forEach(x=>x.classList.remove('sel','hl'));st.hadSel=false}
     const row=st.on&&tb.rows[st.r],td=row&&row.cells[st.c+1];
     if(!td||td.classList.contains('empty')){return}
     td.classList.add('sel');row.cells[0].classList.add('hl');th.rows[groups?1:0].cells[st.c+1].classList.add('hl');
+    st.hadSel=true;
     fx.querySelector('.nb').textContent=L(st.c)+(st.r+2);fx.querySelector('.fv').textContent=td.textContent.trim();
     if(scroll)td.scrollIntoView({block:'nearest',inline:'nearest'});
   };
   if(!st.bound){st.bound=1;
+    th.addEventListener('click',e=>{const h=e.target.closest('th.s');if(!h||e.target.closest('button'))return;st.onSort&&st.onSort(h.dataset.k)});
     tb.addEventListener('click',e=>{const td=e.target.closest('td');if(!td||td.classList.contains('rn')||td.classList.contains('empty'))return;
       st.r=td.parentNode.sectionRowIndex;st.c=td.cellIndex-1;st.on=true;st.paint();wrap.focus({preventScroll:true});st.onSelect&&st.onSelect(st.rows[st.r],st.c)});
     wrap.addEventListener('keydown',e=>{
@@ -2419,13 +2457,14 @@ const evolutionCells=new WeakMap();
 const normalizeEvolutionRsl=value=>value.replace(/\s/g,'').replaceAll('-','–');
 let evoMenuCell=null,evoReturn=null,evoPrevious=null,evoHome=null,evoHomeHidden=true,evoRequest=0;
 const evoFrames=[];
-function bindEvolutionCells(t,rows,specs,total){
-  const annotate=(tr,n)=>{if(!n)return;specs.forEach(spec=>{
-    const td=tr.cells[spec.column+1];if(!td)return;
+function bindEvolutionCells(t,rows,specs,total,start=0,count=rows.length){
+  const annotate=(tr,n)=>{if(!n)return;for(let s=0;s<specs.length;s++){
+    const spec=specs[s],td=tr.cells[spec.column+1];if(!td)return;
     evolutionCells.set(td,{...spec.scope(n),lens:spec.lens});td.dataset.evolution=spec.lens;
     if(!td.classList.contains('rsl-cell'))td.title=(td.title?td.title+' · ':'')+'Right-click to show evolution';
-  })};
-  [...$(t).tBodies[0].rows].forEach((tr,i)=>annotate(tr,rows[i]));
+  }};
+  const trs=$(t).tBodies[0].rows,end=Math.min(trs.length,start+count);
+  for(let i=start;i<end;i++)annotate(trs[i],rows[i]);
   if(total&&$(t).tFoot.rows[0])annotate($(t).tFoot.rows[0],total);
 }
 function closeEvolutionMenu(restore=false){
@@ -2547,12 +2586,12 @@ function drawB(){
   $('#bCount').textContent=rows.length?`${pg*PS+1}–${Math.min(rows.length,pg*PS+PS)} of ${rows.length}`:'0 results';
   $('#bPrev').disabled=!pg;$('#bNext').disabled=(pg+1)*PS>=rows.length;
 }
-$('#bPrev').onclick=()=>{pg--;drawB()};$('#bNext').onclick=()=>{pg++;drawB()};drawB();
+$('#bPrev').onclick=()=>{pg--;drawB()};$('#bNext').onclick=()=>{pg++;drawB()};
 /* Quick filter: each sheet names the Brand / Parent SKU / Town path of a row; dimension columns select just their value. */
 FSNEQuick.init({toast,guideButton:$('#qfGuideBtn')});
 const flatPath=r=>[['brand',r.brand],['parent',r.parent],['town',r.town]];
 const columnDim=(cols,map)=>c=>map[cols[c]?.k];
-FSNEQuick.attach('#bT',{group:batchFilters,sheetState:()=>SHEETS['#bT'],path:flatPath,colDim:columnDim(bcols,{Town:'town','Brand Name':'brand',material_desc:'parent'}),noun:'batches'});
+FSNEQuick.attach('#bT',{group:batchFilters,sheetState:()=>SHEETS['#bT'],path:flatPath,colDim:columnDim(bcols,{Town:'town','Brand Name':'brand',material_desc:'parent'}),noun:'batches',vocabKey:()=>rsl+'|'+BR.length});
 
 
 
@@ -2612,7 +2651,7 @@ function drawTransfer(){
   drawTransferDest();
 }
 $('#tfPrev').onclick=()=>{tfPg--;drawTransfer()};$('#tfNext').onclick=()=>{tfPg++;drawTransfer()};
-FSNEQuick.attach('#tfT',{group:transferFilters,sheetState:()=>SHEETS['#tfT'],path:flatPath,colDim:columnDim(tfSrcCols,{town:'town',brand:'brand',material:'parent'}),noun:'source batches'});
+FSNEQuick.attach('#tfT',{group:transferFilters,sheetState:()=>SHEETS['#tfT'],path:flatPath,colDim:columnDim(tfSrcCols,{town:'town',brand:'brand',material:'parent'}),noun:'source batches',vocabKey:()=>tfF+'|'+tfA+'|'+TS.length});
 function exportTransfer(){
   const q=v=>v==null?'':/[",\n]/.test(v)?'"'+String(v).replace(/"/g,'""')+'"':v;
   const head=['snapshot_id','source_town','material_code','material','brand','source_batch','source_rsl_days','source_stock_kl','source_exposure_kl','source_exposure_bdt','assessment_kind','assessment_days','batch_remaining_keep_kl','batch_remaining_plan_kl','dest_town','proposed_kl','two_town_remaining_keep_kl','two_town_remaining_move_kl','net_improvement_kl','spare_sales_kl','existing_stock_kl','child_rate_kl_month','result','rejection_counts','policy_version'];
@@ -2671,7 +2710,7 @@ function drawSP(){
   spExplain();
 }
 $('#spPrev').onclick=()=>{spPg--;drawSP()};$('#spNext').onclick=()=>{spPg++;drawSP()};
-FSNEQuick.attach('#spT',{group:salesFilters,sheetState:()=>SHEETS['#spT'],path:flatPath,colDim:columnDim(spCols,{town:'town',brand:'brand',material:'parent'}),noun:'pools'});
+FSNEQuick.attach('#spT',{group:salesFilters,sheetState:()=>SHEETS['#spT'],path:flatPath,colDim:columnDim(spCols,{town:'town',brand:'brand',material:'parent'}),noun:'pools',vocabKey:()=>spSt+'|'+SPR.length});
 function exportSP(){
   const q=v=>v==null?'':/[",\n]/.test(v)?'"'+String(v).replace(/"/g,'""')+'"':v,S=SALESPUSH.scenarios;
   const head=['snapshot','town','material_code','material','brand','batches','stock_kl','baseline_kl_week','simple_required_kl_week','required_total_kl_week','required_incremental_kl_week','required_uplift','solver_status','review_state','reason_codes','required_vs_observed_peak','observed_peak_kl_week','observed_peak_month','recent_3m_kl_week','recent_months_observed','history_window_months','history_observed_months','calendar_gap_months','winsorized_months','ambiguous_peak_months',...S.flatMap(c=>[c.id+'_sales_kl',c.id+'_residual_kl']),'deadline_kind','deadline_days','deadline_date','rate_basis','max_uplift_searched','uplift_tolerance','history_caveats','assumption_note','policy_version'];
@@ -2679,12 +2718,12 @@ function exportSP(){
   const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([[head.join(','),...lines].join('\n')+'\n'],{type:'text/csv'}));
   a.download=`sales-push-${SALESPUSH.snapshot}.csv`;a.click();URL.revokeObjectURL(a.href);toast(`Exported ${lines.length} rows`);
 }
-drawTransfer();
 
 /* stock movement: brand x month heatmap, computed by src/movement.py (series) */
 const NM=SERIES.labels.length, num=v=>v==null?0:v, sum=a=>a.reduce((x,y)=>x+num(y),0);
 const GROUPS=SERIES.groups; let gsel=new Set(GROUPS.map((_,i)=>i));
-const moveFilters=new FSNEFilters.Group({container:$('#mFilters'),dimensions:[...FSNEFilters.dimensions,{key:'mitigation',label:'Mitigation category'}],rows:()=>(SERIES.facets||[]).filter(r=>r.m.some(m=>m?.some((c,i)=>c&&gsel.has(i)))),onChange:()=>{buildData();drawM();$('#mv').hidden=true}});
+const moveSource=()=>{const fs=SERIES.facets||[];return gsel.size===GROUPS.length?fs:fs.filter(r=>r.m.some(m=>m?.some((c,i)=>c&&gsel.has(i))))};
+const moveFilters=new FSNEFilters.Group({container:$('#mFilters'),dimensions:[...FSNEFilters.dimensions,{key:'mitigation',label:'Mitigation category'}],rows:moveSource,onChange:()=>{repDirty.move=false;buildData();drawM();$('#mv').hidden=true}});
 /* Merge selected RSL groups in the selected source unit. */
 const agg=cs=>{
   const c=cs.filter((x,i)=>x&&gsel.has(i)).map(x=>reportUnit==='bdt'?x:{...x.kl,rem:x.rem});if(!c.length)return null;
@@ -2721,7 +2760,6 @@ function buildData(){
 }
 const open=new Set();
 let metric='red',minStock=0,ms={k:'now',d:-1},sel=null;
-buildData();
 const mix=(c,t)=>`color-mix(in srgb, var(--${c}) ${Math.round(8+80*t)}%, var(--surface))`;
 const mval=x=>!x?null:!(x.lm>0)?null:metric==='red'?x.p:(num(x.o)+num(x.n)-x.lm)/x.lm;
 const pastStock=x=>num(x?.o)+num(x?.n);
@@ -2760,8 +2798,8 @@ const componentCell=(x,c)=>!x||c.value(x)==null?'–':amount(c.value(x));
 const mcols=[
  {k:'brand',h:'Brand',r:r=>r.parent?`<span class="pn" title="${esc(r.desc)} · parent ${esc(r.code)}">${esc(r.desc)}<small>${esc(r.code)}</small></span>`:`<button class="tg" data-tg="${esc(r.brand)}" aria-expanded="${!!r.isOpen}" aria-label="${r.isOpen?'Collapse':'Expand'} ${esc(r.brand)} parents" title="${r.kids.length} parent${r.kids.length===1?'':'s'}" ${r.kids.length?'':'disabled'}>▸</button>${esc(r.brand)}`,cls:'name'},
  ...SERIES.labels.slice(0,-1).map((l,i)=>({k:'m'+i,h:l,ctr:1,cls:'hmc',r:r=>pastCell(r.m[i])})),
- ...components.map(c=>({k:c.k,h:c.h,num:1,cls:c.cls||'',r:r=>componentCell(r.m[NM-1],c)})),
- {k:'m'+(NM-1),h:'Net reduction % / Net %',ctr:1,cls:'hmc',r:r=>hm(cell(r.m[NM-1]))},
+ ...components.map((c,i)=>({k:c.k,h:c.h,num:1,cls:(c.cls?c.cls+' ':'')+'bk'+(i===0?' bk-l':''),r:r=>componentCell(r.m[NM-1],c)})),
+ {k:'m'+(NM-1),h:'Net reduction % / Net %',ctr:1,cls:'hmc bk bk-r',r:r=>hm(cell(r.m[NM-1]))},
  {k:'spark',h:'Stock trend',help:'trend',ctr:1,nosort:1,cls:'hmc sp',r:r=>spark(r.pts)},
  {k:'now',h:SERIES.start+'→'+latestMonth+' ('+unitLabel()+')',num:1,r:r=>`${amount(r.pts[0],1)} → <b style="font-weight:600">${amount(r.now,1)}</b>`},
  {k:'avg',h:'Avg',num:1,r:r=>avgCell(r.avg)}];
@@ -3082,13 +3120,13 @@ function drawM(){
   rows.sort(cmp(ms.k,ms.d));
   const flat=[];
   rows.forEach(r=>{flat.push(r);if(r.isOpen){const ks=r.kids.map(dec).sort(cmpK);ks.forEach((k,i)=>flat.push({...k,trc:'par'+(i===0?' par-first':'')+(i===ks.length-1?' par-last':'')}))}});
-  flat.forEach((r,i)=>{if(i%2)r.trc=(r.trc?r.trc+' ':'')+'alt'});
   rows.length=0;rows.push(...flat);
+  drawM._ctx={dec,cmpK};
   const foot=['All stock',...TOT.slice(0,-1).map(pastCell),...components.map(c=>componentCell(TOT[NM-1],c)),hm(cell(TOT[NM-1])),spark(TPTS),`${amount(TPTS[0],1)} → <b style="font-weight:600">${amount(TPTS.at(-1),1)}</b>`,avgCell(avgOf(TOT))];
   mcols[NM+5].h=metric==='red'?'Net reduction %':'Net change %';
   table({t:'#mT',cols:mcols,rows,groups:[{span:NM,label:'Earlier months'},{span:6,label:latestMonth+' breakdown · '+unitLabel()},{span:3,label:'Stock overview'}],sort:ms,onSort:k=>{if(k==='spark')return;ms=ms.k===k?{k,d:-ms.d}:{k,d:k==='brand'?1:-1};$('#mSort').value='';drawM()},foot,
     onSelect:(r,c)=>{sel={brand:r.brand,code:r.parent?r.code:null,mi:c>=1&&c<NM?c-1:NM-1};drawDetail()},emptyMsg:'No brands match these filters.'});
-  $$('#mT tr').forEach(tr=>{if(tr.cells.length<NM+7)return;for(let k=1;k<=6;k++){const c=tr.cells[NM+k];c.classList.add('bk');if(k===1)c.classList.add('bk-l');if(k===6)c.classList.add('bk-r')}});
+  $$('#mT thead tr').forEach(tr=>{if(tr.cells.length<NM+7)return;for(let k=1;k<=6;k++){const c=tr.cells[NM+k];c.classList.add('bk');if(k===1)c.classList.add('bk-l');if(k===6)c.classList.add('bk-r')}});
   const gh=$$('#mT th.group-h')[2];if(gh){gh.classList.add('bk','bk-l','bk-r')}
 }
 $$('#mMetric [data-m]').forEach(c=>c.onclick=()=>{metric=c.dataset.m;$$('#mMetric [data-m]').forEach(x=>x.setAttribute('aria-pressed',x===c));drawScale();drawM()});
@@ -3103,10 +3141,42 @@ $('#mRslPop').addEventListener('click',e=>{const a=e.target.dataset.a;if(!a)retu
 document.addEventListener('click',e=>{const d=$('#mRsl');if(d.open&&!d.contains(e.target))d.open=false});
 $$('#mSize button').forEach(c=>c.onclick=()=>{minStock=+c.dataset.s;$$('#mSize button').forEach(x=>x.setAttribute('aria-pressed',x===c));drawM()});
 $('#mSort').onchange=e=>{const [k,d]=e.target.value.split(':');ms={k,d:+d};drawM()};
-const togBrand=b=>{open.has(b)?open.delete(b):open.add(b);drawM();const e=$(`#mT [data-tg="${CSS.escape(b)}"]`);e&&e.focus({preventScroll:true})};
-$('#mT').closest('.tw').addEventListener('click',e=>{const g=e.target.closest('.tg');if(!g)return;e.stopPropagation();togBrand(g.dataset.tg)},true);
-drawNote();drawScale();drawRsl();drawM();
-FSNEQuick.attach('#mT',{group:moveFilters,sheetState:()=>SHEETS['#mT'],path:r=>r.parent?[['brand',r.brand],['parent',r.code]]:[['brand',r.brand]],tree:true,noun:'town–parents'});
+const togBrand=(b,btn)=>{
+  const opening=!open.has(b);
+  opening?open.add(b):open.delete(b);
+  const T=$('#mT'),tb=T.tBodies[0],st=SHEETS['#mT'],ctx=drawM._ctx;
+  const tr=btn?.closest?.('tr'),idx=tr?tr.sectionRowIndex:st?.rows?.findIndex(r=>!r.parent&&r.brand===b)??-1;
+  if(!ctx||!st||!st.rows||tb.rows.length!==st.rows.length||idx<0||st.rows[idx]?.brand!==b||st.rows[idx]?.parent){
+    drawM();const e=$(`#mT [data-tg="${CSS.escape(b)}"]`);e&&e.focus({preventScroll:true});return;
+  }
+  const entry=st.rows[idx],rowEl=tb.rows[idx],tgBtn=btn||rowEl.querySelector('[data-tg]');
+  entry.isOpen=opening;
+  if(tgBtn){tgBtn.setAttribute('aria-expanded',String(opening));tgBtn.setAttribute('aria-label',`${opening?'Collapse':'Expand'} ${b} parents`)}
+  let startRenumber=idx+1,delta=0;
+  if(opening){
+    const ks=entry.kids.map(ctx.dec).sort(ctx.cmpK).map((k,i)=>({...k,trc:'par'+(i===0?' par-first':'')+(i===entry.kids.length-1?' par-last':'')}));
+    if(ks.length){
+      const html=ks.map((r,j)=>`<tr class="${r.trc}"><td class="rn">${idx+3+j}</td>${mcols.map(c=>`<td class="${(c.num?'num ':'')+(c.cls||'')}">${c.r(r)}</td>`).join('')}</tr>`).join('');
+      insertRowsFragment(tb,html,rowEl.nextSibling);
+      st.rows.splice(idx+1,0,...ks);
+      startRenumber=idx+1+ks.length;delta=ks.length;
+    }
+  }else{
+    let end=idx+1;while(end<st.rows.length&&st.rows[end].parent)end++;
+    const nDel=end-(idx+1);
+    for(let i=0;i<nDel;i++)tb.rows[idx+1].remove();
+    if(nDel)st.rows.splice(idx+1,nDel);
+    delta=-nDel;
+  }
+  const trs=tb.rows;
+  for(let i=startRenumber;i<trs.length;i++)trs[i].cells[0].textContent=String(i+2);
+  st.nr=st.rows.length;
+  if(st.on&&st.r>idx)st.r=Math.max(idx,st.r+delta);
+  st.r=Math.min(st.r,Math.max(0,st.nr-1));if(st.on)st.paint();
+  T.dispatchEvent(new CustomEvent('sheet:render'));
+};
+$('#mT').closest('.tw').addEventListener('click',e=>{const g=e.target.closest('.tg');if(!g)return;e.stopPropagation();togBrand(g.dataset.tg,g)},true);
+FSNEQuick.attach('#mT',{group:moveFilters,sheetState:()=>SHEETS['#mT'],path:r=>r.parent?[['brand',r.brand],['parent',r.code]]:[['brand',r.brand]],tree:true,noun:'town–parents',vocabKey:()=>[...gsel].sort().join(',')});
 
 /* overview report: national stock first, then each RSL group, then Exposure, LND FC and the
    change since the previous saved month. Totals sum every RSL group in the selected unit, and
@@ -3283,6 +3353,14 @@ function overviewTrendCard(title,series,key,m,plot,cardSpec){
 const ovCellSum=cs=>{let stock=0,exp=0,lnd=0;if(cs)for(const [s,e,l] of cs){stock+=s;exp+=e;lnd+=l}return [stock,exp,lnd]};
 // Select candidates by national Exposure; each bar uses its own Exposure as 100%.
 function overviewBrandDrivers(root,m){
+  if(root?.brand_risk){
+    const out=[];
+    for(const [brand,arr] of Object.entries(root.brand_risk)){
+      const rec=arr[m];
+      if(rec&&rec[0]>0)out.push({brand,exp:rec[0],lnd:rec[1]});
+    }
+    return out.sort((a,b)=>b.exp-a.exp||b.lnd-a.lnd||a.brand.localeCompare(b.brand)).slice(0,6);
+  }
   const brands=new Map();
   for(const town of root?.kids||[]){
     for(const b of town.kids||[]){
@@ -3481,17 +3559,29 @@ function ensureOverviewPlans(lens,unit){
   });
   return entry;
 }
+let overviewPlots=null,overviewSizeKey='';
+function renderOverviewPlots(root,plots){
+  if(!plots)return;
+  const els=$$('[data-ov-plot]',root);
+  // Measure all plot boxes before writing SVGs to avoid interleaved read/write layout thrashing.
+  const sizes=els.map(el=>[el,el.clientWidth,el.clientHeight]);
+  for(const [el,w,h] of sizes){
+    const draw=plots[el.dataset.ovPlot];
+    if(draw)setFragment(el,draw(w,h));
+  }
+}
 function drawOverview(){
   const root=$('#r-overview'),tree=reportUnit==='bdt'?STATUS.total:STATUS.total_kl,source=tree?.m||[];
   const facts=overviewFacts(source,STATUS.groups||[]),saved=facts.map((x,i)=>x?i:null).filter(i=>i!=null);
   overviewMonthButtons(facts);
-  if(!saved.length){root.html='<p class="ov-empty">No saved snapshot</p>';return}
+  if(!saved.length){overviewPlots=null;root.html='<p class="ov-empty">No saved snapshot</p>';return}
   if(overviewMonth==null||!facts[overviewMonth])overviewMonth=saved.at(-1);
   const planEntry=ensureOverviewPlans(overviewPlanLens,reportUnit);
   const plots={};
   root.html=overviewMarkup(tree,facts,overviewMonth,plots,planEntry);
-  // Charts are drawn after layout so every SVG knows its real size.
-  $$('[data-ov-plot]',root).forEach(el=>{el.html=plots[el.dataset.ovPlot](el.clientWidth,el.clientHeight)});
+  overviewPlots=plots;
+  overviewSizeKey=root.clientWidth+'x'+root.clientHeight;
+  renderOverviewPlots(root,plots);
   $$('#overviewMonths button').forEach(b=>b.setAttribute('aria-pressed',+b.dataset.overviewSelect===overviewMonth));
 }
 // Replace only this card so category changes leave neighbouring charts in place.
@@ -3629,8 +3719,19 @@ $('#overviewMonths').addEventListener('keydown',e=>{
 });
 let overviewFrame=0;
 new ResizeObserver(()=>{
-  if(curRep!=='overview'||$('#r-overview').hidden)return;
-  cancelAnimationFrame(overviewFrame);overviewFrame=requestAnimationFrame(drawOverview);
+  const root=$('#r-overview');
+  if(curRep!=='overview'||root.hidden)return;
+  const key=root.clientWidth+'x'+root.clientHeight;
+  if(key===overviewSizeKey)return;
+  cancelAnimationFrame(overviewFrame);
+  overviewFrame=requestAnimationFrame(()=>{
+    if(curRep!=='overview'||root.hidden)return;
+    const now=root.clientWidth+'x'+root.clientHeight;
+    if(now===overviewSizeKey)return;
+    overviewSizeKey=now;
+    if(overviewPlots)renderOverviewPlots(root,overviewPlots);
+    else drawOverview();
+  });
 }).observe($('#r-overview'));
 
 
@@ -3640,7 +3741,6 @@ function statusData(){return statusFacts||STATUS}
 let statusMetricNames=['stock-bdt','exposure-bdt','lnd-bdt'];
 let statusOpen=new Set(),statusNodes=new Map(),statusRoot=statusData().total,statusView='town';
 function indexStatus(n){statusNodes.set(n.id,n);n.kids.forEach(indexStatus)}
-indexStatus(statusRoot);
 let statusMetric=0,statusSort={k:'total',d:-1},statusFocus=null;
 const statusSortMetrics=['Stock','Exposure','LND FC'];
 const statusSortFields=()=>[
@@ -3650,18 +3750,24 @@ const statusSortFields=()=>[
   {k:'doh',label:'DOH · Latest cohort',section:'Other'},
   {k:'name',label:'Name',section:'Other'},
 ];
+let _sSortOptionsKey='';
 function syncStatusSort(selected){
   const fields=statusSortFields();
   let field=fields.find(f=>f.k===statusSort.k);
   if(!field||(field.group!=null&&!selected.includes(statusData().groups[field.group]))){statusSort={k:'total',d:-1};field=fields[0]}
-  const sections=[...new Set(fields.map(f=>f.section))];
-  $('#sSort').html=sections.map(section=>`<optgroup label="${esc(section)}">${fields.filter(f=>f.section===section).map(f=>`<option value="${f.k}"${f.group!=null&&!selected.includes(statusData().groups[f.group])?' disabled':''}>${esc(f.label)}</option>`).join('')}</optgroup>`).join('');
-  $('#sSort').value=statusSort.k;
+  const optKey=statusData().groups.join('|')+'::'+selected.join('|');
+  const selEl=$('#sSort');
+  if(_sSortOptionsKey!==optKey){
+    _sSortOptionsKey=optKey;
+    const sections=[...new Set(fields.map(f=>f.section))];
+    selEl.html=sections.map(section=>`<optgroup label="${esc(section)}">${fields.filter(f=>f.section===section).map(f=>`<option value="${f.k}"${f.group!=null&&!selected.includes(statusData().groups[f.group])?' disabled':''}>${esc(f.label)}</option>`).join('')}</optgroup>`).join('');
+  }
+  selEl.value=statusSort.k;
   const name=statusSort.k==='name',direction=name?(statusSort.d>0?'A → Z':'Z → A'):(statusSort.d>0?'Low → high':'High → low');
   const reverse=name?(statusSort.d>0?'Z → A':'A → Z'):(statusSort.d>0?'High → low':'Low → high');
   const button=$('#sSortDirection');button.textContent=direction;
   button.title=button.ariaLabel='Sort direction: '+direction+'. Reverse to '+reverse;
-  $('#sSort').title=field.label+(name?'':field.k==='doh'?' · '+SERIES.doh.date+' · days':' · '+statusData().labels[statusEnd()]+' · '+unitLabel());
+  selEl.title=field.label+(name?'':field.k==='doh'?' · '+SERIES.doh.date+' · days':' · '+statusData().labels[statusEnd()]+' · '+unitLabel());
   return field;
 }
 function statusSortValue(n,cover,field){
@@ -3692,16 +3798,36 @@ function statusSelectedGroups(){
   return statusData().groups.filter(g=>selected==null||selected.has(g));
 }
 function statusLeaves(root){
-  const leaves=statusData().facets?statusData().facets.filter(r=>!statusCategoryScope||statusCategoryScope.includes(r.category)).map(r=>({...r,m:root===statusData().total_kl?r.m_kl:r.m})):root.kids.flatMap(t=>t.kids.flatMap(b=>b.kids.map(p=>({town:t.name,brand:b.name,parent:String(p.code),pdesc:p.name,m:p.m}))));
+  const data=statusData(),facets=data.facets;
+  let leaves;
+  if(facets){
+    const useKl=root===data.total_kl;
+    if(!statusScope&&!statusCategoryScope&&!useKl)return facets;
+    const catSet=statusCategoryScope?new Set(statusCategoryScope):null;
+    leaves=[];
+    for(let i=0;i<facets.length;i++){
+      const r=facets[i];
+      if(catSet&&!catSet.has(r.category))continue;
+      leaves.push(useKl?{...r,m:r.m_kl}:r);
+    }
+  }else{
+    leaves=root.kids.flatMap(t=>t.kids.flatMap(b=>b.kids.map(p=>({town:t.name,brand:b.name,parent:String(p.code),pdesc:p.name,m:p.m}))));
+  }
   if(!statusScope)return leaves;
   // Category parts of a leaf share one scale, so their sum equals the traced amount.
   const totals=new Map();
-  for(const r of leaves){const key=statusLeafKey(r.town,r.brand,r.parent),at=r.m[statusSnap];const have=at?statusGroup==null?sum(at.map(c=>c[statusMetric])):at[statusGroup][statusMetric]:0;totals.set(key,(totals.get(key)||0)+have)}
+  for(let i=0;i<leaves.length;i++){
+    const r=leaves[i],key=statusLeafKey(r.town,r.brand,r.parent),at=r.m[statusSnap];
+    let have=0;
+    if(at){if(statusGroup==null){for(let g=0;g<at.length;g++)have+=at[g][statusMetric]||0}else have=at[statusGroup][statusMetric]||0}
+    totals.set(key,(totals.get(key)||0)+have);
+  }
   const scaled=[];
-  for(const r of leaves){
-    const amount=statusScope.get(statusLeafKey(r.town,r.brand,r.parent));
+  for(let i=0;i<leaves.length;i++){
+    const r=leaves[i],key=statusLeafKey(r.town,r.brand,r.parent);
+    const amount=statusScope.get(key);
     if(amount==null)continue;
-    const have=totals.get(statusLeafKey(r.town,r.brand,r.parent)),k=have>0?amount/have:0;
+    const have=totals.get(key),k=have>0?amount/have:0;
     if(!(k>0))continue;
     // A node that sits in one RSL group traces only that group; every other group's cell is zero.
     scaled.push({...r,m:r.m.map(cs=>cs&&cs.map((c,g)=>statusGroup==null||g===statusGroup?c.map(v=>v*k):c.map(()=>0)))});
@@ -3710,35 +3836,79 @@ function statusLeaves(root){
 }
 // DOH always describes the latest saved cohort of the rows, whichever snapshot the node refers to.
 function statusPairs(){
-  const pairs=SERIES.doh.pairs;
-  if(!statusData().facets)return statusScope?pairs.filter(p=>statusScope.has(statusLeafKey(p.t,p.b,p.p))):pairs;
-  const rates=new Map(pairs.map(p=>[statusLeafKey(p.t,p.b,p.p),p.rate])),selected=new Map();
-  for(const r of statusData().facets){
-    const key=statusLeafKey(r.town,r.brand,r.parent);
-    if(!statusFilters.matches(r)||(statusScope&&!statusScope.has(key))||(statusCategoryScope&&!statusCategoryScope.includes(r.category)))continue;
-    const latest=r.m_kl.at(-1);if(!latest)continue;
-    if(!selected.has(key))selected.set(key,{t:r.town,b:r.brand,p:r.parent,rate:rates.get(key)??null,stock:{}});
-    const pair=selected.get(key);
-    latest.forEach((cell,g)=>{pair.stock[statusData().groups[g]]=(pair.stock[statusData().groups[g]]||0)+cell[0]});
+  const pairs=SERIES.doh.pairs,data=statusData(),facets=data.facets;
+  if(!facets)return statusScope?pairs.filter(p=>statusScope.has(statusLeafKey(p.t,p.b,p.p))):pairs;
+  const groups=data.groups,ng=groups.length,rates=new Map();
+  for(let i=0;i<pairs.length;i++){const p=pairs[i];rates.set(p.t+'\u0000'+p.b+'\u0000'+p.p,p.rate)}
+  const checks=typeof FSNEFilters!=='undefined'&&statusFilters.state?FSNEFilters.activeChecks(statusFilters.state):null;
+  const catSet=statusCategoryScope?new Set(statusCategoryScope):null;
+  const selected=new Map();
+  for(let i=0;i<facets.length;i++){
+    const r=facets[i];
+    if(catSet&&!catSet.has(r.category))continue;
+    if(checks?!FSNEFilters.matchesChecks(r,checks):!statusFilters.matches(r))continue;
+    if(statusScope&&!statusScope.has(statusLeafKey(r.town,r.brand,r.parent)))continue;
+    const mkl=r.m_kl,latest=mkl[mkl.length-1];if(!latest)continue;
+    const key=r.town+'\u0000'+r.brand+'\u0000'+r.parent;
+    let pair=selected.get(key);
+    if(!pair){pair={t:r.town,b:r.brand,p:r.parent,rate:rates.get(key)??null,stock:{}};selected.set(key,pair)}
+    const st=pair.stock;
+    for(let g=0;g<ng;g++){const v=latest[g][0];if(v)st[groups[g]]=(st[groups[g]]||0)+v;else if(!(groups[g] in st))st[groups[g]]=0}
   }
   return [...selected.values()];
 }
 function filteredStatusTree(){
-  const source=reportUnit==='bdt'?statusData().total:statusData().total_kl;
-  const root={name:statusView==='town'?'All towns':'All brands',id:'total',m:source.m.map(cs=>cs?statusData().groups.map(()=>[0,0,0]):null),kids:[]};
-  const nodes=new Map(),selected=new Set(statusSelectedGroups());
-  function add(n,m){m.forEach((cs,i)=>{if(!cs)return;if(!n.m[i])n.m[i]=statusData().groups.map(()=>[0,0,0]);cs.forEach((c,g)=>{if(selected.has(statusData().groups[g]))c.forEach((v,j)=>n.m[i][g][j]+=v)})})}
-  for(const row of statusLeaves(source)){
-    if(!statusFilters.matches(row))continue;
-    add(root,row.m);
-    const order=statusView==='town'?['town','brand','parent']:statusView==='brand-town'?['brand','town','parent']:['brand','parent','town'];
-    let parent=root;const path=[],ids=[];
-    order.forEach((key,level)=>{
-      ids.push(row[key]);path.push(key==='parent'?row.pdesc:row[key]);const id=encodeURIComponent(JSON.stringify(ids));
-      let n=nodes.get(id);
-      if(!n){n={id,name:path.at(-1),level,path:[...path],town:row.town,brand:row.brand,code:key==='parent'?row.parent:undefined,parentCode:row.parent,m:statusData().labels.map(()=>null),kids:[]};nodes.set(id,n);parent.kids.push(n)}
-      add(n,row.m);parent=n;
-    });
+  const data=statusData(),useKl=reportUnit==='kl',source=useKl?data.total_kl:data.total;
+  const groups=data.groups,ng=groups.length,nm=data.labels.length;
+  const selSet=new Set(statusSelectedGroups()),selMask=groups.map(g=>selSet.has(g));
+  const emptyMonth=()=>{const a=new Array(ng);for(let g=0;g<ng;g++)a[g]=[0,0,0];return a};
+  const root={name:statusView==='town'?'All towns':'All brands',id:'total',m:source.m.map(cs=>cs?emptyMonth():null),kids:[],_kmap:new Map()};
+  function add(n,m){
+    const nmArr=n.m;
+    for(let i=0;i<m.length;i++){
+      const cs=m[i];if(!cs)continue;
+      let dm=nmArr[i];if(!dm)dm=nmArr[i]=emptyMonth();
+      for(let g=0;g<ng;g++){
+        if(!selMask[g])continue;
+        const c=cs[g],d=dm[g];
+        d[0]+=c[0];d[1]+=c[1];d[2]+=c[2];
+      }
+    }
+  }
+  const order=statusView==='town'?['town','brand','parent']:statusView==='brand-town'?['brand','town','parent']:['brand','parent','town'];
+  const k0=order[0],k1=order[1],k2=order[2];
+  const checks=typeof FSNEFilters!=='undefined'&&statusFilters.state?FSNEFilters.activeChecks(statusFilters.state):null;
+  const directFacets=!statusScope&&data.facets;
+  const catSet=directFacets&&statusCategoryScope?new Set(statusCategoryScope):null;
+  const rows=directFacets?data.facets:statusLeaves(source);
+  for(let idx=0;idx<rows.length;idx++){
+    const row=rows[idx];
+    if(catSet&&!catSet.has(row.category))continue;
+    if(checks?!FSNEFilters.matchesChecks(row,checks):!statusFilters.matches(row))continue;
+    const rm=directFacets?(useKl?row.m_kl:row.m):row.m;
+    add(root,rm);
+    const v0=row[k0],v1=row[k1],v2=row[k2];
+    const p0=k0==='parent'?row.pdesc:v0;
+    let n0=root._kmap.get(v0);
+    if(!n0){
+      n0={id:encodeURIComponent(JSON.stringify([v0])),name:p0,level:0,path:[p0],town:row.town,brand:row.brand,code:k0==='parent'?row.parent:undefined,parentCode:row.parent,m:new Array(nm).fill(null),kids:[],_kmap:new Map()};
+      root._kmap.set(v0,n0);root.kids.push(n0);
+    }
+    add(n0,rm);
+    const p1=k1==='parent'?row.pdesc:v1;
+    let n1=n0._kmap.get(v1);
+    if(!n1){
+      n1={id:encodeURIComponent(JSON.stringify([v0,v1])),name:p1,level:1,path:[p0,p1],town:row.town,brand:row.brand,code:k1==='parent'?row.parent:undefined,parentCode:row.parent,m:new Array(nm).fill(null),kids:[],_kmap:new Map()};
+      n0._kmap.set(v1,n1);n0.kids.push(n1);
+    }
+    add(n1,rm);
+    const p2=k2==='parent'?row.pdesc:v2;
+    let n2=n1._kmap.get(v2);
+    if(!n2){
+      n2={id:encodeURIComponent(JSON.stringify([v0,v1,v2])),name:p2,level:2,path:[p0,p1,p2],town:row.town,brand:row.brand,code:k2==='parent'?row.parent:undefined,parentCode:row.parent,m:new Array(nm).fill(null),kids:[]};
+      n1._kmap.set(v2,n2);n1.kids.push(n2);
+    }
+    add(n2,rm);
   }
   return root;
 }
@@ -3830,11 +4000,57 @@ function statusName(n){
 }
 function drawStatus(){
   statusTip.hidden=true;
-  statusRoot=filteredStatusTree();statusNodes=new Map();indexStatus(statusRoot);
-  const dohPairs=statusPairs(),selected=statusSelectedGroups(),groupIndices=selected.map(g=>statusData().groups.indexOf(g));
+  const selected=statusSelectedGroups(),groupIndices=selected.map(g=>statusData().groups.indexOf(g));
+  const emptyCover={value:null,stock:0,coveredStock:0,rate:0,missing:0,missingStock:0,pairs:0};
+  const cacheable=typeof statusFilters.snapshot==='function'&&!statusScope;
+  const cacheKey=cacheable?[statusData()===STATUS?0:1,statusData().facets?.length||0,reportUnit,statusView,statusFilters.snapshot(),selected.join('\u0001'),statusCategoryScope?statusCategoryScope.join('\u0001'):''].join('\u0002'):null;
+  const cache=drawStatus._cache;
+  let dohMap;
+  if(cache&&cacheKey!=null&&cache.key===cacheKey){
+    statusRoot=cache.root;statusNodes=cache.nodes;dohMap=cache.dohMap;
+  }else{
+    statusRoot=filteredStatusTree();statusNodes=new Map();indexStatus(statusRoot);
+    const dohPairs=statusPairs();
+    dohMap=new Map();
+    if(dohPairs.length){
+      const accs=new Map();
+      const getAcc=key=>{let a=accs.get(key);if(!a){a={stock:0,coveredStock:0,rate:0,missing:0,missingStock:0,pairs:0};accs.set(key,a)}return a};
+      const addTo=(a,vol,rate)=>{a.stock+=vol;a.pairs++;if(rate==null){a.missing++;a.missingStock+=vol}else{a.rate+=rate;a.coveredStock+=vol}};
+      const srcPairs=statusData().facets?dohPairs:dohPairs.filter(p=>statusFilters.matches({town:p.t,brand:p.b,parent:p.p},'category'));
+      const seenTotal=new Set();
+      for(let i=0;i<srcPairs.length;i++){
+        const p=srcPairs[i],st=p.stock;
+        let vol=0;
+        if(st)for(let j=0;j<selected.length;j++){const v=st[selected[j]];if(v)vol+=v}
+        if(!(vol>0))continue;
+        const tpKey=p.t+'\u0000'+p.p;
+        if(seenTotal.has(tpKey))throw Error('Duplicate DOH town-parent');
+        seenTotal.add(tpKey);
+        const k0=statusView==='town'?p.t:p.b;
+        const k1=statusView==='town'?p.b:statusView==='brand-town'?p.t:p.p;
+        const k2=statusView==='brand-parent'?p.t:p.p;
+        addTo(getAcc('total'),vol,p.rate);
+        addTo(getAcc('0\u0001'+k0),vol,p.rate);
+        addTo(getAcc('1\u0001'+k0+'\u0001'+k1),vol,p.rate);
+        addTo(getAcc('2\u0001'+k0+'\u0001'+k1+'\u0001'+k2),vol,p.rate);
+      }
+      for(const [k,a] of accs){
+        dohMap.set(k,{value:!a.coveredStock?null:a.rate>0?a.coveredStock/a.rate*30:Infinity,stock:a.stock,coveredStock:a.coveredStock,rate:a.rate,missing:a.missing,missingStock:a.missingStock,pairs:a.pairs});
+      }
+    }
+    drawStatus._cache=cacheKey!=null?{key:cacheKey,root:statusRoot,nodes:statusNodes,dohMap}:null;
+  }
+  const coverOf=n=>{
+    if(!dohMap.size)return emptyCover;
+    if(n.id==='total')return dohMap.get('total')||emptyCover;
+    const key=n.level===0?'0\u0001'+(statusView==='town'?n.name:n.path[0])
+      :n.level===1?'1\u0001'+(statusView==='town'?n.town+'\u0001'+n.name:statusView==='brand-town'?n.path[0]+'\u0001'+n.path[1]:n.path[0]+'\u0001'+n.code)
+      :'2\u0001'+(statusView==='town'?n.town+'\u0001'+n.brand+'\u0001'+n.code:statusView==='brand-town'?n.path[0]+'\u0001'+n.path[1]+'\u0001'+n.code:n.path[0]+'\u0001'+n.parentCode+'\u0001'+n.path[2]);
+    return dohMap.get(key)||emptyCover;
+  };
   const field=syncStatusSort(selected),headerSort={k:statusSortColumn(field),d:statusSort.d};
   const flat=[],decorate=n=>{
-    const cover=dohSummary(statusDohPairs(n,statusView,dohPairs),new Set(selected));
+    const cover=coverOf(n);
     return {...n,total:statusAmount(n),cover,sortValue:statusSortValue(n,cover,field)};
   };
   const decorated=new Map(),row=n=>{if(!decorated.has(n.id))decorated.set(n.id,decorate(n));return decorated.get(n.id)};
@@ -3846,13 +4062,13 @@ function drawStatus(){
       if(flat.length>start){flat[start].trc+=' par-first';flat.at(-1).trc+=' par-last'}}
   }
   statusRoot.kids.slice().sort(compare).forEach(n=>visit(n));
-  flat.forEach((n,i)=>{if(i%2)n.trc+=' alt'});
+  const bkCls=(pos,last)=>' bk'+(pos===0?' bk-l':'')+(pos===last?' bk-r':''),bkLast=groupIndices.length;
   const cols=[{k:'name',h:statusHierarchy().replaceAll(' → ',' / '),cls:'name',r:statusName},
-    ...groupIndices.map(i=>({k:'g'+i,h:esc(statusData().groups[i]),num:1,cls:'rsl-cell'+(statusData().groups[i].replace(/\s/g,'')==='>10M'?' long-rsl':''),r:n=>statusCell(n,i)})),
-    {k:'total',h:'Total ('+unitLabel()+')',num:1,r:n=>n.total==null?'—':amount(n.total)},
-    {k:'spark',h:statusMetricLabel()+' trend',ctr:1,nosort:1,cls:'hmc sp',r:statusSpark},
-    {k:'doh',h:'DOH (days)',help:'doh',num:1,r:statusDohCell},
-    {k:'now',h:(statusEnd()?statusData().labels[0].split(' ')[0]+'→':'')+statusData().labels[statusEnd()].split(' ')[0]+' ('+unitLabel()+')',num:1,nosort:1,r:n=>{const p=statusPts(n);if(p.length<2)return `<b style="font-weight:600">${p[0]==null?'—':amount(p[0],1)}</b>`;return `${p[0]==null?'—':amount(p[0],1)} → <b style="font-weight:600">${p.at(-1)==null?'—':amount(p.at(-1),1)}</b>`}}];
+    ...groupIndices.map((i,pos)=>{const isLong=statusData().groups[i].replace(/\s/g,'')==='>10M';return {k:'g'+i,h:esc(statusData().groups[i]),num:1,w:isLong?152:112,cls:'rsl-cell'+(isLong?' long-rsl':'')+bkCls(pos,bkLast),r:n=>statusCell(n,i)}}),
+    {k:'total',h:'Total ('+unitLabel()+')',num:1,w:124,cls:bkCls(bkLast,bkLast).trim(),r:n=>n.total==null?'—':amount(n.total)},
+    {k:'spark',h:statusMetricLabel()+' trend',ctr:1,nosort:1,w:96,cls:'hmc sp',r:statusSpark},
+    {k:'doh',h:'DOH (days)',help:'doh',num:1,r:statusDohCell,w:112},
+    {k:'now',h:(statusEnd()?statusData().labels[0].split(' ')[0]+'→':'')+statusData().labels[statusEnd()].split(' ')[0]+' ('+unitLabel()+')',num:1,nosort:1,w:160,r:n=>{const p=statusPts(n);if(p.length<2)return `<b style="font-weight:600">${p[0]==null?'—':amount(p[0],1)}</b>`;return `${p[0]==null?'—':amount(p[0],1)} → <b style="font-weight:600">${p.at(-1)==null?'—':amount(p.at(-1),1)}</b>`}}];
   const all=row(statusRoot),foot=[all.name,...groupIndices.map(i=>statusCell(all,i)),amount(statusAmount(all)),statusSpark(all),statusDohCell(all),cols.at(-1).r(all)];
   table({t:'#sT',cols,rows:flat,sort:headerSort,groups:[{span:1,label:statusHierarchy()}, {span:selected.length+1,label:statusData().labels[statusEnd()]+' · '+statusMetricNames[statusMetric]+' · '+unitLabel()},{span:3,label:statusMetricLabel()+' overview'}],
     onSort:k=>{const key=k.startsWith('g')?k+'m'+statusMetric:k;statusSort={k:key,d:headerSort.k===k?-statusSort.d:k==='name'?1:-1};drawStatus()},foot,
@@ -3865,13 +4081,66 @@ function drawStatus(){
   const specs=[...selected.map((g,i)=>({column:i+1,lens,scope:n=>({...scope(n),filters:{...scope(n).filters,rsl:[normalizeEvolutionRsl(g)]},label:n.name+' · '+g})})),
     {column:selected.length+1,lens,scope}];
   bindEvolutionCells('#sT',flat,specs,all);
-  $$('#sT tr').forEach(tr=>{if(tr.cells.length!==cols.length+1)return;for(let i=2;i<=selected.length+2;i++){tr.cells[i].classList.add('bk');if(i===2)tr.cells[i].classList.add('bk-l');if(i===selected.length+2)tr.cells[i].classList.add('bk-r')}});
+  drawStatus._ctx={cols,row,compare,specs};
+  $$('#sT thead tr').forEach(tr=>{if(tr.cells.length!==cols.length+1)return;for(let i=2;i<=selected.length+2;i++){tr.cells[i].classList.add('bk');if(i===2)tr.cells[i].classList.add('bk-l');if(i===selected.length+2)tr.cells[i].classList.add('bk-r')}});
   const gh=$$('#sT th.group-h')[2];if(gh)gh.classList.add('bk','bk-l','bk-r');
-  $('#sCount').textContent=`${flat.filter(n=>!n.level).length} ${statusView==='town'?'towns':'brands'} · ${flat.length} rows`;
+  $('#sCount').textContent=`${statusRoot.kids.length} ${statusView==='town'?'towns':'brands'} · ${flat.length} rows`;
   $('#sHierarchyNote').textContent='▸ '+statusHierarchy();
   $('#sCategoryNote').textContent=statusCategoryLabel()+' · latest saved snapshot each month';
 }
-$('#sT').closest('.tw').addEventListener('click',e=>{const b=e.target.closest('[data-stg]');if(!b)return;e.stopPropagation();const id=b.dataset.stg;statusOpen.has(id)?statusOpen.delete(id):statusOpen.add(id);drawStatus();$(`#sT [data-stg="${id}"]`)?.focus({preventScroll:true})},true);
+$('#sT').closest('.tw').addEventListener('click',e=>{
+  const b=e.target.closest('[data-stg]');if(!b)return;e.stopPropagation();
+  const id=b.dataset.stg,opening=!statusOpen.has(id);
+  opening?statusOpen.add(id):statusOpen.delete(id);
+  const T=$('#sT'),tb=T.tBodies[0],st=SHEETS['#sT'],ctx=drawStatus._ctx,node=statusNodes.get(id);
+  const tr=b.closest('tr'),idx=tr?tr.sectionRowIndex:st?.rows?.findIndex(r=>r.id===id)??-1;
+  if(!ctx||!st||!st.rows||!node||!node.kids.length||tb.rows.length!==st.rows.length||idx<0||st.rows[idx]?.id!==id){
+    drawStatus();$(`#sT [data-stg="${id}"]`)?.focus({preventScroll:true});return;
+  }
+  statusTip.hidden=true;
+  const entry=st.rows[idx],rowEl=tb.rows[idx];
+  entry.isOpen=opening;
+  b.setAttribute('aria-expanded',String(opening));
+  b.setAttribute('aria-label',(opening?'Collapse':'Expand')+' '+node.name);
+  let startRenumber=idx+1,delta=0;
+  if(opening){
+    const added=[];
+    const visitSub=n=>{
+      const openSub=statusOpen.has(n.id);
+      const item={...ctx.row(n),isOpen:openSub,trc:'par'};added.push(item);
+      if(openSub&&n.kids.length){
+        const s=added.length;n.kids.slice().sort(ctx.compare).forEach(visitSub);
+        if(added.length>s){added[s].trc+=' par-first';added.at(-1).trc+=' par-last'}
+      }
+    };
+    node.kids.slice().sort(ctx.compare).forEach(visitSub);
+    if(added.length){
+      added[0].trc+=' par-first';added.at(-1).trc+=' par-last';
+      if(entry.level>0&&rowEl.classList.contains('par-last')){rowEl.classList.remove('par-last');entry.trc=entry.trc.replace(/\bpar-last\b/g,'').trim()}
+      const html=added.map((r,j)=>`<tr class="${r.trc}"><td class="rn">${idx+3+j}</td>${ctx.cols.map(c=>`<td class="${(c.num?'num ':'')+(c.cls||'')}">${c.r(r)}</td>`).join('')}</tr>`).join('');
+      insertRowsFragment(tb,html,rowEl.nextSibling);
+      st.rows.splice(idx+1,0,...added);
+      bindEvolutionCells('#sT',st.rows,ctx.specs,null,idx+1,added.length);
+      startRenumber=idx+1+added.length;delta=added.length;
+    }
+  }else{
+    let end=idx+1;while(end<st.rows.length&&st.rows[end].level>entry.level)end++;
+    const nDel=end-(idx+1);
+    for(let i=0;i<nDel;i++)tb.rows[idx+1].remove();
+    if(nDel)st.rows.splice(idx+1,nDel);
+    delta=-nDel;
+    if(entry.level>0&&(idx===st.rows.length-1||st.rows[idx+1].level<entry.level)){
+      rowEl.classList.add('par-last');if(!/\bpar-last\b/.test(entry.trc))entry.trc+=' par-last';
+    }
+  }
+  const trs=tb.rows;
+  for(let i=startRenumber;i<trs.length;i++)trs[i].cells[0].textContent=String(i+2);
+  st.nr=st.rows.length;
+  if(st.on&&st.r>idx)st.r=Math.max(idx,st.r+delta);
+  st.r=Math.min(st.r,Math.max(0,st.nr-1));if(st.on)st.paint();
+  $('#sCount').textContent=`${statusRoot.kids.length} ${statusView==='town'?'towns':'brands'} · ${st.rows.length} rows`;
+  T.dispatchEvent(new CustomEvent('sheet:render'));
+},true);
 $('#sMetric').onchange=e=>{statusMetric=+e.target.value;drawStatus()};
 $('#sOrder').onchange=()=>setStatusView('status');
 $('#sSort').onchange=e=>{const k=e.target.value;statusSort={k,d:k==='name'?1:statusSort.k==='name'?-1:statusSort.d};drawStatus()};
@@ -3907,9 +4176,10 @@ function openStatusChart(n){
   $$('#mvBody [data-status-month]').forEach(el=>{el.onmouseenter=()=>monthInfo(+el.dataset.statusMonth);el.onclick=()=>monthInfo(+el.dataset.statusMonth);el.onfocus=()=>monthInfo(+el.dataset.statusMonth)});
   $('#mv').hidden=false;$('#mvClose').focus();
 }
-drawStatus();
 const statusOrder=()=>statusView==='town'?['town','brand','parent']:statusView==='brand-town'?['brand','town','parent']:['brand','parent','town'];
 FSNEQuick.attach('#sT',{group:statusFilters,sheetState:()=>SHEETS['#sT'],tree:true,noun:'town–parent rows',
+  vocabKey:()=>[statusData()===STATUS?0:1,statusScope?1:0,statusCategoryScope?statusCategoryScope.join(','):'',statusData().facets?.length||0].join('|'),
+  vocabSource:()=>(!statusScope&&!statusCategoryScope&&statusData().facets)?statusData().facets:statusLeaves(statusData().total),
   path:n=>n.id==='total'?[]:statusOrder().slice(0,n.level+1).map(d=>[d,d==='parent'?n.parentCode:n[d]])});
 
 /* Show data: the brand-status / town-status page itself, moved into a full-screen dialog and scoped to a chart node, band, or Overview visual. */
@@ -4025,13 +4295,19 @@ function applyReportUnit(unit,keepWaterfall){
   syncUnitControls();
   if(!keepWaterfall){$('#mv').hidden=true;sel=null}
   syncReportUnitLabels();
-  buildData();drawB();drawNote();drawScale();drawM();drawTransfer();drawRescue();
-  if(statusSaved)drawStatus();
-  else setStatusView(curRep==='status'?'status':'town');
+  const dirty=typeof repDirty!=='undefined'?repDirty:null;
+  if(dirty)dirty.batch=dirty.transfer=dirty.salespush=dirty.move=dirty.status=true;
+  const repView=$('#v-reports'),onReports=typeof repView?.classList?.contains!=='function'||repView.classList.contains('on');
+  if(statusSaved){if(dirty)dirty.status=false;drawStatus()}
+  else if(onReports){
+    if(curRep==='batch'||curRep==='transfer'||curRep==='salespush'||curRep==='move'){if(typeof ensureRep==='function')ensureRep(curRep)}
+    else if(curRep==='status'||curRep==='town'){if(dirty)dirty.status=false;setStatusView(curRep)}
+    else if(typeof ACTION_PLANS!=='undefined'&&ACTION_PLANS.includes(curRep))drawRescue();
+    else if(curRep==='not-actionables')drawNotActionables();
+  }
   if(curRep==='overview')drawOverview();
-  if(curRep==='not-actionables')drawNotActionables();
-  if((curRep==='evolution'||$('#evoDialog').open)&&window.FSNE?.evolution)window.FSNE.evolution.setUnit(reportUnit,bdtScale);
-  if(keepWaterfall&&sel){B.some(x=>x.brand===sel.brand)?drawDetail():($('#mv').hidden=true,sel=null)}
+  if((curRep==='evolution'||$('#evoDialog')?.open)&&window.FSNE?.evolution)window.FSNE.evolution.setUnit(reportUnit,bdtScale);
+  if(keepWaterfall&&sel){if(typeof ensureRep==='function')ensureRep('move');B.some(x=>x.brand===sel.brand)?drawDetail():($('#mv').hidden=true,sel=null)}
 }
 function syncReportUnitLabels(){
   if($('#evoDialog').open){const label=$('#evoDialogScope');label.textContent=label.textContent.replace(/(?:Cr BDT|Lac BDT|KL)$/,unitLabel())}
@@ -4291,9 +4567,13 @@ function drawRescueSummary(){
   const card=(l,v,d)=>`<div class="rc-card" title="${esc(l.replaceAll('&lt;','<'))}: ${esc(d)}"><small>${l}</small><div><b>${v}</b><span>${d}</span></div></div>`;
   $('#rcCards').html=card(`LND entering ${esc(pg.soon_label)} in 30 days`,`${amount(soonLnd)}<i>${u}</i>`,`${f(soon.length)} batch${soon.length===1?'':'es'} · RSL ≤ ${pg.soon_days} days`);
 }
+let _rcTreeCache=null;
 function drawRescueTable(){
   const pg=rcMeta(),rot=pg.rotation?1:0;
-  const rows=planFilters.rows(),root=rcTree(rows);
+  const rcKeyStr=[rcCur,rcOrder,reportUnit,rcHasCurrent()?1:0,rcPlanVersion,planFilters.snapshot()].join('|');
+  let root;
+  if(_rcTreeCache&&_rcTreeCache.key===rcKeyStr){root=_rcTreeCache.root}
+  else{root=rcTree(planFilters.rows());_rcTreeCache={key:rcKeyStr,root}}
   const lv=RC_ORDER[rcOrder],hier=lv.map(k=>RC_LEVEL[k]).join(' → '),flat=[];
   rcNodes=new Map([['all',root]]);
   (function visit(nodes){nodes.slice().sort(cmp(rcSort.k,rcSort.d)).forEach(n=>{rcNodes.set(n.id,n);n.isOpen=rcOpen.has(n.id);n.trc=n.level?'par':'';flat.push(n);
@@ -4332,7 +4612,7 @@ function drawRescueTable(){
   $('#rCount').textContent=`${tops} ${RC_LEVEL[lv[0]].toLowerCase()}${tops===1?'':'s'} · ${flat.length} row${flat.length===1?'':'s'}`;
   rcCount();
 }
-FSNEQuick.attach('#rT',{group:planFilters,sheetState:()=>SHEETS['#rT'],tree:true,noun:'batches',path:n=>n.id==='all'?[]:n.id.split('\u0001').slice(1).map((v,i)=>[RC_ORDER[rcOrder][i],v])});
+FSNEQuick.attach('#rT',{group:planFilters,sheetState:()=>SHEETS['#rT'],tree:true,noun:'batches',vocabKey:()=>rcCur+'|'+RCR.length,path:n=>n.id==='all'?[]:n.id.split('\u0001').slice(1).map((v,i)=>[RC_ORDER[rcOrder][i],v])});
 function drawRescue(){
   const has=RCR.length>0,pg=rcMeta();$('#rcEmpty').hidden=has;
   $('#rcEmpty').textContent=RESCUE.rows?`No ${pg.label} batches${pg.exposure_only?' with exposure':''} in this run.`:'This run was calculated before this report existed. Start a new run to see it.';
@@ -4355,7 +4635,8 @@ function drawRescue(){
    action plan input file. */
 const rcPK=(pg,s,b,m,t)=>[pg,s,b,m??'',t??''].join('\u0001');
 const rcKey=(s,b,m,t)=>rcPK(rcMeta().key,s,b,m,t);
-function rcIndexPlans(){rcPlanIdx=new Map(Object.values(rcPlans).map(p=>[rcPK(p.page||'rescue',p.scope,p.brand,p.material,p.town),p]))}
+let rcPlanVersion=0;
+function rcIndexPlans(){rcPlanVersion++;rcPlanIdx=new Map(Object.values(rcPlans).map(p=>[rcPK(p.page||'rescue',p.scope,p.brand,p.material,p.town),p]))}
 function rcEffective(r){return rcPlanIdx.get(rcKey('town',r.brand,r.material,r.town))||rcPlanIdx.get(rcKey('sku',r.brand,r.material))||rcPlanIdx.get(rcKey('brand',r.brand))||null}
 function rcPlanStatus(p){const st=new Set(p.categories.map(c=>RC_CATS.find(x=>x.c===c)?.status));return ['Actionable','Incorrect Stock','Not actionable'].find(s=>st.has(s))||null}
 function rcPlanText(p){return [...RC_CATS.map(x=>x.c).filter(c=>p.categories.includes(c)),...(p.remarks?[p.remarks]:[])].join('; ')||null}
@@ -4500,9 +4781,13 @@ const naMonths=NOTACTIONABLES.months||[];
 let naMonth=naMonths.length-1,naBand='',naSort={k:'stock',d:-1},naOpen=new Set();
 const notActionableFilters=new FSNEFilters.Group({container:$('#naFilters'),rows:()=>naRows().filter(r=>!naBand||r.rsl===naBand),onChange:()=>{naResetSelection();drawNotActionables()}});
 const naValue=(r,k)=>r[k+'_'+reportUnit]||0;
+const _naRowsCache=new Map();
 function naRows(){
-  const m=naMonths[naMonth];
-  return (m?.rows||[]).map(a=>Object.fromEntries(NOTACTIONABLES.cols.map((c,i)=>[c,a[i]])));
+  if(_naRowsCache.has(naMonth))return _naRowsCache.get(naMonth);
+  const m=naMonths[naMonth],cols=NOTACTIONABLES.cols||[];
+  const rows=(m?.rows||[]).map(a=>{const o={};for(let i=0;i<cols.length;i++)o[cols[i]]=a[i];return o});
+  _naRowsCache.set(naMonth,rows);
+  return rows;
 }
 function naFiltered(){return notActionableFilters.rows()}
 function naNode(id,level,name,code=null){return {id,level,name,code,kids:[],map:new Map(),stock:0,n:0,rsls:new Set(),plans:new Map()}}
@@ -4529,6 +4814,7 @@ function naName(n){
   const label=`<span title="${esc(n.name)}">${esc(n.name)}</span>${n.code?`<small>${esc(n.code)}</small>`:''}`;
   return `<span class="pn" style="padding-left:${n.level*18}px">${n.kids.length?`<button class="tg" data-na-toggle="${esc(n.id)}" aria-expanded="${n.isOpen}" aria-label="${n.isOpen?'Collapse':'Expand'} ${esc(n.name)}">▸</button>`:''}${label}</span>`;
 }
+let _naTreeCache=null;
 function drawNotActionables(){
   const available=naMonths.length>0;
   $('#naUnavailable').hidden=available;$('#naBody').hidden=!available;
@@ -4540,7 +4826,10 @@ function drawNotActionables(){
     $('#naRsl').html='<option value="">All RSL</option>'+NOTACTIONABLES.groups.map(g=>`<option value="${esc(g)}">${esc(g.replaceAll(' ',''))}</option>`).join('');
   }
   $('#naMonth').value=String(naMonth);$('#naRsl').value=naBand;
-  const rows=naFiltered(),root=naTree(rows);
+  const naKeyStr=[naMonth,naBand,reportUnit,notActionableFilters.snapshot()].join('|');
+  let root;
+  if(_naTreeCache&&_naTreeCache.key===naKeyStr){root=_naTreeCache.root}
+  else{root=naTree(naFiltered());_naTreeCache={key:naKeyStr,root}}
   const flat=[];
   (function visit(nodes){nodes.slice().sort(cmp(naSort.k,naSort.d)).forEach(n=>{
     n.isOpen=naOpen.has(n.id);n.trc=n.level?'par':'';flat.push(n);
@@ -4560,7 +4849,7 @@ function drawNotActionables(){
     onSort:k=>{naSort=naSort.k===k?{k,d:-naSort.d}:{k,d:k==='name'?1:-1};$('#naSort').value='';drawNotActionables()}});
   $('#naCount').textContent=`${f(root.n)} batches · ${f(root.kids.length)} brands`;
 }
-FSNEQuick.attach('#naT',{group:notActionableFilters,sheetState:()=>SHEETS['#naT'],tree:true,noun:'batches',path:n=>JSON.parse(n.id).slice(0,3).map((v,i)=>[['brand','parent','town'][i],v])});
+FSNEQuick.attach('#naT',{group:notActionableFilters,sheetState:()=>SHEETS['#naT'],tree:true,noun:'batches',vocabKey:()=>naMonth+'|'+naBand,path:n=>JSON.parse(n.id).slice(0,3).map((v,i)=>[['brand','parent','town'][i],v])});
 function naResetSelection(){if(SHEETS['#naT'])SHEETS['#naT'].on=false}
 $('#naMonth').onchange=e=>{naMonth=+e.target.value;naOpen.clear();naResetSelection();drawNotActionables()};
 $('#naRsl').onchange=e=>{naBand=e.target.value;naResetSelection();drawNotActionables()};

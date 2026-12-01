@@ -13,13 +13,17 @@
     try { const url = new URL(value, location.href); return url.origin + url.pathname; }
     catch { return '[invalid URL]'; }
   };
+  let dirty = false;
   const save = () => {
+    if (!dirty) return;
+    dirty = false;
     try { sessionStorage.setItem(STORAGE, JSON.stringify({events: events.slice(-300), dropped: dropped + Math.max(0, events.length - 300)})); }
     catch { /* Recording continues when storage is unavailable. */ }
   };
   const record = (kind, detail = {}) => {
     events.push({time: new Date().toISOString(), session, kind, ...detail});
     if (events.length > LIMIT) { events.shift(); dropped++; }
+    dirty = true;
     if (kind.includes('error') || kind === 'pagehide') save();
   };
   try {

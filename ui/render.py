@@ -5,6 +5,7 @@ from html import escape
 from pathlib import Path
 
 from server.action_plans import decorate
+from ui.payload_codec import pack_payload, unpack_payload
 from ui.samples import downloads
 
 UI = Path(__file__).resolve().parent
@@ -29,6 +30,7 @@ def render(payload: dict | None = None, run: dict | None = None, *, global_filte
                 .replace("/*HISTORY_INSPECTOR*/", (UI / "history_inspector.js").read_text(encoding="utf-8"))
                 .replace("/*APP_CONTROLS*/", (UI / "app_controls.js").read_text(encoding="utf-8"))
                 .replace("/*SAVE_BARRIER*/", (UI / "save_barrier.js").read_text(encoding="utf-8"))
+                .replace("/*PAYLOAD_CODEC*/", (UI / "payload_codec.js").read_text(encoding="utf-8"))
                 .replace("/*REPORT_FILTERS*/", (UI / "report_filters.js").read_text(encoding="utf-8"))
                 .replace("/*QUICK_FILTER*/", (UI / "quick_filter.js").read_text(encoding="utf-8"))
                 .replace("/*GLOBAL_FILTER_UI*/", (UI / "global_filters.js").read_text(encoding="utf-8"))
@@ -50,10 +52,11 @@ def render(payload: dict | None = None, run: dict | None = None, *, global_filte
                 .replace("<!--PLAN_STATE-->", flag["plan_state"])
                 .replace("<!--PLAN_ACCEPTED-->", str(bool(run and run.get("plan_upload"))).lower())
                 .replace("<!--PLAN_FLAG-->", escape(flag["view_flag"])))
+    wire = pack_payload(payload)
     for name in NAMES:
         empty = "[]" if name == "BATCH" else "{}"
         # Runs calculated before a report existed render it as unavailable.
-        data = json.dumps(payload.get(name, [] if name == "BATCH" else {}), separators=(",", ":"), allow_nan=False, default=str).replace("<", "\\u003c")
+        data = json.dumps(wire.get(name, [] if name == "BATCH" else {}), separators=(",", ":"), allow_nan=False, default=str).replace("<", "\\u003c")
         template = template.replace(f"/*{name}*/{empty}", data)
     return template
 
@@ -71,4 +74,4 @@ def extract_legacy(html: str) -> dict:
             result[name] = json.loads(html[start:end])
         except json.JSONDecodeError as exc:
             raise ValueError(f"Invalid saved {name} data") from exc
-    return result
+    return unpack_payload(result)

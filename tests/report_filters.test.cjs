@@ -2,7 +2,7 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const vm=require('node:vm');
-const {matches,catalog,searchMatches,mergeMovement}=require('../ui/report_filters.js');
+const {matches,countMatches,catalog,searchMatches,mergeMovement}=require('../ui/report_filters.js');
 const rows=[
   {brand:'A',parent:'101',pdesc:'Alpha',town:'Dhaka'},
   {brand:'A',parent:'102',pdesc:'Beta',town:'Sylhet'},
@@ -42,7 +42,27 @@ test('movement merges selected town-parent facts in both units preserving missin
   assert.equal(result.total[0][0].r,80);assert.equal(result.total[1],null);
   assert.equal(result.brands[0].p[0].m[0][0].n,20);
   assert.equal(mergeMovement(data,2,1).brands[0].m[0][0].rem,'Push, Rotate');
+  assert.equal('_rems' in mergeMovement(data,2,1).brands[0].m[0][0],false);
+  const dupRemarks=[
+    {brand:'A',parent:'101',pdesc:'Alpha',town:'Dhaka',m:[[cell(10,5,0,'Push, push, Rotate')]]},
+    {brand:'A',parent:'101',pdesc:'Alpha',town:'Sylhet',m:[[cell(20,10,0,'ROTATE, Hold')]]},
+  ];
+  assert.equal(mergeMovement(dupRemarks,1,1).brands[0].m[0][0].rem,'Push, Rotate, Hold');
   assert.deepEqual(mergeMovement([],2,1),{total:[null,null],brands:[]});
+});
+test('countMatches matches filter length across active, empty and excluded dimensions',()=>{
+  const selections=[
+    {},
+    {brand:null},
+    {brand:new Set(['A'])},
+    {brand:new Set(['A','B']),town:new Set(['Dhaka'])},
+    {brand:new Set()},
+    {parent:new Set(['201']),town:new Set(['Dhaka','Khulna'])},
+  ];
+  for(const sel of selections){
+    assert.equal(countMatches(rows,sel),rows.filter(r=>matches(r,sel)).length);
+    assert.equal(countMatches(rows,sel,'town'),rows.filter(r=>matches(r,sel,'town')).length);
+  }
 });
 test('town-level evolution and DOH scopes include every brand unless explicitly filtered',()=>{
   const template=fs.readFileSync('ui/template.html','utf8');

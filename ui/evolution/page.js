@@ -359,11 +359,18 @@
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && !document.querySelector('#scopeDialog[open]') && !$('#r-evolution').hidden && ctrl && ctrl.current && ctrl.current.describe()) { ctrl.clear(); syncSelection(); }
     });
+    let resizeTimer = 0;
     observer = new ResizeObserver(() => {
-      const width = $('#evScroll').clientWidth;
+      const el = $('#evScroll');
+      const width = el ? el.clientWidth : 0;
       if (!width || Math.abs(width - lastWidth) < 3) return;
-      lastWidth = width;
-      if (ctrl && current && !$('#r-evolution').hidden) { host.layoutHeight = refHeight(); keepingLock(() => ctrl.render()); }
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => {
+        const w = el ? el.clientWidth : 0;
+        if (!w || Math.abs(w - lastWidth) < 3) return;
+        lastWidth = w;
+        if (ctrl && current && !$('#r-evolution').hidden) { host.layoutHeight = refHeight(); keepingLock(() => ctrl.render()); }
+      }, 100);
     });
     observer.observe($('#evScroll'));
     Object.assign(host, { svg: $('#evSvg'), tooltip: $('#evTip'), menu: $('#evMenu'), legend: $('#evLegend'), scroller: $('#evScroll') });
