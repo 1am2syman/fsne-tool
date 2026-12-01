@@ -183,7 +183,8 @@ class AppControl:
         directory = self.config.state_dir / "updates"
         directory.mkdir(parents=True, exist_ok=True)
         job = Path(tempfile.mkdtemp(prefix="update-", dir=directory))
-        shutil.copyfile(Path(__file__).with_name("update_helper.ps1"), job / "update.ps1")
+        shutil.copyfile(Path(__file__).with_name("update_helper.bat"), job / "update_helper.bat")
+        shutil.copyfile(Path(__file__).with_name("update_finish.py"), job / "finish.py")
         shutil.copyfile(self.config.checkout / "update.bat", job / "update.bat")
         if self.config.mode == "desktop":
             launch = ["-B", "-m", "desktop", "--state-dir", str(self.config.state_dir), "--port", str(self.config.port)]
@@ -192,27 +193,41 @@ class AppControl:
                       "--host", self.config.host, "--port", str(self.config.port)]
         config = {"repo": str(self.config.checkout), "parent": os.getpid(),
                   "target": plan["target"], "head": plan["head"], "state": plan["state"], "backup": backup,
-                  "commandLine": subprocess.list2cmdline(launch), "desktop": self.config.mode == "desktop",
+                  "launchArgs": launch, "commandLine": subprocess.list2cmdline(launch),
+                  "desktop": self.config.mode == "desktop",
                   "port": self.config.port, "host": self.config.host, "instance": self.instance,
                   "runsDir": str(self.runs_dir), "historyDir": str(self.history_dir)}
         (job / "config.json").write_text(json.dumps(config, ensure_ascii=True), encoding="utf-8")
-        # A shortcut's PATH need not include Windows PowerShell's subdirectory.
-        powershell = "powershell.exe"
-        if windows := os.environ.get("SYSTEMROOT"):
-            powershell = str(Path(windows) / "System32/WindowsPowerShell/v1.0/powershell.exe")
+        # Resolve Windows Command Prompt directly so a shortcut needs no PATH entry,
+        # and avoid PowerShell which corporate group policies may block (WinError 1260).
+        cmd = _cmd_executable()
+        helper_env = {
+            **os.environ,
+            "FSNE_UPDATE_ROOT": str(self.config.checkout),
+            "FSNE_UPDATE_PARENT": str(os.getpid()),
+            "FSNE_UPDATE_PARENT_IMAGE": Path(sys.executable).name,
+            "FSNE_UPDATE_TARGET": plan["target"],
+            "FSNE_UPDATE_HEAD": plan["head"],
+            "FSNE_UPDATE_STATE": plan["state"],
+            "FSNE_UPDATE_BACKUP": "1" if backup else "",
+            "FSNE_UPDATE_RESULT": str(job / "installed"),
+            "FSNE_NO_PAUSE": "1",
+            "GIT_TERMINAL_PROMPT": "0",
+            "GCM_INTERACTIVE": "never",
+        }
         proc = None
         ready = False
         try:
             with (job / "helper.log").open("wb") as log:
                 try:
                     proc = subprocess.Popen(
-                        [powershell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(job / "update.ps1")],
-                        cwd=job, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                        [cmd, "/d", "/c", "call", "update_helper.bat"],
+                        cwd=job, env=helper_env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                         # CREATE_NO_WINDOW + CREATE_NEW_PROCESS_GROUP survives backend exit.
                         creationflags=0x08000200 if os.name == "nt" else 0,
                     )
                 except OSError as exc:
-                    log.write(f"Could not start Windows PowerShell: {exc}\n".encode())
+                    log.write(f"Could not start Windows Command Prompt: {exc}\n".encode())
                     raise
             deadline = time.monotonic() + 10
             while time.monotonic() < deadline:
@@ -231,6 +246,14 @@ class AppControl:
                     proc.kill()
                 proc.wait(timeout=5)
         raise UpdateError(f"The updater did not become ready. FSNE is still open. Update logs: {job}")
+
+
+def _cmd_executable() -> str:
+    if windows := os.environ.get("SYSTEMROOT"):
+        return str(Path(windows) / "System32/cmd.exe")
+    if comspec := os.environ.get("COMSPEC"):
+        return comspec
+    return "cmd.exe"
 
 
 def verify_update() -> None:

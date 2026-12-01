@@ -150,7 +150,7 @@ def _windows_lock(path: Path, shared: bool, deadline: float | None, maintenance:
     kernel.CloseHandle.argtypes = [wintypes.HANDLE]
     disposition = 3 if existing_only else 4
     flags = 0x00200080 if existing_only else 0x80
-    # Exclusive share mode coordinates with the PowerShell updater's file handle.
+    # Exclusive share mode coordinates with cmd.exe write-redirection locks.
     while True:
         handle = kernel.CreateFileW(str(path), 0xC0000000, 3 if shared else 0, None, disposition, flags, None)
         if handle != wintypes.HANDLE(-1).value:
