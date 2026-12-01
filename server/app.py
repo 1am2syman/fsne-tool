@@ -266,7 +266,7 @@ def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770, *, list
         def _evolution(self, run_id: str | None, rest: str, query: str) -> None:
             """Inventory graphs and replayable selected histories, with lazy trace details."""
             lens, _, part = rest.partition("/")
-            if (lens != "filters" and not EVOLUTION.match(lens)) or part not in {"", "detail", "rsl", "rsl/detail", "selection", "selection/detail"} or (lens == "filters" and part):
+            if (lens != "filters" and not EVOLUTION.match(lens)) or part not in {"", "detail", "rsl", "rsl/detail", "selection", "selection/detail", "facts"} or (lens == "filters" and part):
                 return self._error(404, "Not found")
             params = parse_qs(query)
             unit = params.get("unit", ["bdt"])[0]
@@ -286,12 +286,16 @@ def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770, *, list
                 if lens == "filters":
                     return self._json(evolution.filter_options(history, data, out, filters, as_of=as_of))
                 selection_path = None
-                if part.startswith("selection"):
+                if part.startswith("selection") or part == "facts":
                     try:
                         selection_path = json.loads(params.get("path", [""])[0])
                     except (ValueError, RecursionError) as exc:
                         raise evolution.InvalidFilter("Invalid drill-down path") from exc
                     selection_path = evolution.validate_selection_path(selection_path)
+                if part == "facts":
+                    if selection_path is None:
+                        raise evolution.InvalidFilter("Choose a selection")
+                    return self._json(evolution.query_selected_facts(history, data, lens, unit, filters, selection_path, as_of=as_of))
                 with evolution.cached_artifact(history, data, out, lens, unit, filters, as_of=as_of, selection=selection, selection_path=selection_path) as path:
                     if part.endswith("detail"):
                         path = evolution.artifact_path(path.parent, lens, unit, "detail")

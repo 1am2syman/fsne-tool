@@ -8,6 +8,8 @@ from pathlib import Path
 
 import polars as pl
 
+from .io import date as parse_date
+
 _REPAIR_LOCK = threading.Lock()
 _PUBLICATION = contextvars.ContextVar("saved_report_publication", default=None)
 
@@ -54,6 +56,37 @@ def _parquet_record(path: Path) -> Path:
 def read_saved_report(path: Path, *, columns: list[str] | None = None) -> pl.DataFrame:
     """Read Parquet, persisting the full Excel fallback even for projected reads."""
     return pl.read_parquet(_parquet_record(path), columns=columns)
+
+
+def canonical_history_sources(paths: list[Path]) -> list[tuple[Path, list]]:
+    """Read each complete dated snapshot once, rejecting conflicting copies.
+
+    Inspect only dates for ordinary unique sources. Load full rows only when two
+    files claim the same snapshot; row order and date storage types are immaterial.
+    Duplicated rows inside one complete snapshot remain part of that snapshot.
+    """
+    owners: dict = {}
+    result = []
+
+    def snapshot(path, date):
+        frame = read_saved_report(path).with_columns(parse_date("report_date"))
+        return frame.filter(pl.col("report_date") == date).select(sorted(frame.columns)).sort(sorted(frame.columns))
+
+    for path in paths:
+        dates = read_saved_report(path, columns=["report_date"]).select(parse_date("report_date"))["report_date"].drop_nulls().unique().sort().to_list()
+        accepted = []
+        for date in dates:
+            if date in owners:
+                previous = snapshot(owners[date], date)
+                current = snapshot(path, date)
+                if not previous.equals(current):
+                    raise ValueError(f"Conflicting saved reports for {date}; keep one complete snapshot")
+            else:
+                owners[date] = path
+                accepted.append(date)
+        if accepted:
+            result.append((path, accepted))
+    return result
 
 
 def copy_saved_report(source: Path, target: Path) -> None:

@@ -469,6 +469,8 @@ test('Scope dialog lifecycle: pre-filled filters, undo isolation, close-before-f
   const drillSlice = template.slice(drillStart, template.indexOf("document.addEventListener('click',e=>{", drillStart));
   const scopeStart = template.indexOf('const SCOPE_MODALS=');
   const scopeSlice = template.slice(scopeStart, template.indexOf("$$('#reportUnit [data-unit]').forEach", scopeStart));
+  ctx.statusFacts=null;
+  ctx.statusData=()=>ctx.statusFacts||ctx.STATUS;
   ctx.drawStatus = () => { drawCount++; ctx.statusRoot = ctx.filteredStatusTree(); };
   vm.runInContext(focusSlice, ctx);
   vm.runInContext(statusSlice, ctx);

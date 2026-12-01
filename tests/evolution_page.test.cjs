@@ -124,15 +124,21 @@ test('Show data carries source dimension filters for opening evolution from its 
   const p = page();
   let request;
   p.trace([[0,500]]);
-  p.intercept(url => url.pathname.endsWith('/detail') ? {ok:true,json:async()=>({links:{},transitions:{},
-    lineages:{brand:[0],town:[0],parent:[0]},brands:['Brand A'],towns:['Dhaka'],parents:['101']})} : null);
+  p.intercept(url => {
+    if (url.pathname.endsWith('/detail')) return {ok:true,json:async()=>({links:{},transitions:{},
+      lineages:{brand:[0],town:[0],parent:[0]},brands:['Brand A'],towns:['Dhaka'],parents:['101']})};
+    if (url.pathname.endsWith('/facts')) return {ok:true,json:async()=>({snapshot:'2026-07-28',snapshotIndex:1,group:null,
+      facts:{facets:[{category:'Actionable'}]},rows:[{town:'Dhaka',brand:'Brand A',parent:'101',total_closing_stock_bdt:500}]})};
+    return null;
+  });
   const filters={town:['Dhaka'],material:['1001'],category:['Actionable']};
   await p.evolution.open({root:p.$('#root'),api:path=>`/api/${path}`,unit:'bdt',showData:value=>{request=value},
     scope:{lens:'exposure',asOf:'2026-08-31',filters}});
   await p.host.openData(node('category:M2:sales_push'));
   assert.equal(request.snapshot,'2026-07-28');
   assert.deepEqual(json(request.evolutionFilters),filters);
-  assert.deepEqual(json(request.leaves),[['Dhaka','Brand A','101',500]]);
+  assert.equal(request.leaves,null);
+  assert.deepEqual(json(request.facts.facets),[{category:'Actionable'}]);
 });
 
 test('returning from a report cell restores the source evolution graph, lock, scroll and data callback', async () => {

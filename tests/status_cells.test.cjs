@@ -3,15 +3,22 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const vm=require('node:vm');
 const template=fs.readFileSync('ui/template.html','utf8');
-function renderer(metric){
-  const ctx=vm.createContext({STATUS:{groups:['< 3M','3M - 6M','6M - 10M','> 10M']},statusMetric:metric,
+function renderer(metric,groups=['< 3M','3M - 6M','6M - 10M','> 10M']){
+  const ctx=vm.createContext({STATUS:{groups},statusMetric:metric,
     statusLatest:n=>n.m.at(-1),sum:a=>a.reduce((s,v)=>s+(v??0),0),esc:v=>v,amount:v=>String(v)});
+  ctx.statusData=()=>ctx.STATUS;
   const amountStart=template.indexOf('const statusAmount=');
   vm.runInContext(template.slice(amountStart,template.indexOf('\n',amountStart)),ctx);
   vm.runInContext(template.slice(template.indexOf('function statusCell('),template.indexOf('\nconst statusTip=')),ctx);
   return ctx.statusCell;
 }
 const row={m:[[[10,2,1],[20,6,3],[30,12,4],[100,10,2]]]};
+test('exact selected facts retain stock colours for canonical RSL group labels',()=>{
+  const render=renderer(0,['<3M','3M–6M','6M–10M','>10M','Unknown']);
+  assert.match(render(row,1),/rsl-red/);
+  assert.match(render(row,2),/rsl-amber/);
+  assert.match(render(row,3),/rsl-green/);
+});
 test('Exposure cells use light red with a red LND share against their own exposure',()=>{
   const render=renderer(1);
   for(let i=0;i<4;i++){
@@ -75,6 +82,7 @@ function statusTable(metric,months,scopeEnd=null,selected=['< 3M','> 10M'],view=
     sum:a=>a.reduce((s,v)=>s+(v??0),0),amount:v=>String(v),esc:v=>v,unitLabel:()=>'BDT',
     spark:p=>JSON.stringify(p),cmp:()=>()=>0,$:()=>element,$$:()=>[],table:options=>{rendered=options},
   });
+  ctx.statusData=()=>ctx.STATUS;
   vm.runInContext(template.slice(template.indexOf('const statusSortMetrics='),template.indexOf('const statusFilters=')),ctx);
   vm.runInContext(template.slice(template.indexOf('function statusEvolutionFilters('),template.indexOf('function statusDohPairs(')),ctx);
   vm.runInContext(template.slice(template.indexOf('const statusEnd='),template.indexOf('function statusCell(')),ctx);
@@ -143,6 +151,7 @@ test('traced report evolution retains its inherited stock-category boundary',()=
   const ctx=vm.createContext({statusSelectedGroups:()=>['> 10M'],STATUS:{groups:['> 10M']},
     statusScope:new Map(),statusGroup:0,scopeActive:{evolutionFilters:{town:['Dhaka'],material:['1001']}},
     statusFilters:{selection:()=>({})},statusCategoryScope:['Non actionable'],normalizeEvolutionRsl:g=>g.replace(/\s/g,'')});
+  ctx.statusData=()=>ctx.STATUS;
   vm.runInContext(template.slice(template.indexOf('function statusEvolutionFilters('),template.indexOf('function statusDohPairs(')),ctx);
   const filters=ctx.statusEvolutionFilters({id:'parent',level:2,name:'Pack',town:'Dhaka',brand:'Brand A',code:'101'},'town');
   assert.deepEqual(JSON.parse(JSON.stringify(filters)),{category:['Non actionable'],town:['Dhaka'],material:['1001'],rsl:['>10M'],brand:['Brand A'],parent:['101']});

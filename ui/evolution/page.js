@@ -10,7 +10,7 @@
   const LENSES = [
     { id: 'exposure', key: 'exposure_bdt', short: 'Exposure', label: 'Exposure — Mitigation Categories', dimension: 'mitigation_category', policy: 'excluded' },
     { id: 'lnd', key: 'lnd_fc_bdt', short: 'L&D FC', label: 'L&D FC — Mitigation Categories', dimension: 'mitigation_category', policy: 'excluded' },
-    { id: 'stock', key: 'total_closing_stock_bdt', short: 'Closing stock', label: 'Total Closing Stock — Mitigation Categories', dimension: 'mitigation_category', policy: 'excluded' },
+    { id: 'stock', key: 'total_closing_stock_bdt', short: 'Closing stock', label: 'Total Closing Stock — Mitigation Categories', dimension: 'mitigation_category', policy: 'included' },
     { id: 'rsl', key: 'rsl_group_total_closing_stock_bdt', short: 'RSL', label: 'RSL Group — Total Closing Stock', dimension: 'rsl_group', policy: 'included' },
     { id: 'cohort', key: 'over_10m_exposure_cohort_bdt', short: '>10M cohort', label: 'Exposure Originating in >10M Cohort', dimension: 'mitigation_category', policy: 'excluded' },
   ];
@@ -30,7 +30,7 @@
     onLock: () => syncSelection(),
     openSelection: (datum) => openSelection(datum),
     openData: (datum) => showData(datum),
-    detailsReady: () => (current ? current.detailsPromise : Promise.resolve()),
+    detailsReady: () => (current ? loadDetails(current) : Promise.resolve()),
     fillLineage: (records) => { if (current) current.fill(records); },
     lineageRows: (record, kind) => (current ? current.lineageRows(record, kind) : []),
   };
@@ -64,16 +64,27 @@
     const route = lens.id + (drill ? '/selection' : '');
     const key = route + '|' + unit + '|' + query;
     if (cache.has(key)) return cache.get(key);
-    const entry = { key, lens, unit, payload: null, detail: null, detailsPromise: null, main: null };
+    const entry = { key, lens, unit, detailPath: `evolution/${route}/detail?unit=${unit}${query}`, payload: null, detail: null, detailsPromise: null, main: null };
     entry.main = getJson(`evolution/${route}?unit=${unit}${query}`).then((payload) => { entry.payload = payload; return payload; });
     entry.main.catch(() => cache.delete(key));
-    entry.detailsPromise = entry.main.then(() => getJson(`evolution/${route}/detail?unit=${unit}${query}`)).then((detail) => attach(entry, detail));
-    entry.detailsPromise.catch(() => {});
+    loadDetails(entry).catch(() => {});
     entry.fill = (records) => fillRecords(entry, records);
     entry.lineageRows = (record, kind) => lineageRows(entry, record, kind);
     if (cache.size >= 16) cache.delete(cache.keys().next().value);
     cache.set(key, entry);
     return entry;
+  }
+
+  function loadDetails(entry) {
+    if (entry.detail) return Promise.resolve(entry);
+    if (!entry.detailsPromise) {
+      const pending = entry.main.then(() => getJson(entry.detailPath)).then(detail => attach(entry, detail));
+      entry.detailsPromise = pending;
+      pending.catch(() => {
+        if (entry.detailsPromise === pending) entry.detailsPromise = null;
+      });
+    }
+    return entry.detailsPromise;
   }
 
   /* the detail payload holds [lineage ids, values] per link and transition id; the chart wants [id, value] pairs */
@@ -101,14 +112,24 @@
     const detail = entry.detail;
     const rows = [];
     if (detail) {
-      const { brand, rsl, exp } = detail.lineages;
+      const { brand, rsl, exp, snapshots } = detail.lineages;
+      const target = typeof record.target === 'object' ? record.target.id : record.target;
+      const source = typeof record.source === 'object' ? record.source.id : record.source;
+      const endpoint = (target?.startsWith('outcome:') ? source : target) || record.id;
+      const month = endpoint?.match(/:M(\d+)/)?.[1] || record.month_key?.slice(1);
+      const category = endpoint?.match(/^category:M\d+:(.+)$/)?.[1] || '*';
       (record.lineage_values || []).forEach(([id, value]) => {
-        if (kind === 'rsl') rows.push([id, RSL_ORDER[rsl[id]] || 'Unknown', value]);
-        else if (kind === 'brand') rows.push([id, detail.brands[brand[id]], value]);
-        else {
-          rows.push([id, 'Exposure', value * exp[id]]);
-          rows.push([id, 'Non-exposure closing stock', value * (1 - exp[id])]);
-        }
+        const fact = snapshots?.['M' + month]?.[id];
+        if (kind === 'brand') { rows.push([id, detail.brands[brand[id]], value]); return; }
+        const mixes = fact?.[2]?.[category] || fact?.[2]?.['*'] || [[fact ? fact[0] : rsl[id], 1, fact ? fact[1] : exp[id]]];
+        mixes.forEach(([group, weight, exposure]) => {
+          const amount = value * weight;
+          if (kind === 'rsl') rows.push([id, RSL_ORDER[group] || 'Unknown', amount]);
+          else {
+            rows.push([id, 'Exposure', amount * exposure]);
+            rows.push([id, 'Non-exposure closing stock', amount * (1 - exposure)]);
+          }
+        });
       });
     }
     record[cacheKey] = rows;
@@ -239,7 +260,7 @@
       payload = await entry.main;
       if (mySeq !== seq) return;
       // The >10M scope is derived from lineage lists, so wait for them in that one case.
-      if (!drill && lens.id === 'rsl' && state.hide10) await entry.detailsPromise;
+      if (!drill && lens.id === 'rsl' && state.hide10) await loadDetails(entry);
     } catch (error) {
       if (mySeq !== seq) return;
       setStatus(`<div class="evo-state"><h3>Graph unavailable</h3><p>${escapeHtml(error.message)}</p><button class="btn primary" id="evRetry">Retry</button></div>`);
@@ -293,8 +314,10 @@
     const shown = v => formatAmount(v, host.unit.div);
     if (drill) parts.push('Selected stock only; later increases excluded');
     else if (lens.id === 'cohort') parts.push(`outside the cohort ${shown(last.outside || 0)}`);
-    else if (lens.dimension === 'mitigation_category') parts.push(`left out: good stock ${shown(last.good || 0)} · unclassified ${shown(last.unclassified || 0)}`);
+    else if (lens.policy === 'excluded') parts.push(`left out: good stock ${shown(last.good || 0)} · unclassified ${shown(last.unclassified || 0)}`);
+    else parts.push('All stock categories included within the selected report scope');
     if (!drill && lens.id === 'rsl' && state.hide10) parts.push('>10M hidden, shown only where it moved into a lower bucket');
+    if (state.unit === 'bdt') parts.push('Changes include snapshot price and forecast effects');
     if (payload.sales_unavailable_months.length) parts.push(`no secondary sales for exits after ${payload.sales_unavailable_months.join(', ')}`);
     $('#evNote').textContent = parts.join(' · ');
   }
@@ -409,18 +432,8 @@
   async function openSelection(datum) {
     if (!current || (drill && drill.path.length >= 32)) return;
     const rsl = activeLens().dimension === 'rsl_group';
-    let step;
-    if (datum.kind === 'rsl_downgrade') {
-      const [, source, target] = datum.id.split(':');
-      step = { source: `category:${source}:rsl:>10M`, target: `month:${target}` };
-    } else if (datum.source && datum.target) {
-      const edge = datum.raw_edges?.[0];
-      step = { source: edge?.source || datum.source.id, target: edge?.target || datum.target.id };
-    } else {
-      if (datum.kind !== 'category') return;
-      step = { node: datum.id };
-    }
-    if (!drill && rsl && state.hide10) step.hide10 = true;
+    const step = selectorOf(datum);
+    if (!step) return;
     const label = datum.source ? `${datum.source.label} → ${datum.target.label}` : datum.label;
     const selection = {
       id: datum.id, label,
@@ -436,49 +449,48 @@
     if (drill === selection) { $('#evScroll').scrollTop = 0; $('#evBack').focus({ preventScroll: true }); }
   }
 
-  /* Which saved snapshot a node or band refers to, and the RSL group it sits in (null for categories).
-   * A month hub is the opening of the next month, so it shows the snapshot dated in the month before it; "added" stock
-   * enters at the following month; a band is measured at its later endpoint, except an exit, measured where it left. */
-  function snapshotOf(months, datum) {
-    const number = (key) => Number(String(key).slice(1));
-    const own = (node) => (node.kind === 'added' ? number(node.month_key) + 1 : number(node.month_key));
-    const groupOf = (node) => ((/^category:M\d+:rsl:(.+)$/.exec(node.id || '')) || [])[1] || null;
-    const ends = datum.source && datum.target ? [datum.source, datum.target] : [datum];
-    const at = Math.max(...ends.map(own));
-    const node = ends.find((end) => own(end) === at && groupOf(end)) || ends.find((end) => groupOf(end));
-    const month = months.find((entry) => number(entry.key) === at);
-    if (!month) throw new Error('this selection has no saved stock snapshot');
-    return { snapshot: month.date, group: node ? groupOf(node) : null };
+  function selectorOf(datum) {
+    let step;
+    if (datum.kind === 'rsl_downgrade') {
+      const [, source, target] = datum.id.split(':');
+      step = { source: `category:${source}:rsl:>10M`, target: `month:${target}` };
+    } else if (datum.source && datum.target) {
+      const edge = datum.raw_edges?.[0];
+      step = { source: edge?.source || datum.source.id, target: edge?.target || datum.target.id };
+    } else {
+      step = { node: datum.id };
+    }
+    if (!drill && activeLens().dimension === 'rsl_group' && state.hide10) step.hide10 = true;
+    return step;
   }
 
-  /* Hand the report the brand · parent · town rows behind a node or band. The chosen side's lineages are
-   * the exact batches the chart traced; lineage slivers below LINEAGE_FLOOR stay out of the trace lists. */
+  /* Resolve table facts from the same complete selector path as selected history. */
   async function showData(datum) {
     if (!current || !env.showData) return;
     const entry = current;
+    const requestSeq = seq;
+    const stillSelected = () => current === entry && requestSeq === seq && ctrl.current?.describe()?.id === datum.id;
     try {
       await ctrl.lockById(datum.id);
-      await entry.detailsPromise;
+      await loadDetails(entry);
       const info = ctrl.current && ctrl.current.describe();
-      if (!info || info.id !== datum.id || current !== entry) return;
-      const { brand, town, parent } = entry.detail.lineages;
-      const { snapshot, group } = snapshotOf(entry.payload.months, datum);
-      const rows = new Map();
-      info.lineage.forEach(([id, amount]) => {
-        const leaf = JSON.stringify([entry.detail.towns[town[id]], entry.detail.brands[brand[id]], String(entry.detail.parents[parent[id]])]);
-        rows.set(leaf, (rows.get(leaf) || 0) + amount);
-      });
-      if (!rows.size) throw new Error('no batch lineages are listed for this selection');
+      if (!info || !stillSelected()) return;
+      const path = [...(drill?.path || []), selectorOf(datum)];
+      const facts = await getJson(`evolution/${state.lens}/facts?unit=${state.unit}${filterQuery()}&path=${encodeURIComponent(JSON.stringify(path))}`);
+      if (!stillSelected()) return;
       const month = datum.month || datum.source?.month || '';
       const trail = drill ? [...drill.trail] : [];
       env.showData({
-        lens: state.lens, title: info.label, snapshot, group,
+        ...facts, lens: state.lens, title: info.label,
         categories: [...(entry.payload.filters?.category || [])],
         evolutionFilters: Object.fromEntries(Object.entries(filters).map(([key, values]) => [key, [...values]]).filter(([, values]) => values.length)),
         scope: [lensById(state.lens).short, month, ...trail].filter(Boolean).join(' · '),
-        leaves: [...rows].map(([leaf, amount]) => [...JSON.parse(leaf), amount]),
+        leaves: null,
+        note: `${lensById(state.lens).short} · ${facts.snapshot} snapshot · exact selected batches and shares · ${facts.facts.facets.length} category rows`,
+        showUnit: true,
       });
     } catch (error) {
+      if (!stillSelected()) return;
       $('#evTip').textContent = 'Could not show data: ' + error.message;
       $('#evTip').style.opacity = 1;
     }
