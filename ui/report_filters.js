@@ -2,7 +2,7 @@
 (function(root){
 'use strict';
 const dimensions=[{key:'brand',label:'Brand'},{key:'parent',label:'Parent SKU'},{key:'town',label:'Town'}];
-const value=v=>String(v??'');
+const value=v=>typeof v==='string'?v:v==null?'':String(v);
 const optionLabel=v=>v===''?'(Blanks)':v;
 const compare=(a,b)=>a.label.localeCompare(b.label,undefined,{numeric:true,sensitivity:'base'});
 function searchMatches(text,query){
@@ -22,13 +22,42 @@ function searchMatches(text,query){
   }
   return previous.some(Boolean);
 }
+function activeChecks(selections,exclude){
+  const checks=[];
+  for(const key in selections){
+    if(key===exclude)continue;
+    const selected=selections[key];
+    if(selected!=null)checks.push([key,selected]);
+  }
+  return checks;
+}
+function matchesChecks(row,checks){
+  for(let i=0;i<checks.length;i++){
+    const c=checks[i];
+    if(!c[1].has(value(row[c[0]])))return false;
+  }
+  return true;
+}
 function matches(row,selections,exclude){
-  return Object.entries(selections).every(([key,selected])=>key===exclude||selected==null||selected.has(value(row[key])));
+  for(const key in selections){
+    if(key===exclude)continue;
+    const selected=selections[key];
+    if(selected!=null&&!selected.has(value(row[key])))return false;
+  }
+  return true;
+}
+function countMatches(rows,selections,exclude){
+  const checks=activeChecks(selections,exclude);
+  if(!checks.length)return rows.length;
+  let n=0;
+  for(let i=0;i<rows.length;i++)if(matchesChecks(rows[i],checks))n++;
+  return n;
 }
 function catalog(rows,selections,key){
-  const options=new Map();
-  for(const row of rows){
-    if(!matches(row,selections,key))continue;
+  const options=new Map(),checks=activeChecks(selections,key),hasChecks=checks.length>0;
+  for(let i=0;i<rows.length;i++){
+    const row=rows[i];
+    if(hasChecks&&!matchesChecks(row,checks))continue;
     const id=value(row[key]);
     if(!options.has(id))options.set(id,{value:id,label:key==='parent'?(row.pdesc&&row.pdesc!==id?row.pdesc+' · '+id:optionLabel(id)):optionLabel(id)});
   }
@@ -37,22 +66,74 @@ function catalog(rows,selections,key){
 function mergeMovement(rows,months,groups){
   const empty=()=>Array.from({length:months},()=>null),brands=new Map(),total=empty();
   function add(target,source){
-    source.forEach((month,i)=>{if(!month)return;if(!target[i])target[i]=Array.from({length:groups},()=>null);
-      month.forEach((cell,g)=>{if(!cell)return;
-        if(!target[i][g])target[i][g]={lm:null,o:null,n:null,r:null,rem:null,kl:{lm:null,o:null,n:null,r:null}};
-        const dest=target[i][g];
-        for(const k of ['lm','o','n','r']){if(cell[k]!=null)dest[k]=(dest[k]??0)+cell[k];if(cell.kl?.[k]!=null)dest.kl[k]=(dest.kl[k]??0)+cell.kl[k]}
-        const remarks=new Set([dest.rem,cell.rem].filter(Boolean).flatMap(s=>s.split(', ')));dest.rem=[...remarks].join(', ')||null;
-      });
-    });
+    for(let i=0;i<source.length;i++){
+      const month=source[i];if(!month)continue;
+      let tm=target[i];if(!tm)tm=target[i]=Array.from({length:groups},()=>null);
+      for(let g=0;g<month.length;g++){
+        const cell=month[g];if(!cell)continue;
+        let dest=tm[g];
+        if(!dest)dest=tm[g]={lm:null,o:null,n:null,r:null,rem:null,_rems:null,kl:{lm:null,o:null,n:null,r:null}};
+        if(cell.lm!=null)dest.lm=(dest.lm??0)+cell.lm;
+        if(cell.o!=null)dest.o=(dest.o??0)+cell.o;
+        if(cell.n!=null)dest.n=(dest.n??0)+cell.n;
+        if(cell.r!=null)dest.r=(dest.r??0)+cell.r;
+        const ckl=cell.kl;
+        if(ckl){
+          const dkl=dest.kl;
+          if(ckl.lm!=null)dkl.lm=(dkl.lm??0)+ckl.lm;
+          if(ckl.o!=null)dkl.o=(dkl.o??0)+ckl.o;
+          if(ckl.n!=null)dkl.n=(dkl.n??0)+ckl.n;
+          if(ckl.r!=null)dkl.r=(dkl.r??0)+ckl.r;
+        }
+        const rem=cell.rem;
+        if(rem){
+          if(dest._rems){
+            if(rem.indexOf(', ')<0)dest._rems.add(rem);
+            else for(const part of rem.split(', '))if(part)dest._rems.add(part);
+          }else if(dest.rem==null){
+            if(rem.indexOf(', ')<0)dest.rem=rem;
+            else{const set=new Set();for(const part of rem.split(', '))if(part)set.add(part);dest._rems=set;dest.rem=null}
+          }else if(dest.rem!==rem){
+            const set=new Set([dest.rem]);
+            if(rem.indexOf(', ')<0)set.add(rem);
+            else for(const part of rem.split(', '))if(part)set.add(part);
+            dest._rems=set;dest.rem=null;
+          }
+        }
+      }
+    }
   }
-  for(const row of rows){
-    if(!brands.has(row.brand))brands.set(row.brand,{b:row.brand,m:empty(),parents:new Map()});
-    const brand=brands.get(row.brand);
-    if(!brand.parents.has(row.parent))brand.parents.set(row.parent,{c:row.parent,d:row.pdesc,m:empty()});
-    add(brand.m,row.m);add(brand.parents.get(row.parent).m,row.m);add(total,row.m);
+  function finalize(series){
+    for(let i=0;i<series.length;i++){
+      const month=series[i];if(!month)continue;
+      for(let g=0;g<month.length;g++){
+        const dest=month[g];if(!dest)continue;
+        if(dest._rems){
+          const seen=new Map();
+          for(const part of dest._rems){const key=part.toLowerCase();if(!seen.has(key))seen.set(key,part)}
+          dest.rem=[...seen.values()].join(', ')||null;
+        }
+        delete dest._rems;
+      }
+    }
   }
-  return {total,brands:[...brands.values()].map(b=>({b:b.b,m:b.m,p:[...b.parents.values()]}))};
+  for(let r=0;r<rows.length;r++){
+    const row=rows[r];
+    let brand=brands.get(row.brand);
+    if(!brand){brand={b:row.brand,m:empty(),parents:new Map()};brands.set(row.brand,brand)}
+    let parent=brand.parents.get(row.parent);
+    if(!parent){parent={c:row.parent,d:row.pdesc,m:empty()};brand.parents.set(row.parent,parent)}
+    add(brand.m,row.m);add(parent.m,row.m);add(total,row.m);
+  }
+  finalize(total);
+  const outBrands=[];
+  for(const b of brands.values()){
+    finalize(b.m);
+    const ps=[];
+    for(const p of b.parents.values()){finalize(p.m);ps.push(p)}
+    outBrands.push({b:b.b,m:b.m,p:ps});
+  }
+  return {total,brands:outBrands};
 }
 function element(tag,cls,text){const el=document.createElement(tag);if(cls)el.className=cls;if(text!=null)el.textContent=text;return el}
 let active=null,nextId=0;
@@ -165,8 +246,14 @@ class Group{
   }
   use(scope){active?.close();this.scope=scope;if(!this.states.has(scope))this.states.set(scope,{});this.state=this.states.get(scope);this.previewing=false;this.history().last??=this.snapshot();this.refresh()}
   matches(row,exclude){return matches(row,this.state,exclude)}
-  rows(){return this.source().filter(r=>this.matches(r))}
-  get active(){return Object.values(this.state).some(s=>s!=null)}
+  rows(){
+    const src=this.source(),checks=activeChecks(this.state);
+    if(!checks.length)return src;
+    const out=[];
+    for(let i=0;i<src.length;i++)if(matchesChecks(src[i],checks))out.push(src[i]);
+    return out;
+  }
+  get active(){for(const k in this.state)if(this.state[k]!=null)return true;return false}
   refresh(){this.controls.forEach(c=>c.refresh());this.clear.hidden=!this.active}
   changed(){this.record();this.refresh();this.onChange()}
   selection(){return Object.fromEntries(Object.entries(this.state).filter(([,s])=>s!=null).map(([k,s])=>[k,[...s]]))}
@@ -198,6 +285,6 @@ if(typeof document!=='undefined'){
   addEventListener('resize',()=>active?.close());
   document.addEventListener('scroll',e=>{if(active&&!active.popup?.contains(e.target))active.close()},true);
 }
-const api={Dropdown,Group,matches,catalog,searchMatches,mergeMovement,dimensions};
+const api={Dropdown,Group,matches,countMatches,activeChecks,matchesChecks,catalog,searchMatches,mergeMovement,dimensions};
 root.FSNEFilters=api;if(typeof module!=='undefined')module.exports=api;
 })(typeof window!=='undefined'?window:globalThis);

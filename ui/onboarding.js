@@ -650,8 +650,12 @@
       rows[Math.max(0, Math.min(rows.length - 1, rows.indexOf(row) + step))].click();
     });
   }
-  // Running runs count their elapsed time between polls.
-  setInterval(() => $$('[data-since]').forEach(el => {el.textContent = elapsed(el.dataset.since);}), 1000);
+  // Running runs count their elapsed time between polls only while visible and active.
+  setInterval(() => {
+    if (document.hidden || !$('#v-onboarding').classList.contains('on')) return;
+    if (!runs.some(r => r.status === 'running' || r.status === 'queued')) return;
+    $$('[data-since]').forEach(el => {el.textContent = elapsed(el.dataset.since);});
+  }, 1000);
   const ledes = {setup: $('#v-onboarding>.head .lede').textContent, runs: 'Current work: calculate a report, return its action plan, then settle the month.', settled: 'Official monthly results, preserved with their inputs and final action plans. Reopen a month to make changes.', archive: 'Earlier attempts kept for reference. Restore a run to continue, or delete it to free storage.'};
   $$('#obTabs .tab').forEach(tab => tab.addEventListener('click', () => {$('#v-onboarding>.head .lede').textContent = ledes[tab.dataset.t];}));
   const returnKey = 'fsne-return-run:' + basePath;
@@ -674,16 +678,25 @@
       $('#appNotice').textContent = run.id + (run.status === 'ok' ? ' completed. Open results in Runs.' : run.status === 'bad' ? ' failed. See Runs for details.' : ' was cancelled.');
     }
   }
+  let pollTimer = 0;
+  function pollDelay() {
+    if (runs.some(r => r.status === 'running' || r.status === 'queued')) return 2500;
+    return $('#v-onboarding').classList.contains('on') ? 5000 : 15000;
+  }
   async function poll() {
-    if (polling || reloadingReport) return;
+    clearTimeout(pollTimer);
+    if (polling || reloadingReport || document.hidden) return;
     polling = true;
     try {await refresh();}
     catch (e) {error('Could not refresh runs: ' + e.message);}
     finally {
       polling = false;
-      if (!reloadingReport) setTimeout(poll, 2500);
+      if (!reloadingReport && !document.hidden) pollTimer = setTimeout(poll, pollDelay());
     }
   }
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && online && !reloadingReport) poll();
+  });
   $('#discardDraft').onclick = async () => {
     await pendingSettings;
     if (!draft || busy || !confirm('Discard this draft and its uploaded files?')) return;

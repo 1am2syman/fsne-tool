@@ -192,18 +192,38 @@ const isMac=/Mac|iPhone|iPad/.test(navigator.platform||navigator.userAgent);
 const MOD=isMac?'⌘':'Ctrl';
 const kbd=k=>`<kbd>${k}</kbd>`;
 /* The only HTML sink: callers build markup from constants and esc()-escaped data values (names, codes, counts). */
-const parser=typeof DOMParser==='undefined'?null:new DOMParser();
-const setHTML=(el,markup)=>el.replaceChildren(...parser.parseFromString(markup,'text/html').body.childNodes);
+const setHTML=(el,markup)=>{
+  if(!markup){el.replaceChildren();return}
+  const range=document.createRange();range.selectNodeContents(el);
+  el.replaceChildren(range.createContextualFragment(markup));
+};
 const bindings=[];
-let editing=null,toast=()=>{},fDown=null,sugg=null,sIdx=-1,items=[],guide=null,guideTab='try',liveTimer=0;
+let editing=null,toast=()=>{},fDown=null,sugg=null,sIdx=-1,items=[],guide=null,guideTab='try',liveTimer=0,measureCtx=null;
 
+function sourceRows(b){
+  if(b.vocabKey){
+    const key=b.vocabKey();
+    if(b.vocabRowsRef&&b.vocabKeyVal===key)return b.vocabRowsRef;
+    const rows=(b.vocabSource||b.group.source)();
+    b.vocabKeyVal=key;b.vocabRowsRef=rows;b.vocab=null;
+    return rows;
+  }
+  return (b.vocabSource||b.group.source)();
+}
 function vocab(b){
-  const rows=b.group.source();
+  if(b.vocabKey){
+    const key=b.vocabKey();
+    if(b.vocab&&b.vocabKeyVal===key)return b.vocab;
+    const rows=(b.vocabSource||b.group.source)();
+    b.vocabKeyVal=key;b.vocabRowsRef=rows;
+    return b.vocab=vocabulary(b.group.defs,rows);
+  }
+  const rows=(b.vocabSource||b.group.source)();
   if(b.vocab&&b.vocabRows===rows.length&&b.vocabFirst===rows[0]&&b.vocabLast===rows.at(-1))return b.vocab;
   b.vocabRows=rows.length;b.vocabFirst=rows[0];b.vocabLast=rows.at(-1);
   return b.vocab=vocabulary(b.group.defs,rows);
 }
-const count=(b,state)=>b.group.source().filter(r=>root.FSNEFilters.matches(r,state)).length;
+const count=(b,state)=>root.FSNEFilters.countMatches(sourceRows(b),state);
 const visible=b=>b.sheet.getClientRects().length>0;
 const modal=()=>document.querySelector('dialog[open]');
 const sheetRows=b=>b.sheetState()?.rows||[];
@@ -231,15 +251,20 @@ function range(b,from,to){
   for(let r=r1;r<=r2&&b.sel.size<2000;r++)for(let c=c1;c<=c2;c++){const it=item(b,r,c,false);if(it)b.sel.set(it.key,it)}
 }
 function paint(b){
-  $$('.qf-sel',b.T).forEach(x=>x.classList.remove('qf-sel'));$$('tr.qf-dim',b.T).forEach(x=>x.classList.remove('qf-dim'));
+  if(b.hadPaint){
+    $$('.qf-sel',b.T).forEach(x=>x.classList.remove('qf-sel'));$$('tr.qf-dim',b.T).forEach(x=>x.classList.remove('qf-dim'));
+    b.hadPaint=false;
+  }
+  if(!b.sel.size){b.fx.classList.remove('qf-has-sel');return}
   const rows=sheetRows(b),trs=b.T.tBodies[0].rows,index=new Map();
   rows.forEach((row,i)=>index.set(pathKey(pathOf(b,row)),i));
   for(const it of b.sel.values()){const i=index.get(it.path);const td=i!=null&&trs[i]?.cells[it.c+1];if(td)td.classList.add('qf-sel')}
-  if(b.sel.size&&editing!==b&&!b.group.previewing){
+  if(editing!==b&&!b.group.previewing){
     const u=unionOf(b.sel.values());
     rows.forEach((row,i)=>{if(pathOf(b,row).some(([d,v])=>u[d]&&!u[d].has(v)))trs[i]?.classList.add('qf-dim')});
   }
-  b.fx.classList.toggle('qf-has-sel',b.sel.size>0&&editing!==b);
+  b.hadPaint=true;
+  b.fx.classList.toggle('qf-has-sel',editing!==b);
 }
 function example(b){
   const V=vocab(b);
@@ -252,6 +277,8 @@ function buildExample(V){
 }
 function drawIdle(b){
   if(editing===b)return;
+  if(!visible(b)){b.idleDirty=true;return}
+  b.idleDirty=false;
   const V=vocab(b),chips=serialize(V,b.group.committed());
   let h='';
   if(b.sel.size){
@@ -262,7 +289,7 @@ function drawIdle(b){
   h+=chips.map((c,i)=>`<span class="qf-chip${c.neg?' neg':''}" data-chip="${i}" title="${esc(c.title)} — click to edit">${esc(c.label)}<button type="button" data-rm="${i}" aria-label="Remove ${esc(c.label)}">×</button></span>`).join('');
   if(chips.length)h+=`<button type="button" class="qf-chip qf-clear" data-clear title="Clear all filters (Shift+Backspace)">Clear</button>`;
   else if(!b.sel.size)h+=`<span class="qf-ph">${kbd('/')} quick filter · e.g. <code>${esc(example(b))}</code></span>`;
-  setHTML(b.qf,h);
+  if(b.idleHtml!==h){b.idleHtml=h;setHTML(b.qf,h)}
   paint(b);
 }
 function bindingAt(el){const sheet=el?.closest?.('.sheet');return bindings.find(b=>b.sheet===sheet)||null}
@@ -345,21 +372,37 @@ function seed(b){
 function openBar(b,{append,chip}={}){
   if(editing&&editing!==b)closeBar(editing,false);
   if(editing===b){$('.qf-input',b.qf)?.focus();return}
-  b.vocab=null;vocab(b);
+  vocab(b);
+  const hadSel=b.sel.size>0;
   let q=seed(b);b.sel.clear();
   if(append!=null)q=q?q+' + '+append:append;
   editing=b;b.override=b.override||new Map();
+  b.previewKey=b.group.snapshot(b.group.committed());
+  b.lastSuggKey='';b.idleHtml=null;
   b.fx.classList.add('qf-editing');b.fx.classList.remove('qf-has-sel');
   setHTML(b.qf,`<div class="qf-edit"><input class="qf-input" spellcheck="false" autocomplete="off" aria-label="Quick filter query" placeholder="Brand, parent or town — “,” or · “+” and · “!” not"><div class="qf-pills" aria-live="polite"></div></div><div class="qf-readout"></div>`);
   const input=$('.qf-input',b.qf);input.value=q;input.focus();
+  b.inputFont=getComputedStyle(input).font;
   const g=chip!=null&&scan(q)[chip];
   if(g)input.setSelectionRange(g.start+(q[g.start]===' '?1:0),g.end);else input.setSelectionRange(q.length,q.length);
   // Heavy reports redraw slowly, so the preview waits for a typing pause at least as long as the last redraw.
-  input.oninput=()=>{sIdx=-1;clearTimeout(liveTimer);liveTimer=setTimeout(()=>live(b),Math.min(400,Math.max(70,b.cost||0)));suggest(b)};
+  input.oninput=()=>{sIdx=-1;clearTimeout(liveTimer);liveTimer=setTimeout(()=>live(b),Math.min(350,Math.max(120,b.cost||0)));suggest(b)};
   input.onkeydown=e=>barKey(b,e);
-  input.onclick=input.onkeyup=e=>{if(!['ArrowDown','ArrowUp','Enter','Tab','Escape'].includes(e.key))suggest(b)};
+  input.onclick=()=>suggest(b);
+  input.onkeyup=e=>{if(['ArrowLeft','ArrowRight','Home','End'].includes(e.key))suggest(b)};
   input.onblur=()=>setTimeout(()=>{if(editing===b&&document.activeElement!==input&&!sugg?.matches(':hover'))closeBar(b,false)},150);
-  live(b);paint(b);
+  if(append!=null){
+    b.res=compile(vocab(b),input.value,b.override);
+    drawPills(b);suggest(b);
+    liveTimer=setTimeout(()=>live(b),Math.min(350,Math.max(120,b.cost||0)));
+  }else if(hadSel){
+    live(b);
+  }else{
+    b.res=compile(vocab(b),input.value,b.override);
+    b.previewKey=b.group.snapshot(b.res.state);
+    drawPills(b);suggest(b);
+  }
+  paint(b);
 }
 function live(b){
   const input=$('.qf-input',b.qf);if(!input||editing!==b)return;
@@ -388,7 +431,7 @@ function drawPills(b){
     }).join('<span class="qf-op">or</span>');
   });
   for(const hint of res.hints)h+=`<span class="qf-hint">⚠ ${esc(hint.text)} ${kbd('Tab')} <button type="button" data-fix>${hint.type==='onedim'?'use “,” instead':'split with “+”'}</button></span>`;
-  const n=count(b,res.state),total=b.group.source().length;
+  const n=count(b,res.state),total=sourceRows(b).length;
   if(!n&&res.groups.some(g=>g.parts.length))h+=`<span class="qf-hint">No ${esc(b.noun)} match.${zeroHint(b,res.state)}</span>`;
   if(!res.groups.some(g=>g.parts.length))h+=`<span class="qf-tip">Type brands, parents or towns · <code>,</code> or · <code>+</code> and · <code>!</code> not · ${kbd('Enter')} apply · ${kbd('Esc')} cancel</span>`;
   setHTML(el,h);
@@ -440,14 +483,17 @@ function barKey(b,e){
 }
 
 /* ---------- suggestions ---------- */
-function hideSuggest(){if(sugg)sugg.hidden=true;items=[];sIdx=-1}
+function hideSuggest(){if(sugg)sugg.hidden=true;items=[];sIdx=-1;if(editing)editing.lastSuggKey=''}
 function suggest(b){
   const input=$('.qf-input',b.qf);if(!input||editing!==b){hideSuggest();return}
-  const V=vocab(b),p=partAtCaret(input);items=[];
+  const V=vocab(b),p=partAtCaret(input);
   let raw=p?p.raw.trim().replace(/^[!-]/,'').trim():'',dims=V.order;
   const m=/^([a-z][a-z ]{0,20}):\s*(.*)$/i.exec(raw);if(m&&V.aliases.has(norm(m[1]))){dims=[V.aliases.get(norm(m[1]))];raw=m[2]}
   raw=raw.replace(/^"|"$/g,'');
   if(!compact(raw)){hideSuggest();return}
+  const sk=raw+'|'+dims.join(',')+'|'+sIdx+'|'+(p?p.start:0);
+  if(sugg&&!sugg.hidden&&b.lastSuggKey===sk)return;
+  b.lastSuggKey=sk;items=[];
   const found=fuzzy(V,raw,dims);let h='';
   for(const d of dims){
     const list=found[d].slice(0,d==='parent'?6:4);if(!list.length)continue;
@@ -459,12 +505,16 @@ function suggest(b){
   h+=`<div class="qf-sg-f"><span>${kbd('↑')}${kbd('↓')} pick</span><span>${kbd('Enter')} ${sIdx>=0?'use pick':'apply'}</span><span>${kbd('Tab')} switch field</span><span>${kbd('Esc')} cancel</span></div>`;
   if(!sugg){sugg=document.createElement('div');sugg.className='qf-sugg';sugg.setAttribute('role','listbox')}
   const layer=modal()||document.body;if(sugg.parentNode!==layer)layer.append(sugg);
+  // Read layout geometry before mutating the suggestion popup to avoid forced sync layout thrashing.
+  const rect=input.getBoundingClientRect(),fxRect=b.fx.getBoundingClientRect(),scrollLeft=input.scrollLeft;
+  if(!measureCtx)measureCtx=document.createElement('canvas').getContext('2d');
+  measureCtx.font=b.inputFont||(b.inputFont=getComputedStyle(input).font);
+  const x=rect.left+measureCtx.measureText(input.value.slice(0,p?p.start:0)).width-scrollLeft;
   setHTML(sugg,h);sugg.hidden=false;
   $$('.qf-sg-i',sugg).forEach(el=>el.onmousedown=e=>{e.preventDefault();pick(b,+el.dataset.i)});
-  $('.qf-sg-i.on',sugg)?.scrollIntoView({block:'nearest'});
-  const rect=input.getBoundingClientRect(),ctx=document.createElement('canvas').getContext('2d');ctx.font=getComputedStyle(input).font;
-  const x=rect.left+ctx.measureText(input.value.slice(0,p?p.start:0)).width-input.scrollLeft;
-  sugg.style.left=Math.max(8,Math.min(x,innerWidth-sugg.offsetWidth-8))+'px';sugg.style.top=b.fx.getBoundingClientRect().bottom+4+'px';
+  if(sIdx>=0)$('.qf-sg-i.on',sugg)?.scrollIntoView({block:'nearest'});
+  const suggW=440;
+  sugg.style.left=Math.max(8,Math.min(x,innerWidth-suggW-8))+'px';sugg.style.top=(fxRect.bottom+4)+'px';
 }
 function pick(b,i){
   const it=items[i];if(!it)return;const input=$('.qf-input',b.qf),p=it.p,V=vocab(b);
@@ -625,9 +675,10 @@ function init({toast:t,guideButton}={}){
   if(t)toast=t;
   guideButton?.addEventListener('click',toggleGuide);
 }
+function refreshVisible(){for(const b of bindings)if(b.idleDirty&&visible(b))drawIdle(b)}
 document.addEventListener('keydown',onKey);
 document.addEventListener('keyup',onKeyUp);
 addEventListener('blur',()=>{if(fDown){const {b}=fDown;fDown=null;b.group.endPreview();drawIdle(b)}});
 document.addEventListener('scroll',e=>{if(sugg&&!sugg.hidden&&!sugg.contains(e.target))hideSuggest()},{capture:true,passive:true});
-root.FSNEQuick={...api,attach,init,openGuide,closeGuide,bindings};
+root.FSNEQuick={...api,attach,init,openGuide,closeGuide,refreshVisible,bindings};
 })(typeof window!=='undefined'?window:globalThis);
