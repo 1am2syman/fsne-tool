@@ -90,7 +90,7 @@ class EdgeBrowser:
         Concealing waits for Edge's busy UI thread, so a starting Edge can show
         the window blank for a frame before it turns transparent. A starting Edge
         is therefore asked to open the window minimized (a running Edge ignores
-        this), and the window is restored once it is transparent.
+        this), and the new window is maximized once it is transparent.
         """
         with windows_shell.window_open_lock():
             before = self.snapshot()
@@ -123,11 +123,11 @@ class EdgeBrowser:
                 catcher.stop()
             try:
                 if window is not None:
-                    windows_shell.restore_window(window)
+                    windows_shell.maximize_window(window)
                 elif before is not None:
-                    # Never leave an uncaught window minimized.
+                    # Never leave an uncaught new window minimized or at a saved smaller size.
                     for other in windows_shell.edge_windows(self.edge, exclude=before):
-                        windows_shell.restore_window(other)
+                        windows_shell.maximize_window(other)
             except (OSError, ContractError):
                 pass
             return window
@@ -210,7 +210,7 @@ class EdgeBrowser:
                 startup = subprocess.STARTUPINFO()
                 startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
                 startup.wShowWindow = 7  # SW_SHOWMINNOACTIVE
-            process = subprocess.Popen([str(self.edge), "--app=" + url], cwd=cwd,
+            process = subprocess.Popen([str(self.edge), "--start-maximized", "--app=" + url], cwd=cwd,
                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                        close_fds=True, startupinfo=startup)
             if minimized:

@@ -144,10 +144,10 @@ class Wave2UnifiedServerAndWaitTests(unittest.TestCase):
 
         with patch.object(desktop_browser.subprocess, "Popen", return_value=proc), \
              patch.object(desktop_browser.windows_shell, "AppWindowCatcher", return_value=catcher), \
-             patch.object(desktop_browser.windows_shell, "restore_window") as restore:
+             patch.object(desktop_browser.windows_shell, "maximize_window") as maximize:
             win = edge.open_concealed("http://127.0.0.1:8770/fsne/#fsne-window=0123456789abcdef")
         self.assertEqual(win, SimpleNamespace(hwnd=99))
-        restore.assert_called_once_with(SimpleNamespace(hwnd=99))
+        maximize.assert_called_once_with(SimpleNamespace(hwnd=99))
         proc.wait.assert_not_called()
 
     def test_open_concealed_raises_on_nonzero_edge_exit(self):

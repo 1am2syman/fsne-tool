@@ -103,6 +103,26 @@
       return lensOptions.find(item => item.key === activeLens) || {};
     }
 
+    function activeMeasureLabel() {
+      const lens = ((DATA.metadata || {}).lens || {});
+      return lens.measure || activeLensOption().measure || 'Measure';
+    }
+
+    function nodeKindLabel(d) {
+      const kind = d && d.kind;
+      if (kind === 'month') return 'Month total hub';
+      if (kind === 'category') return isRslGroupLens() ? 'RSL group' : 'Mitigation category';
+      if (kind === 'added') return `${activeMeasureLabel()} increase`;
+      if (kind === 'scope_entry') return 'Entered selected scope';
+      if (kind === 'scope_exit') return 'Left selected scope';
+      if (kind === 'sec_sales') return 'Sec Sales';
+      if (kind === 'rotated_adjusted') return 'Other/unattributed reduction';
+      if (kind === 'sales_unavailable') return 'Sales unavailable';
+      if (kind === 'resolved') return isRslGroupLens() ? 'Reduced/Exited' : 'Resolved/Reduced';
+      if (kind === 'rsl_downgrade') return RSL_DOWNGRADE_LABEL;
+      return kind || '';
+    }
+
     function activeCategoryDimension() {
       const lens = ((DATA.metadata || {}).lens || {});
       return lens.category_dimension || activeLensOption().category_dimension || '';
@@ -460,9 +480,10 @@
       const mitigationExitItems = splitExitLens ? [['sec_sales', 'Sec Sales'], ['rotated_adjusted', 'Other/unattributed reduction']] : [['resolved', 'Resolved/Reduced']];
       const extraCategories = [['good_stock', 'Good stock'], ['unclassified', 'Unclassified']]
         .filter(([key]) => (DATA.nodes || []).some(node => node.category === key));
+      const increaseLabel = `${activeMeasureLabel()} increase`;
       const items = rslLens
-        ? [['month', 'Month total hub'], ...rslCategoryItems, ['added', 'Measure increase'], ...(splitExitLens ? mitigationExitItems : [['resolved', 'Reduced/Exited']])]
-        : [['month', 'Month total hub'], ['sales_push', 'Sales push'], ['rotation', 'Rotation'], ['strategic_misc', 'Strategic Misc'], ['incorrect_stock', 'Incorrect stock'], ['tbc', 'TBC'], ['not_actionable', 'Not actionable'], ...extraCategories, ['added', 'Measure increase'], ...mitigationExitItems];
+        ? [['month', 'Month total hub'], ...rslCategoryItems, ['added', increaseLabel], ...(splitExitLens ? mitigationExitItems : [['resolved', 'Reduced/Exited']])]
+        : [['month', 'Month total hub'], ['sales_push', 'Sales push'], ['rotation', 'Rotation'], ['strategic_misc', 'Strategic Misc'], ['incorrect_stock', 'Incorrect stock'], ['tbc', 'TBC'], ['not_actionable', 'Not actionable'], ...extraCategories, ['added', increaseLabel], ...mitigationExitItems];
       for (const [kind,label] of [['scope_entry','Entered selected scope'],['scope_exit','Left selected scope']]) {
         if ((DATA.nodes || []).some(node => node.kind === kind)) items.push([kind,label]);
       }
@@ -985,7 +1006,7 @@
           : [];
         const mixTitle = mixMode === 'exposure_non_exposure' ? 'Exposure vs Non-exposure Mix' : 'RSL mix';
         const brandRows = brandRowsForFocusedNode(focus, d);
-        tooltip.html(`<h3>${escapeHtml(d.label)}</h3><div>${escapeHtml(d.kind)} · ${valueContributionLabel(displayValue, denominator)}</div>${tipGridsRowsToHtml(mixTitle, mixRows, brandRows, displayValue)}`).style('opacity', 1);
+        tooltip.html(`<h3>${escapeHtml(d.label)}</h3><div>${escapeHtml(nodeKindLabel(d))} · ${valueContributionLabel(displayValue, denominator)}</div>${tipGridsRowsToHtml(mixTitle, mixRows, brandRows, displayValue)}`).style('opacity', 1);
         moveTip(event);
       }
 

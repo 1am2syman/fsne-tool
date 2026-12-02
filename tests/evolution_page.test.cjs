@@ -464,3 +464,28 @@ test('unbounded All maps to empty filters and failed catalogs can retry', async 
   assert.deepEqual(json(p.evolution.captureScope().filters.brand), []);
   assert.equal(brand.selection(), null);
 });
+
+test('evolution footnote, filter names and cohort drill-down labels match the active measure and unit', async () => {
+  const p = page();
+  await p.open('rsl');
+  assert.match(p.$('#evNote').textContent, /RSL: 3M–6M/);
+  assert.match(p.$('#evNote').textContent, /Parent SKU: 101/);
+  assert.match(p.$('#evNote').textContent, /Changes include snapshot price effects/);
+  assert.doesNotMatch(p.$('#evNote').textContent, /forecast effects/);
+  p.evolution.setUnit('kl');
+  await flush();
+  assert.doesNotMatch(p.$('#evNote').textContent, /snapshot price|forecast effects/);
+
+  await p.open('cohort');
+  assert.match(p.$('#evNote').textContent, /Changes include snapshot price and forecast effects/);
+  p.evolution.setUnit('kl');
+  await flush();
+  assert.match(p.$('#evNote').textContent, /Changes include forecast effects/);
+  assert.doesNotMatch(p.$('#evNote').textContent, /snapshot price/);
+
+  await p.host.openSelection(node('category:M2:sales_push'));
+  assert.ok(p.evolution.exportCsv() > 0);
+  const csv = await p.blob.text();
+  assert.match(csv, /Exposure — Selected RSL evolution/);
+  assert.doesNotMatch(csv, />10M cohort — Selected RSL evolution/);
+});

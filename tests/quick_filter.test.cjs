@@ -23,8 +23,9 @@ test('negation, typo tolerance and field prefixes',()=>{
   const typo=Q.resolve(V,'narsingdi');assert.equal(typo.dim,'town');assert.equal(typo.typo,true);
   assert.equal(Q.resolve(V,'town:raj').dim,'town');
   assert.equal(Q.resolve(V,'sku:shmp').dim,'parent');
-  assert.equal(Q.resolve(V,'-sylhet').neg,true);
+  assert.equal(Q.resolve(V,'-sylhet').neg,false);
   assert.equal(Q.resolve(V,'BPCNO-LP').neg,false);
+  assert.equal(Q.resolve(V,'minus sylhet').neg,false);
 });
 test('operators need no spaces; quotes keep a literal plus or comma in a name',()=>{
   for(const q of ['bpcno+sylhet','bpcno +sylhet','bpcno+ sylhet',' bpcno , pn_shmp+sylhet'])
@@ -149,8 +150,11 @@ test('natural-language connectors, space-negation, and group negation propagatio
     st(Q.compile(VR,'bpcno and ashuliya').state),
     st(Q.compile(VR,'bpcno + ashuliya').state),
   );
-  // Space-prefixed -term negates, while intra-word hyphens (BPCNO-LP) remain intact.
-  assert.deepEqual(st(Q.compile(VR,'jfb -soap').state),{brand:['JFB_SHMP','JFB_WASH']});
+  // Space-prefixed !term negates, while hyphens (leading or intra-word) and "minus" stay literal.
+  assert.deepEqual(st(Q.compile(VR,'jfb !soap').state),{brand:['JFB_SHMP','JFB_WASH']});
+  assert.equal(Q.scan('jfb -soap').length,1);
+  assert.equal(Q.resolve(VR,'-sylhet').neg,false);
+  assert.equal(Q.resolve(VR,'minus sylhet').neg,false);
   assert.deepEqual(st(Q.compile(VR,'BPCNO-LP').state),{brand:['BPCNO-LP']});
   // except/without/not propagate across "," and "or", then reset after "in"/"and".
   assert.deepEqual(st(Q.compile(VR,'all jfb except soap, wash').state),{brand:['JFB_SHMP']});
@@ -193,4 +197,65 @@ test('Tab override works on patterns, fixes work on NL queries, and large dimens
   assert.equal(Q.resolve(VM,'town:/^town_/').vals.size,120);
   assert.equal(Q.resolve(VM,'town:town_*').vals.size,120);
   assert.equal(Q.resolve(VM,'town:town_').vals.size,120);
+});
+
+test('columnar countState matches countMatches across 0, 1, 2, 3, 4 dims and edge cases',()=>{
+  const {countMatches}=require('../ui/report_filters.js');
+  const states=[
+    {},
+    {brand:new Set(['BPCNO-LP'])},
+    {brand:new Set(['BPCNO-LP','JFB_SHMP']),town:new Set(['Sylhet'])},
+    {brand:new Set(['BPCNO-LP','JFB_SHMP','JFB_SOAP']),town:new Set(['Sylhet']),mitigation:new Set(['Transfer'])},
+    {brand:new Set(['JFB_SHMP']),parent:new Set(['201']),town:new Set(['Sylhet']),mitigation:new Set(['Transfer'])},
+    {brand:new Set()},
+    {brand:new Set(['UNLISTED'])},
+    {brand:new Set(['BPCNO-LP','UNLISTED']),town:new Set(['Ashuliya'])},
+  ];
+  for(const s of states){
+    assert.equal(Q.countState(VR,s),countMatches(richRows,s));
+  }
+  assert.equal(Q.countState(VR,{unknown_dim:new Set(['x'])}),null);
+});
+
+test('mergeLayeredState preserves other fields, replaces same-field positive, and subtracts same-field exclusions',()=>{
+  const base={brand:new Set(['BPCNO-LP','BPCNO-AC']),mitigation:new Set(['Transfer','Sales push'])};
+  // Different field: AND with active filters
+  const addTown=Q.mergeLayeredState(VR,base,Q.compile(VR,'sylhet'));
+  assert.deepEqual(st(addTown.state),{brand:['BPCNO-AC','BPCNO-LP'],mitigation:['Sales push','Transfer'],town:['Sylhet']});
+  assert.deepEqual(addTown.effects,{});
+  assert.deepEqual(addTown.empty,[]);
+
+  // Same field, exclusion only: subtracts from active brand set
+  const subBrand=Q.mergeLayeredState(VR,base,Q.compile(VR,'!bpcno-lp'));
+  assert.deepEqual(st(subBrand.state),{brand:['BPCNO-AC'],mitigation:['Sales push','Transfer']});
+  assert.equal(subBrand.effects.brand,'narrowed');
+
+  // Same field, positive: replaces active brand set
+  const repBrand=Q.mergeLayeredState(VR,base,Q.compile(VR,'jfb'));
+  assert.deepEqual(st(repBrand.state),{brand:['JFB_SHMP','JFB_SOAP','JFB_WASH'],mitigation:['Sales push','Transfer']});
+  assert.equal(repBrand.effects.brand,'replaced');
+
+  // Exclusion eliminating all remaining active values reports empty dim
+  const emptyBrand=Q.mergeLayeredState(VR,{brand:new Set(['BPCNO-LP'])},Q.compile(VR,'!bpcno-lp'));
+  assert.deepEqual(emptyBrand.empty,['brand']);
+
+  // Empty query leaves base untouched
+  const emptyQ=Q.mergeLayeredState(VR,base,Q.compile(VR,''));
+  assert.deepEqual(st(emptyQ.state),st(base));
+});
+
+test('allocation-free globMatch handles wildcards, escapes, repeated stars, and resolve cache respects Tab overrides',()=>{
+  assert.equal(Q.globMatch('',''),true);
+  assert.equal(Q.globMatch('','a'),false);
+  assert.equal(Q.globMatch('*',''),true);
+  assert.equal(Q.globMatch('a***b?c','axxxxybzc'),true);
+  assert.equal(Q.globMatch('a~*b','a*b'),true);
+  assert.equal(Q.globMatch('a~*b','axxb'),false);
+  assert.equal(Q.globMatch('a~?b','a?b'),true);
+  assert.equal(Q.globMatch('a~?b','axb'),false);
+  // Repeated compile with mutated override map must reflect updated field override.
+  const ov=new Map();
+  assert.equal(Q.compile(VR,'shmp',ov).groups[0].parts[0].res.dim,'brand');
+  ov.set('shmp','parent');
+  assert.equal(Q.compile(VR,'shmp',ov).groups[0].parts[0].res.dim,'parent');
 });

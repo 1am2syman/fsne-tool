@@ -153,6 +153,40 @@ def test_scope_movements_preserve_constant_stock_and_name_measure_growth():
     assert next(n['label'] for n in graph['nodes'] if n['kind']=='added').startswith('Exposure increase')
 
 
+def test_measure_labels_match_underlying_metric_across_all_lenses_and_drilldowns():
+    rows=[
+        stock(6,rsl='>10M',amount=500,exposure_bdt=100,lnd_fc_bdt=50),
+        stock(7,rsl='6M–10M',amount=800,exposure_bdt=300,lnd_fc_bdt=150),
+    ]
+    prep=prepared(rows)
+    expected={
+        'exposure': 'Exposure',
+        'lnd': 'L&D FC',
+        'stock': 'Closing stock',
+        'rsl': 'Closing stock',
+        'cohort': 'Exposure',
+    }
+    for lens_id, measure in expected.items():
+        lens=evo.LENS_BY_ID[lens_id]
+        graph=evo.build_lens(prep,lens,'bdt')
+        assert graph['metadata']['lens']['measure']==measure
+        added=next(n for n in graph['nodes'] if n['kind']=='added')
+        assert added['label']==f'{measure} increase after Jul'
+        target='category:M2:rsl:6M–10M' if lens['rsl'] else 'category:M2:sales_push'
+        drilled=evo.build_selection_path(prep,lens,'bdt',{},[{'node':target}])
+        assert drilled['metadata']['lens']['measure']==measure
+        assert drilled['metadata']['lens']['label'].startswith(f'{measure} — Selected ')
+        assert drilled['selection']['measure']==measure
+        drilled_added=next(n for n in drilled['nodes'] if n['kind']=='added')
+        assert drilled_added['label']==f'{measure} increase after Jul'
+    added_facts=evo.selected_facts(prep,evo.LENS_BY_ID['rsl'],'bdt',{},[{'node':'outcome:M1:added'}])
+    assert added_facts['selection']['label']=='Closing stock increase'
+    assert added_facts['selection']['measure']=='Closing stock'
+    scope_prep=prepared([stock(6,rsl='>10M'),stock(7,rsl='6M–10M')])
+    scope_facts=evo.selected_facts(scope_prep,evo.LENS_BY_ID['rsl'],'bdt',{'rsl':['6M–10M']},[{'node':'outcome:M1:scope_entry'}])
+    assert scope_facts['selection']['label']=='Entered selected scope'
+
+
 def test_snapshot_attributes_use_current_rsl_and_exposure():
     rows=[stock(6,rsl='>10M'),stock(7,rsl='3M–6M',exposure_bdt=100,exposure_kl=1)]
     graph=evo.build_lens(prepared(rows),evo.LENS_BY_ID['rsl'],'bdt')
