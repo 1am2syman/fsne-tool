@@ -57,7 +57,7 @@ def ensure_packages(
     installed = False
     from desktop.contracts import ChildSpec
 
-    env = {**os.environ, "UV_PYTHON_DOWNLOADS": "never"}
+    env = {**os.environ, "UV_PYTHON_DOWNLOADS": "never", "UV_LINK_MODE": "copy"}
 
     def run_uv(argv):
         return child_owner.run(
@@ -86,6 +86,9 @@ def ensure_packages(
                 "--python-version", py_ver,
                 "--python-platform", python_platform,
                 "--no-python-downloads",
+                # Copy instead of hardlinking so installs inside OneDrive / cloud-synced
+                # folders do not fail with Windows os error 396 (incompatible hardlinks).
+                "--link-mode", "copy",
                 "--require-hashes",
                 "--only-binary", ":all:",
                 "--compile-bytecode",
