@@ -79,7 +79,7 @@ LENSES = [
 LENS_BY_ID = {lens["id"]: lens for lens in LENSES}
 UNITS = {"bdt": {"div": CR, "label": "Cr", "title": "Cr BDT", "scale": 1.0}, "kl": {"div": 1000.0, "label": "KL", "title": "KL", "scale": 1000.0}}
 
-SCHEMA = 22
+SCHEMA = 23
 MAX_SELECTION_DEPTH = 32
 FILTER_KEYS = ("town", "parent", "material", "brand", "rsl", "category")
 MIN_LINK = 0.5  # a link below half a BDT (or half a litre) is rounding noise; the cut is made after summing the link
@@ -304,9 +304,25 @@ def month_labels(dates: list[dt.date]) -> list[str]:
 
 # ---------------------------------------------------------------- one lens
 
-def _cohort_scope(prep: Prepared) -> pl.DataFrame:
+def _effective_filters(lens: dict, filters: dict[str, list[str]] | None) -> dict[str, list[str]]:
+    """Normalise filters for a lens; >10M cohort tracks batches across RSL aging so RSL is not applied."""
+    cleaned = {name: sorted(set(values)) for name, values in (filters or {}).items() if name in FILTER_KEYS}
+    if lens["cohort"]:
+        cleaned.pop("rsl", None)
+    return cleaned
+
+
+def _lens_eligible(frame: pl.DataFrame, lens: dict, unit: str) -> pl.DataFrame:
+    """Rows eligible for a lens before user/report filters."""
+    rows = frame.filter(pl.col(f"{lens['base']}_{unit}") > EPS)
+    if not lens["rsl"] and lens["id"] != "stock" and not lens["key"].startswith("selected_"):
+        rows = rows.filter(pl.col("mit").is_not_null() & (pl.col("mit") != "good_stock"))
+    return rows
+
+
+def _cohort_scope(prep: Prepared, frame: pl.DataFrame | None = None) -> pl.DataFrame:
     """Batch-months in the >10M exposure cohort: admitted while >10M, kept while exposure stays includable."""
-    f = prep.frame
+    f = prep.frame if frame is None else frame
     includable = f.filter(
         (pl.col("exposure_bdt") > EPS) & pl.col("mit").is_not_null() & (pl.col("mit") != "good_stock")
     ).select("j", "b", "rsl")
@@ -395,9 +411,13 @@ def build_lens(prep: Prepared, lens: dict, unit: str) -> dict:
 
 
 def _scope_fractions(prep: Prepared, lens: dict, unit: str, wide: pl.DataFrame) -> pl.DataFrame:
-    """Fraction of scoped growth/reduction caused by membership rather than measure change."""
+    """Fraction of scoped growth/reduction caused by user filters rather than lens rules or measure change."""
     measure = f"{lens['base']}_{unit}"
-    raw = prep.reference.filter(pl.col("j") < prep.months).group_by("b", "j").agg(pl.col(measure).sum().alias("v"))
+    ref_window = prep.reference.filter(pl.col("j") < prep.months)
+    ref = _lens_eligible(ref_window, lens, unit)
+    if lens["cohort"]:
+        ref = ref.join(_cohort_scope(prep, ref_window), on=["j", "b"], how="semi")
+    raw = ref.group_by("b", "j").agg(pl.col(measure).sum().alias("v"))
     full = _wide_totals(raw, prep.months).select("b", *[pl.col(f"T{j}").alias(f"F{j}") for j in range(prep.months)])
     joined = wide.join(full, on="b", how="left").fill_null(0)
     parts = []
@@ -676,6 +696,7 @@ def _selected_lens(lens: dict, rsl: bool) -> dict:
 def _resolve_selection_path(prep: Prepared, lens: dict, unit: str, filters: dict[str, list[str]], path: list[dict], *, allow_objects: bool = False) -> tuple:
     """Replay selectors into exact batch/month/classification quantities for all consumers."""
     path = validate_selection_path(path)
+    filters = _effective_filters(lens, filters)
     source = prep.scoped(filters)
     full = prep.scoped({key: values for key, values in filters.items() if key != "rsl"})
     history = _history_rows(full, lens, unit)
@@ -783,7 +804,8 @@ def query_selected_facts(history_dir: Path, data_dir: Path | None, lens: str, un
     for name, values in filters.items():
         if not set(values).issubset(_filter_catalog(prep)[name]):
             raise InvalidFilter(f"Unknown {name} filter value")
-    return selected_facts(prep.scoped({}, _report_cutoff(as_of)), LENS_BY_ID[lens], unit, filters, path)
+    spec = LENS_BY_ID[lens]
+    return selected_facts(prep.scoped({}, _report_cutoff(as_of)), spec, unit, _effective_filters(spec, filters), path)
 
 
 def build_selection(prep: Prepared, lens: dict, unit: str, filters: dict[str, list[str]], selection: str) -> dict:
@@ -805,7 +827,10 @@ def _split_exits(prep: Prepared, wide: pl.DataFrame, exits: pl.DataFrame, unit: 
     if prep.sales is None:
         return exits.with_columns(pl.lit(0.0).alias("sec_sales"), pl.lit(0.0).alias("rotated_adjusted"), pl.col("val").alias("sales_unavailable"))
     ym = [snapshot_ym(d) for d in prep.dates]
-    covered = pl.DataFrame({"j": list(range(months - 1)), "covered": [ym[j + 1] in prep.sales_months for j in range(months - 1)], "ym": [ym[j + 1] for j in range(months - 1)]})
+    covered = pl.DataFrame(
+        {"j": list(range(months - 1)), "covered": [ym[j + 1] in prep.sales_months for j in range(months - 1)], "ym": [ym[j + 1] for j in range(months - 1)]},
+        schema={"j": pl.Int64, "covered": pl.Boolean, "ym": pl.Int32},
+    )
     sales = prep.sales.join(covered.select("j", "ym"), on="ym").select("j", "batch", "kl").join(prep.batches, on="batch").select("b", "j", "kl")
     per_batch = exits.group_by("b", "j").agg(pl.col("val").sum().alias("reduction"))
     if unit == "bdt":
@@ -1213,7 +1238,8 @@ def cached_artifact(history_dir: str | Path, data_dir: str | Path | None, out_di
     """Lease a payload through the response read, protecting it from concurrent cache eviction."""
     if lens not in LENS_BY_ID or unit not in UNITS:
         raise ValueError("Unknown lens or unit")
-    filters = {name: sorted(set(values)) for name, values in (filters or {}).items() if name in FILTER_KEYS}
+    spec = LENS_BY_ID[lens]
+    raw_filters = {name: sorted(set(values)) for name, values in (filters or {}).items() if name in FILTER_KEYS}
     cutoff = _report_cutoff(as_of)
     if selection is not None and (not selection or len(selection) > 240):
         raise InvalidFilter("Invalid category or band selection")
@@ -1221,16 +1247,17 @@ def cached_artifact(history_dir: str | Path, data_dir: str | Path | None, out_di
         selection_path = validate_selection_path(selection_path)
         if selection is not None:
             raise InvalidFilter("Choose one selection format")
-    scoped_request = bool(filters or cutoff or selection or selection_path)
     base = Path(out_dir).resolve()
     history_dir = Path(history_dir)
     data_dir = Path(data_dir) if data_dir else None
     signature = _signature(history_dir, data_dir)
-    if filters:
+    if raw_filters:
         catalog = filter_options(history_dir, data_dir, base)
-        for name, values in filters.items():
+        for name, values in raw_filters.items():
             if not set(values).issubset(catalog[name]):
                 raise InvalidFilter(f"Unknown {name} filter value")
+    filters = _effective_filters(spec, raw_filters)
+    scoped_request = bool(filters or cutoff or selection or selection_path)
     scope = signature
     if scoped_request:
         scope = hashlib.blake2b(json.dumps({"signature": signature, "filters": filters, "as_of": as_of, "selection": selection, "selection_path": selection_path}, sort_keys=True).encode(), digest_size=12).hexdigest()
