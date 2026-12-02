@@ -10,7 +10,7 @@ const text=raw=>({lower:norm(raw),compact:compact(raw),words:words(raw)});
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const BLANK='(Blanks)';
 
-/* ---------- fuzzy matching ---------- */
+/* ---------- fuzzy & pattern matching ---------- */
 function oneEdit(a,b){
   if(a===b)return true;const la=a.length,lb=b.length;if(Math.abs(la-lb)>1)return false;
   let i=0;while(i<la&&i<lb&&a[i]===b[i])i++;
@@ -34,9 +34,62 @@ function score(q,e){
   if(s&&s<1000&&/[^\p{L}\p{N}\s]/u.test(q.lower)&&e.lower.includes(q.lower))s+=60;
   return s;
 }
-function tier(list){if(!list.length)return [];const best=list[0].s,min=best>=640?640:best>=480?480:best;return list.filter(x=>x.s>=min).slice(0,80)}
-const WEIGHT={brand:30,town:20,category:10,parent:0};
-const ALIASES={brand:['b','brand','brands'],parent:['p','parent','sku','parent sku','material'],town:['t','town','towns'],category:['c','cat','category','stock category']};
+/* Bounded-DP anchored glob matcher (* = any chars, ? = one char, ~ escapes next char); immune to regex backtracking. */
+function globMatch(pattern,target){
+  const p=norm(pattern),t=norm(target),tokens=[];
+  for(let i=0;i<p.length;i++){
+    if(p[i]==='~'&&i+1<p.length)tokens.push({lit:p[++i]});
+    else tokens.push(p[i]==='*'||p[i]==='?'?{wild:p[i]}:{lit:p[i]});
+  }
+  let prev=Array(t.length+1).fill(false);prev[0]=true;
+  for(const tok of tokens){
+    const next=Array(t.length+1).fill(false);
+    next[0]=tok.wild==='*'&&prev[0];
+    for(let i=1;i<=t.length;i++)next[i]=tok.wild==='*'?(prev[i]||next[i-1]):prev[i-1]&&(tok.wild==='?'||t[i-1]===tok.lit);
+    prev=next;
+  }
+  return prev[t.length];
+}
+/* Compile a /pattern/i literal safely: reject overly long or nested-quantifier patterns that risk UI stalls. */
+function parseRegex(raw){
+  if(!raw||raw[0]!=='/')return null;
+  let end=-1,inClass=false,escCh=false;
+  for(let i=1;i<raw.length;i++){
+    const ch=raw[i];
+    if(escCh){escCh=false;continue}
+    if(ch==='\\'){escCh=true;continue}
+    if(ch==='['&&!inClass){inClass=true;continue}
+    if(ch===']'&&inClass){inClass=false;continue}
+    if(ch==='/'&&!inClass){end=i;break}
+  }
+  if(end<0){
+    if(inClass&&raw.length>1&&raw.endsWith('/')&&!raw.endsWith('\\/'))end=raw.length-1;
+    else return {error:'unclosed',label:'close regex with /',detail:'Type a closing / to finish the regex'};
+  }
+  const body=raw.slice(1,end),flags=raw.slice(end+1);
+  if(!body)return {empty:true};
+  if(flags&&!/^i$/i.test(flags))return {error:'flags',label:'only /i flag is supported',detail:'Remove unsupported regex flags: '+flags};
+  if(body.length>160)return {error:'complex',label:'regex is too long (max 160 chars)',detail:'Shorten the regular expression'};
+  if(/\([^)]*([+*]|\{\d+,?\d*\})[^)]*\)\s*([+*]|\{\d)/.test(body))return {error:'complex',label:'nested regex quantifiers are not allowed',detail:'Simplify repeated groups such as (a+)+'};
+  try{return {rx:new RegExp(body,'i'),body,display:'/'+body+'/'}}
+  catch(err){return {error:'syntax',label:'invalid regex',detail:err.message}}
+}
+function tier(list){
+  if(!list.length)return [];
+  const best=list[0].s,min=best>=640?640:best>=480?480:best;
+  const out=list.filter(x=>x.s>=min);
+  // Keep exact/prefix/contains/typo matches complete; only cap noisy subsequence-only lists.
+  return best<480?out.slice(0,80):out;
+}
+const WEIGHT={brand:30,town:20,category:10,mitigation:10,parent:0};
+const ALIASES={
+  brand:['b','brand','brands'],
+  parent:['p','parent','parents','sku','skus','parent sku','parent skus','material','materials'],
+  town:['t','town','towns'],
+  category:['c','cat','cats','category','categories','stock category','stock categories'],
+  mitigation:['m','mit','mitigation','mitigations','mitigation category'],
+};
+const KNOWN_DIM_WORDS=new Set(Object.values(ALIASES).flat());
 
 /* ---------- vocabulary: the values each field can take in this report ---------- */
 function vocabulary(defs,rows){
@@ -48,7 +101,8 @@ function vocabulary(defs,rows){
       if(!e){
         const name=v===''?BLANK:key==='parent'&&r.pdesc&&r.pdesc!==v?String(r.pdesc):v;
         const full=key==='parent'&&name!==v?name+' · '+v:name;
-        e={value:v,name,label:full,weight:0,lowerLabel:norm(full),texts:[...new Set([name,v,full].filter(Boolean))].map(text)};
+        const raws=[...new Set([name,v].filter(Boolean))];
+        e={value:v,name,label:full,weight:0,lowerLabel:norm(full),raws,texts:[...new Set([name,v,full].filter(Boolean))].map(text)};
         values.set(v,e);
       }
       e.weight++;
@@ -71,32 +125,156 @@ function fuzzy(V,raw,dims=V.order){
   }
   return out;
 }
+function patternMatch(V,testFn,dims=V.order){
+  const out={};
+  for(const d of dims){
+    const list=[];
+    for(const e of V.dims.get(d).list){
+      if(e.raws.some(testFn))list.push({v:e.value,s:800,w:e.weight});
+    }
+    out[d]=list;
+  }
+  return out;
+}
 
 /* ---------- query language ----------
- * "a, b" = a or b (one field) · "a+b" = and (spaces optional) · "!a" or "-a" = not ·
- * "town:raj" forces a field · "\"Exact\"" names one value; quotes also keep a literal "+" or "," inside a name. */
+ * "a, b" or "a or b" = OR (one field) · "a+b", "a and b", "a in b" = AND ·
+ * "!a", "-a", "not a", "except a", "without a", " -a" = NOT ·
+ * "town:raj" or "brands starting with bpc" forces a field ·
+ * "*200ml*", "^bpc", "200ml$", "/(100|200)ml/" = wildcards, anchors & safe regex ·
+ * "\"Exact\"" names one value; quotes also keep literal operators or keywords inside a name. */
+const REGEX_LEAD=/^\s*(?:(?:all\s+)?(?:not|except|without|excluding|minus)(?:\s+(?:in|for))?\s+|[!-]\s*)?(?:all\s+)?(?:[a-z][a-z ]{0,20}:\s*(?:(?:not|except|without|excluding|minus)(?:\s+(?:in|for))?\s+|[!-]\s*)?|(?:(?:[a-z][a-z ]{0,20}\s+)?(?:not\s+)?(?:matching|matches)\s+))?$/i;
+const NL_VERB_TAIL=/(?:starts?|starting|begins?|beginning|ends?|ending)\s+with$|(?:contains?|containing|matches?|matching|equals?|named|called)$/i;
+const NL_BARE_LEAD=/^(?:all|not|except|without|excluding|minus)(?:\s+(?:in|for))?$/i;
+const NL_NEG_WORD=/^(not|except|without|excluding|minus)(?:\s+(?:in|for))?\s+/i;
+const NL_AND_WORD=/^(and|in)\s+/i;
+const NL_OR_WORD=/^or\s+/i;
+const NL_DIM_ONLY=s=>{const t=norm(s).replace(/^all\s+/,'');return KNOWN_DIM_WORDS.has(t)};
 function scan(q){
-  const groups=[];let g={start:0,parts:[]},ps=0,quoted=false;
+  const groups=[];let g={start:0,parts:[]},ps=0,quoted=false,inRegex=false,inClass=false,escCh=false;
   const endPart=i=>g.parts.push({raw:q.slice(ps,i),start:ps,end:i});
   for(let i=0;i<=q.length;i++){
     const ch=q[i];
     if(i===q.length){endPart(i);g.end=i;groups.push(g);break}
+    if(inRegex){
+      if(escCh){escCh=false;continue}
+      if(ch==='\\'){escCh=true;continue}
+      if(ch==='['&&!inClass){inClass=true;continue}
+      if(ch===']'&&inClass){inClass=false;continue}
+      if(ch==='/'&&!inClass)inRegex=false;
+      continue;
+    }
     if(ch==='"'){quoted=!quoted;continue}
     if(quoted)continue;
+    if(ch==='/'&&REGEX_LEAD.test(q.slice(ps,i))){inRegex=true;inClass=false;escCh=false;continue}
     if(ch==='+'){endPart(i);g.end=i;groups.push(g);ps=i+1;g={start:i+1,parts:[]};continue}
-    if(ch===','){endPart(i);ps=i+1}
+    if(ch===','){endPart(i);ps=i+1;continue}
+    if(i>ps&&/\s/.test(q[i-1])){
+      const before=q.slice(ps,i).trim();
+      if(before&&!before.endsWith(':')&&!NL_VERB_TAIL.test(before)&&!NL_BARE_LEAD.test(before)){
+        const rest=q.slice(i);
+        // Space-prefixed -term or !term (e.g. "jfb -soap") starts a negated group; "BPCNO-LP" has no space so stays intact.
+        if((ch==='-'||ch==='!')&&i+1<q.length&&!/\s/.test(q[i+1])&&!NL_DIM_ONLY(before)){
+          endPart(i);g.end=i;groups.push(g);ps=i;g={start:i,parts:[]};continue;
+        }
+        const mAnd=NL_AND_WORD.exec(rest);
+        if(mAnd){endPart(i);g.end=i;groups.push(g);i+=mAnd[0].length-1;ps=i+1;g={start:ps,parts:[]};continue}
+        const mOr=NL_OR_WORD.exec(rest);
+        if(mOr){endPart(i);i+=mOr[0].length-1;ps=i+1;continue}
+        const mNeg=NL_NEG_WORD.exec(rest);
+        if(mNeg&&!NL_DIM_ONLY(before)){
+          endPart(i);g.end=i;groups.push(g);ps=i;g={start:i,parts:[]};continue;
+        }
+      }
+    }
   }
   return groups;
 }
-function resolve(V,raw,override){
+const NL_VERB_RE=/^(starts?\s+with|starting\s+with|begins?\s+with|beginning\s+with|ends?\s+with|ending\s+with|contains?|containing|matches?|matching|equals?|named|called)\s+(.+)$/i;
+const NL_DIM_VERB_RE=/^([a-z][a-z ]{0,20})\s+(?:(not)\s+)?(starts?\s+with|starting\s+with|begins?\s+with|beginning\s+with|ends?\s+with|ending\s+with|contains?|containing|matches?|matching|equals?|named|called)\s+(.+)$/i;
+const NL_DIM_NEG_RE=/^([a-z][a-z ]{0,20})\s+(not|except|without|excluding|minus)\s+(.+)$/i;
+const stripQuotes=s=>s.length>1&&s[0]==='"'&&s.endsWith('"')?s.slice(1,-1):s;
+function buildPatternSpec(s,verb){
+  if(verb){
+    const v=norm(verb),val=stripQuotes(s.trim());
+    if(!val)return {empty:true};
+    if(/^(starts|starting|begins|beginning)/.test(v))return {mode:'wildcard',glob:val+'*',display:'^'+val};
+    if(/^(ends|ending)/.test(v))return {mode:'wildcard',glob:'*'+val,display:val+'$'};
+    if(/^contain/.test(v))return {mode:'wildcard',glob:'*'+val+'*',display:'*'+val+'*'};
+    if(/^(equals|named|called)/.test(v))return {mode:'exact',exact:val};
+    if(/^match/.test(v)){
+      if(val[0]==='/')return {mode:'regex',parsed:parseRegex(val)};
+      if(/[*?]|^\^|\$$/.test(val))return buildPatternSpec(val,null);
+      return {mode:'wildcard',glob:'*'+val+'*',display:'*'+val+'*'};
+    }
+  }
+  if(s[0]==='/')return {mode:'regex',parsed:parseRegex(s)};
+  const hasWild=/[*?]/.test(s),leadHat=s.startsWith('^'),trailDol=s.endsWith('$');
+  if(!hasWild&&!leadHat&&!trailDol)return null;
+  let core=s;
+  if(leadHat)core=core.slice(1);
+  if(trailDol)core=core.slice(0,-1);
+  if(!core)return {empty:true};
+  let glob=core;
+  if(!hasWild){
+    if(leadHat&&!trailDol)glob=core+'*';
+    else if(!leadHat&&trailDol)glob='*'+core;
+  }
+  return {mode:'wildcard',glob,display:s};
+}
+function parsePartPrefix(V,raw){
   let s=raw.trim();if(!s)return null;
-  const P={raw,neg:false};
-  if(s[0]==='!'||(s[0]==='-'&&s.length>1&&!/\s/.test(s[1]))){P.neg=true;s=s.slice(1).trim()}
-  const m=/^([a-z][a-z ]{0,20}):\s*(.*)$/i.exec(s);
-  if(m&&V.aliases.has(norm(m[1]))){P.force=V.aliases.get(norm(m[1]));s=m[2].trim()}
-  P.core=s;if(!s)return {...P,kind:'empty'};
-  const dims=P.force?[P.force]:V.order;
-  if(s.length>1&&s[0]==='"'&&s.endsWith('"')){
+  const P={raw,neg:false,negScope:false};
+  const stripAll=()=>{if(/^all\s+\S/i.test(s))s=s.replace(/^all\s+/i,'').trim()};
+  const stripNeg=()=>{
+    const mn=NL_NEG_WORD.exec(s);
+    if(mn){P.neg=true;P.negScope=true;s=s.slice(mn[0].length).trim();return true}
+    if(s[0]==='!'||(s[0]==='-'&&s.length>1&&!/\s/.test(s[1]))){P.neg=true;s=s.slice(1).trim();return true}
+    return false;
+  };
+  stripAll();stripNeg();stripAll();
+  const mColon=/^([a-z][a-z ]{0,20}):\s*(.*)$/i.exec(s);
+  if(mColon&&V.aliases.has(norm(mColon[1]))){
+    P.force=V.aliases.get(norm(mColon[1]));s=mColon[2].trim();
+    stripNeg();stripAll();
+  }else{
+    const mDimVerb=NL_DIM_VERB_RE.exec(s);
+    if(mDimVerb&&V.aliases.has(norm(mDimVerb[1]))){
+      P.force=V.aliases.get(norm(mDimVerb[1]));
+      if(mDimVerb[2]){P.neg=true;P.negScope=true}
+      P.verb=mDimVerb[3];s=mDimVerb[4].trim();
+    }else{
+      const mDimNeg=NL_DIM_NEG_RE.exec(s);
+      if(mDimNeg&&V.aliases.has(norm(mDimNeg[1]))){
+        P.force=V.aliases.get(norm(mDimNeg[1]));P.neg=true;P.negScope=true;s=mDimNeg[3].trim();stripAll();
+      }
+    }
+  }
+  if(!P.verb){
+    const mVerb=NL_VERB_RE.exec(s);
+    if(mVerb){P.verb=mVerb[1];s=mVerb[2].trim()}
+  }
+  P.core=s;
+  return P;
+}
+function pickBestDim(V,picks,dims,force,override,overrideKey){
+  let best=null,bestScore=-1;
+  for(const d of dims){
+    if(picks[d]?.length){
+      const sc=picks[d][0].s+(WEIGHT[d]??10);
+      if(sc>bestScore){bestScore=sc;best=d}
+    }
+  }
+  const chosen=override?.get(overrideKey);
+  if(!force&&chosen&&picks[chosen]?.length)best=chosen;
+  return best;
+}
+function resolve(V,raw,override,groupForce){
+  const P=parsePartPrefix(V,raw);if(!P)return null;
+  const s=P.core;if(!s)return {...P,kind:'empty'};
+  const effectiveForce=P.force||groupForce||null;
+  const dims=effectiveForce?[effectiveForce]:V.order;
+  if(!P.verb&&s.length>1&&s[0]==='"'&&s.endsWith('"')){
     const t=norm(s.slice(1,-1));
     for(const d of dims){
       const vals=V.dims.get(d).list.filter(e=>e.lowerLabel===t||e.texts.some(x=>x.lower===t)).map(e=>e.value);
@@ -104,24 +282,62 @@ function resolve(V,raw,override){
     }
     return {...P,kind:'none',label:'no exact match for '+s};
   }
+  const pat=buildPatternSpec(s,P.verb);
+  if(pat){
+    if(pat.empty)return {...P,kind:'empty'};
+    if(pat.mode==='exact'){
+      const t=norm(pat.exact);
+      for(const d of dims){
+        const vals=V.dims.get(d).list.filter(e=>e.lowerLabel===t||e.texts.some(x=>x.lower===t)).map(e=>e.value);
+        if(vals.length)return {...P,kind:'exact',dim:d,vals:new Set(vals),label:vals.length===1?valueName(V,d,vals[0]):pat.exact+' ('+vals.length+')'};
+      }
+      return {...P,kind:'none',label:'no exact match for “'+pat.exact+'”'};
+    }
+    let testFn,display,mode=pat.mode;
+    if(pat.mode==='regex'){
+      const pr=pat.parsed;
+      if(pr.empty)return {...P,kind:'empty'};
+      if(pr.error)return {...P,kind:'error',error:pr.error,label:pr.label,detail:pr.detail};
+      testFn=rawVal=>pr.rx.test(rawVal);display=pr.display;
+    }else{
+      testFn=rawVal=>globMatch(pat.glob,rawVal);display=pat.display;
+    }
+    const found=patternMatch(V,testFn,dims),key=norm(display);
+    const best=pickBestDim(V,found,dims,effectiveForce,override,key);
+    if(!best)return {...P,kind:'none',label:'no match for '+display};
+    const pick=found[best],vals=new Set(pick.map(x=>x.v));
+    const others=Object.fromEntries(dims.filter(d=>d!==best&&found[d].length).map(d=>[d,found[d].length]));
+    return {...P,kind:'pattern',mode,dim:best,vals,word:display,key,others,label:vals.size===1?valueName(V,best,[...vals][0]):display+' → '+vals.size};
+  }
   const word=s.replace(/^"/,'');if(!compact(word))return {...P,kind:'empty'};
-  const found=fuzzy(V,word,dims),picks={};let best=null,bestScore=-1;
-  for(const d of dims){picks[d]=tier(found[d]);if(picks[d].length){const sc=picks[d][0].s+(WEIGHT[d]??10);if(sc>bestScore){bestScore=sc;best=d}}}
-  const chosen=override?.get(norm(word));if(!P.force&&chosen&&picks[chosen]?.length)best=chosen;
+  const found=fuzzy(V,word,dims),picks={};
+  for(const d of dims)picks[d]=tier(found[d]);
+  const key=norm(word);
+  const best=pickBestDim(V,picks,dims,effectiveForce,override,key);
   if(!best)return {...P,kind:'none',label:'no match for “'+word+'”'};
   const pick=picks[best],vals=new Set(pick.map(x=>x.v));
   const others=Object.fromEntries(dims.filter(d=>d!==best&&picks[d].length&&picks[d][0].s>=480).map(d=>[d,picks[d].length]));
-  return {...P,kind:'fuzzy',dim:best,vals,word,typo:pick[0].s===480,others,label:vals.size===1?valueName(V,best,[...vals][0]):word+' → '+vals.size};
+  return {...P,kind:'fuzzy',dim:best,vals,word,key,typo:pick[0].s===480,others,label:vals.size===1?valueName(V,best,[...vals][0]):word+' → '+vals.size};
 }
 function compile(V,q,override){
-  const groups=scan(q),res={groups:[],hints:[],state:{},empty:[]},positive=new Map(),negative=new Map();
+  const groups=scan(q),res={groups:[],hints:[],errors:[],state:{},empty:[]},positive=new Map(),negative=new Map();
   groups.forEach((g,gi)=>{
-    const parts=g.parts.map(p=>({...p,res:resolve(V,p.raw,override)})).filter(p=>p.res&&p.res.kind!=='empty');
+    let groupNeg=false,groupForce=null;
+    const parts=[];
+    for(const p of g.parts){
+      let r=resolve(V,p.raw,override,groupForce);
+      if(!r||r.kind==='empty')continue;
+      if(r.force)groupForce=r.force;
+      if(r.negScope)groupNeg=true;
+      else if(groupNeg&&!r.neg)r={...r,neg:true};
+      parts.push({...p,res:r});
+    }
     const G={start:g.start,end:g.end,parts};res.groups.push(G);
-    const ok=parts.filter(p=>p.res.kind!=='none');
+    for(const p of parts)if(p.res.kind==='error')res.errors.push(p.res);
+    const ok=parts.filter(p=>p.res.kind!=='none'&&p.res.kind!=='error');
     for(const p of ok.filter(p=>p.res.neg)){const set=negative.get(p.res.dim)||new Set();p.res.vals.forEach(v=>set.add(v));negative.set(p.res.dim,set)}
     const pos=ok.filter(p=>!p.res.neg),dims=[...new Set(pos.map(p=>p.res.dim))];
-    if(dims.length>1){G.mixed=true;res.hints.push({type:'mixed',group:gi,text:'“,” means or inside one field — '+dims.map(d=>dimLabel(V,d)).join(' and ')+' are different fields.'});return}
+    if(dims.length>1){G.mixed=true;res.hints.push({type:'mixed',group:gi,text:'“,” or “or” means either inside one field — '+dims.map(d=>dimLabel(V,d)).join(' and ')+' are different fields.'});return}
     if(!dims.length)return;
     const d=dims[0],union=new Set(pos.flatMap(p=>[...p.res.vals])),prior=positive.get(d);
     if(!prior){positive.set(d,{set:union,group:gi});return}
@@ -182,7 +398,7 @@ function excludeState(V,base,items){
   return s;
 }
 
-const api={norm,score,vocabulary,fuzzy,scan,resolve,compile,mergeFix,splitFix,token,serialize,serializeText,keepState,addState,excludeState,unionOf,valueName,valueLabel,dimLabel};
+const api={norm,score,globMatch,parseRegex,vocabulary,fuzzy,patternMatch,scan,resolve,compile,mergeFix,splitFix,token,serialize,serializeText,keepState,addState,excludeState,unionOf,valueName,valueLabel,dimLabel};
 if(typeof module!=='undefined')module.exports=api;
 if(typeof document==='undefined'){root.FSNEQuick=api;return}
 
@@ -380,7 +596,7 @@ function openBar(b,{append,chip}={}){
   b.previewKey=b.group.snapshot(b.group.committed());
   b.lastSuggKey='';b.idleHtml=null;
   b.fx.classList.add('qf-editing');b.fx.classList.remove('qf-has-sel');
-  setHTML(b.qf,`<div class="qf-edit"><input class="qf-input" spellcheck="false" autocomplete="off" aria-label="Quick filter query" placeholder="Brand, parent or town — “,” or · “+” and · “!” not"><div class="qf-pills" aria-live="polite"></div></div><div class="qf-readout"></div>`);
+  setHTML(b.qf,`<div class="qf-edit"><input class="qf-input" spellcheck="false" autocomplete="off" aria-label="Quick filter query" placeholder="Brand, parent or town — “,”/or · “+”/and/in · “!”/not · *wild* · /regex/"><div class="qf-pills" aria-live="polite"></div></div><div class="qf-readout"></div>`);
   const input=$('.qf-input',b.qf);input.value=q;input.focus();
   b.inputFont=getComputedStyle(input).font;
   const g=chip!=null&&scan(q)[chip];
@@ -423,17 +639,20 @@ function drawPills(b){
     if(!g.parts.length)return;
     if(h)h+='<span class="qf-op">AND</span>';
     h+=g.parts.map(p=>{
-      const r=p.res,cls=r.kind==='none'?' err':r.neg?' neg':g.mixed?' err':'';
-      const dim=r.dim?`<em>${esc(dimLabel(V,r.dim))}${r.kind==='fuzzy'&&r.vals.size>1?' ▾':''}:</em> `:'';
+      const r=p.res,isErr=r.kind==='none'||r.kind==='error',cls=isErr?' err':r.neg?' neg':g.mixed?' err':'';
+      const multi=(r.kind==='fuzzy'||r.kind==='pattern')&&r.vals.size>1;
+      const dim=r.dim?`<em>${esc(dimLabel(V,r.dim))}${multi?' ▾':''}:</em> `:'';
       const typo=r.typo?' <em title="Matched despite a typo">~</em>':'';
-      const others=r.kind==='fuzzy'&&!r.force&&Object.keys(r.others).length?` <em title="Tab switches field">⇥ ${Object.entries(r.others).map(([d,n])=>n+' '+esc(dimLabel(V,d).toLowerCase())).join(', ')}</em>`:'';
-      return `<span class="qf-pill${cls}">${r.neg?'NOT ':''}${dim}${esc(r.label||r.core)}${typo}${others}</span>`;
+      const modeTag=r.kind==='pattern'&&r.mode==='regex'?' <em title="Regular expression match">re</em>':'';
+      const others=(r.kind==='fuzzy'||r.kind==='pattern')&&!r.force&&Object.keys(r.others).length?` <em title="Tab switches field">⇥ ${Object.entries(r.others).map(([d,n])=>n+' '+esc(dimLabel(V,d).toLowerCase())).join(', ')}</em>`:'';
+      const tip=r.detail?` title="${esc(r.detail)}"`:'';
+      return `<span class="qf-pill${cls}"${tip}>${r.neg&&!isErr?'NOT ':''}${dim}${esc(r.label||r.core)}${modeTag}${typo}${others}</span>`;
     }).join('<span class="qf-op">or</span>');
   });
   for(const hint of res.hints)h+=`<span class="qf-hint">⚠ ${esc(hint.text)} ${kbd('Tab')} <button type="button" data-fix>${hint.type==='onedim'?'use “,” instead':'split with “+”'}</button></span>`;
   const n=count(b,res.state),total=sourceRows(b).length;
-  if(!n&&res.groups.some(g=>g.parts.length))h+=`<span class="qf-hint">No ${esc(b.noun)} match.${zeroHint(b,res.state)}</span>`;
-  if(!res.groups.some(g=>g.parts.length))h+=`<span class="qf-tip">Type brands, parents or towns · <code>,</code> or · <code>+</code> and · <code>!</code> not · ${kbd('Enter')} apply · ${kbd('Esc')} cancel</span>`;
+  if(!n&&!res.errors.length&&res.groups.some(g=>g.parts.length))h+=`<span class="qf-hint">No ${esc(b.noun)} match.${zeroHint(b,res.state)}</span>`;
+  if(!res.groups.some(g=>g.parts.length))h+=`<span class="qf-tip">Type names, <code>or</code>/<code>and</code>/<code>in</code>/<code>except</code>, <code>*</code> wildcards, or <code>/regex/</code> · ${kbd('Enter')} apply · ${kbd('Esc')} cancel</span>`;
   setHTML(el,h);
   const fix=$('[data-fix]',el);if(fix)fix.onmousedown=e=>{e.preventDefault();applyFix(b)};
   setHTML($('.qf-readout',b.qf),`<b>${n.toLocaleString('en-US')}</b> of ${total.toLocaleString('en-US')} ${esc(b.noun)}<small>live preview</small>`);
@@ -448,17 +667,29 @@ function applyFix(b){
 }
 function partAtCaret(input){
   const pos=input.selectionStart;
-  for(const g of scan(input.value))for(const p of g.parts)if(pos>=p.start&&pos<=p.end)return p;
+  for(const g of scan(input.value)){
+    for(const p of g.parts)if(pos>=p.start&&pos<=p.end)return {p,g};
+  }
   return null;
 }
+function groupForceBefore(V,g,target){
+  let force=null;
+  for(const p of g.parts){
+    if(p===target)break;
+    const pr=parsePartPrefix(V,p.raw);
+    if(pr?.force)force=pr.force;
+  }
+  return force;
+}
 function cycleField(b){
-  const input=$('.qf-input',b.qf),p=partAtCaret(input),r=p&&resolve(vocab(b),p.raw,b.override);
-  if(!r||r.kind!=='fuzzy'){toast('Tab switches the field of a typed word; this one is exact');return}
-  const options=[r.dim,...Object.keys(r.others)];if(options.length<2){toast('“'+r.word+'” only matches '+dimLabel(vocab(b),r.dim));return}
+  const input=$('.qf-input',b.qf),hit=partAtCaret(input),V=vocab(b);
+  const r=hit&&resolve(V,hit.p.raw,b.override,groupForceBefore(V,hit.g,hit.p));
+  if(!r||(r.kind!=='fuzzy'&&r.kind!=='pattern')){toast('Tab switches the field of a typed word or pattern; this one is exact');return}
+  const options=[r.dim,...Object.keys(r.others)];if(options.length<2){toast('“'+r.word+'” only matches '+dimLabel(V,r.dim));return}
   const next=options.length>1?options[1]:r.dim;
   // Keep cycling in field order: the current choice moves to the back.
-  const order=vocab(b).order.filter(d=>options.includes(d)),to=order[(order.indexOf(r.dim)+1)%order.length]||next;
-  b.override.set(norm(r.word),to);live(b);toast('“'+r.word+'” now means '+dimLabel(vocab(b),to));
+  const order=V.order.filter(d=>options.includes(d)),to=order[(order.indexOf(r.dim)+1)%order.length]||next;
+  b.override.set(r.key||norm(r.word),to);live(b);toast('“'+r.word+'” now means '+dimLabel(V,to));
 }
 function closeBar(b,keepPreview){
   clearTimeout(liveTimer);editing=null;hideSuggest();b.previewKey=null;
@@ -468,6 +699,7 @@ function closeBar(b,keepPreview){
 }
 function commitBar(b){
   const input=$('.qf-input',b.qf);const V=vocab(b),res=compile(V,input.value,b.override);
+  if(res.errors.length){toast(res.errors[0].label+(res.errors[0].detail?' — '+res.errors[0].detail:''));return}
   if(res.empty.length){toast('Nothing is left for '+res.empty.map(d=>dimLabel(V,d)).join(', ')+' — change the query');return}
   const fly=$$('.qf-pill:not(.err)',b.qf).slice(0,8).map(el=>({rect:el.getBoundingClientRect(),label:el.textContent.replace(/\s*⇥.*$/,''),neg:el.classList.contains('neg')}));
   closeBar(b,true);
@@ -486,19 +718,40 @@ function barKey(b,e){
 function hideSuggest(){if(sugg)sugg.hidden=true;items=[];sIdx=-1;if(editing)editing.lastSuggKey=''}
 function suggest(b){
   const input=$('.qf-input',b.qf);if(!input||editing!==b){hideSuggest();return}
-  const V=vocab(b),p=partAtCaret(input);
-  let raw=p?p.raw.trim().replace(/^[!-]/,'').trim():'',dims=V.order;
-  const m=/^([a-z][a-z ]{0,20}):\s*(.*)$/i.exec(raw);if(m&&V.aliases.has(norm(m[1]))){dims=[V.aliases.get(norm(m[1]))];raw=m[2]}
-  raw=raw.replace(/^"|"$/g,'');
-  if(!compact(raw)){hideSuggest();return}
-  const sk=raw+'|'+dims.join(',')+'|'+sIdx+'|'+(p?p.start:0);
+  const V=vocab(b),hit=partAtCaret(input);
+  if(!hit){hideSuggest();return}
+  const {p,g}=hit,P=parsePartPrefix(V,p.raw);
+  if(!P||!P.core){hideSuggest();return}
+  const force=P.force||groupForceBefore(V,g,p);
+  const dims=force?[force]:V.order;
+  const pat=buildPatternSpec(P.core,P.verb);
+  let found,modeTag='',skCore=P.core;
+  if(pat){
+    if(pat.empty){hideSuggest();return}
+    if(pat.mode==='regex'){
+      if(pat.parsed.empty||pat.parsed.error){hideSuggest();return}
+      found=patternMatch(V,rawVal=>pat.parsed.rx.test(rawVal),dims);
+      modeTag=' · regex';skCore='re:'+pat.parsed.display;
+    }else if(pat.mode==='wildcard'){
+      found=patternMatch(V,rawVal=>globMatch(pat.glob,rawVal),dims);
+      modeTag=' · pattern';skCore='gl:'+pat.glob;
+    }else{
+      const raw=pat.exact;if(!compact(raw)){hideSuggest();return}
+      found=fuzzy(V,raw,dims);skCore='ex:'+raw;
+    }
+  }else{
+    const raw=P.core.replace(/^"|"$/g,'');
+    if(!compact(raw)){hideSuggest();return}
+    found=fuzzy(V,raw,dims);skCore=raw;
+  }
+  const sk=skCore+'|'+dims.join(',')+'|'+sIdx+'|'+p.start;
   if(sugg&&!sugg.hidden&&b.lastSuggKey===sk)return;
   b.lastSuggKey=sk;items=[];
-  const found=fuzzy(V,raw,dims);let h='';
+  let h='';
   for(const d of dims){
     const list=found[d].slice(0,d==='parent'?6:4);if(!list.length)continue;
-    h+=`<div class="qf-sg-h"><span>${esc(dimLabel(V,d))}</span><span>${found[d].length} match${found[d].length===1?'':'es'}</span></div>`;
-    for(const x of list){items.push({d,v:x.v,p});const e=V.dims.get(d).values.get(x.v);
+    h+=`<div class="qf-sg-h"><span>${esc(dimLabel(V,d))}</span><span>${found[d].length} match${found[d].length===1?'':'es'}${modeTag}</span></div>`;
+    for(const x of list){items.push({d,v:x.v,p,neg:P.neg});const e=V.dims.get(d).values.get(x.v);
       h+=`<div class="qf-sg-i${items.length-1===sIdx?' on':''}" data-i="${items.length-1}"><span>${esc(e.name)}${d==='parent'&&e.name!==e.value?` <small>${esc(e.value)}</small>`:''}</span><small>${e.weight.toLocaleString('en-US')} ${esc(b.noun)}</small></div>`}
   }
   if(!items.length){hideSuggest();return}
@@ -509,7 +762,7 @@ function suggest(b){
   const rect=input.getBoundingClientRect(),fxRect=b.fx.getBoundingClientRect(),scrollLeft=input.scrollLeft;
   if(!measureCtx)measureCtx=document.createElement('canvas').getContext('2d');
   measureCtx.font=b.inputFont||(b.inputFont=getComputedStyle(input).font);
-  const x=rect.left+measureCtx.measureText(input.value.slice(0,p?p.start:0)).width-scrollLeft;
+  const x=rect.left+measureCtx.measureText(input.value.slice(0,p.start)).width-scrollLeft;
   setHTML(sugg,h);sugg.hidden=false;
   $$('.qf-sg-i',sugg).forEach(el=>el.onmousedown=e=>{e.preventDefault();pick(b,+el.dataset.i)});
   if(sIdx>=0)$('.qf-sg-i.on',sugg)?.scrollIntoView({block:'nearest'});
@@ -518,7 +771,7 @@ function suggest(b){
 }
 function pick(b,i){
   const it=items[i];if(!it)return;const input=$('.qf-input',b.qf),p=it.p,V=vocab(b);
-  const lead=p.raw.match(/^\s*/)[0],tail=p.raw.match(/\s*$/)[0],neg=/^\s*[!-]/.test(p.raw)?'!':'';
+  const lead=p.raw.match(/^\s*/)[0],tail=p.raw.match(/\s*$/)[0],neg=it.neg?'!':'';
   const t=lead+neg+token(V,it.d,it.v)+tail;
   input.value=input.value.slice(0,p.start)+t+input.value.slice(p.end);
   const pos=p.start+t.length;input.setSelectionRange(pos,pos);sIdx=-1;live(b);
@@ -543,7 +796,7 @@ function onClick(b,e){
 }
 
 /* ---------- keyboard ---------- */
-const typeable=/^[\p{L}\p{N}"!]$/u;
+const typeable=/^[\p{L}\p{N}"!^*]$/u;
 function onKey(e){
   if(e.defaultPrevented||e.isComposing)return;
   if(guide&&guide.classList.contains('on')&&e.key==='Escape'&&!e.target.closest?.('.qf-input')){e.preventDefault();closeGuide();return}
@@ -583,34 +836,484 @@ function onKeyUp(e){
 /* ---------- guide ---------- */
 function steps(b){
   const V=b&&vocab(b),ex=b?example(b):'',bt=b?.group.defs.map(d=>d.key)||[];
-  const first=(d,i=0)=>V?.dims.get(d)?.list[i]??null;
+  const listOf=d=>V?.dims.get(d)?.list||[];
+  const first=(d,i=0)=>listOf(d)[i]??null;
   const b1=first('brand',0),b2=first('brand',1),t1=first('town',0),t2=first('town',1);
   const frag=e=>e?words(e.name).find(w=>w.length>=3)||norm(e.name):'';
   const typo=w=>w&&w.length>=5?w.slice(0,2)+w[3]+w[2]+w.slice(4):w;
+  const hasMatch=q=>{if(!V||!q)return false;const r=compile(V,q);return !r.errors.length&&!r.empty.length&&count(b,r.state)>0};
+
+  // Build a live plain-English query guaranteed to match rows in this report.
+  const bPref=frag(b1).slice(0,3);
+  const bFamily=bPref?listOf('brand').filter(e=>norm(e.name).startsWith(bPref)):[];
+  let nlQuery='';
+  if(bFamily.length>=2){
+    const cand=`brands starting with ${bPref} except "${bFamily[1].name}"`+(bt.includes('town')&&t1?` not in ${frag(t1)}`:'');
+    if(hasMatch(cand))nlQuery=cand;
+  }
+  if(!nlQuery&&b1&&b2){
+    const f1=frag(b1),f2=frag(b2);
+    const cand=f1&&f2&&f1!==f2?`${f1} or ${f2}`+(bt.includes('town')&&t1?` in ${frag(t1)}`:''):'';
+    if(hasMatch(cand))nlQuery=cand;
+  }
+  if(!nlQuery&&bPref&&hasMatch(`brands starting with ${bPref}`))nlQuery=`brands starting with ${bPref}`;
+
+  // Build a live wildcard/regex query guaranteed to match multiple items in this report.
+  let patQuery='',patExpect='Matches every value fitting the pattern (shown with re) and applies exclusions live.';
+  const sizes=[...new Set(listOf('parent').flatMap(e=>(e.name.match(/\b\d+(?:ml|g)\b/gi)||[]).map(s=>s.toLowerCase())))];
+  if(sizes.length>=2){
+    const cand=`sku:/(${sizes[0]}|${sizes[1]})/`+(bt.includes('town')&&t1?` except ${frag(t1)}`:'');
+    if(hasMatch(cand)){patQuery=cand;patExpect=`Selects all Parent SKUs matching ${sizes[0]} or ${sizes[1]} (shown with re)`+(bt.includes('town')&&t1?` and excludes ${esc(t1.name)}.`:'.')}
+  }
+  if(!patQuery){
+    const prefixes=[];
+    for(const e of listOf('brand')){const p=frag(e).slice(0,3);if(p.length>=3&&!prefixes.includes(p))prefixes.push(p);if(prefixes.length>=2)break}
+    if(prefixes.length>=2){
+      const cand=`brand:/^(${prefixes[0]}|${prefixes[1]})/`+(bt.includes('town')&&t1?` except ${frag(t1)}`:'');
+      if(hasMatch(cand))patQuery=cand;
+    }
+  }
+  if(!patQuery&&bPref&&hasMatch(`brand:${bPref}*`))patQuery=`brand:${bPref}*`;
+
   return [
-    {t:'Type a filter',d:`Press ${kbd('/')} (or click the formula bar) and type. The table filters as you type; ${kbd('Enter')} applies, ${kbd('Esc')} restores.`,q:ex,e:'Pills name each match (Brand ▾ = several brands). On Enter, chips fly into the dropdowns above the table.'},
-    bt.includes('town')&&t1&&{t:'Exclude and fix typos',d:'Start a word with <code>!</code> to exclude it. A one-letter typo still matches (shown with ~).',q:[frag(b1),'!'+typo(frag(t1))].filter(Boolean).join(' + '),e:`Keeps ${esc(b1?.name||'')}, excludes ${esc(t1.name)}.`},
-    b1&&b2&&{t:'An impossible AND gets a one-key fix',d:'A row has one brand, so “+” between two brands never matches.',q:`"${b1.label}" + "${b2.label}"`,e:`Warning and 0 rows. Press ${kbd('Tab')}: the + becomes a comma and rows come back.`},
-    {t:'A word in two fields',d:`When a word matches several fields the pill shows ⇥ with the alternatives. Put the caret on it and press ${kbd('Tab')} to switch field, or write <code>town:</code>, <code>brand:</code>, <code>sku:</code>${bt.includes('category')?', <code>cat:</code>':''} in front.`,q:bt.includes('town')&&t2?'town:'+frag(t2).slice(0,3):'',e:'The field prefix limits the word to that field.'},
-    {t:'Select cells, then one key',d:`${kbd(MOD)}+click two or three names. The bar previews “Keep … → N” and other rows dim. Tap ${kbd('F')} to keep them. <b>Hold</b> ${kbd('F')} to peek and release to go back. Tap ${kbd('F')} again to flip between filtered and everything.`,e:'Chips fly from the cells to the dropdowns.'},
-    {t:'Exclude, add, own level',d:`${kbd(MOD)}+click a value and press ${kbd('X')} to exclude it. ${kbd('+')} adds the selection to the current filter. In a tree, ${kbd('Alt')}+click picks only that row’s own level (a town without its brand). ${kbd('Shift')}+click selects a block. Click a row number for the whole row. ${kbd('Space')} adds the clicked cell.`,e:'Red “Not …” chips show exclusions.'},
-    {t:'Undo, remove, clear',d:`${kbd(MOD)}+${kbd('Z')} undoes any filter change, including dropdown changes; ${kbd(MOD)}+${kbd('Shift')}+${kbd('Z')}${isMac?'':' or '+kbd('Ctrl')+'+'+kbd('Y')} redoes. ${kbd('Backspace')} removes the last chip and ${kbd('Shift')}+${kbd('Backspace')} clears all. Click a chip to edit it as text.`,e:'Each toast says what changed.'},
+    {t:'Type a filter',d:`Press ${kbd('/')} (or click the formula bar) and type. Use <code>,</code>/<code>or</code>, <code>+</code>/<code>and</code>/<code>in</code>, and <code>!</code>/<code>not</code>/<code>except</code>. The table filters live; ${kbd('Enter')} applies, ${kbd('Esc')} restores.`,reel:'type',q:ex,e:'Pills name each match (Brand ▾ = several brands). On Enter, chips fly into the dropdowns above the table.'},
+    patQuery&&{t:'Select many items with wildcards or regex',d:'Use <code>*</code> (any chars), <code>?</code> (one char), <code>^</code>/<code>$</code> anchors, or <code>/regex/</code> with plain-English exclusions like <code>except</code>. Click any demo to pause or play.',reel:'regex-nl',q:patQuery,e:patExpect},
+    nlQuery&&{t:'Filter in plain English',d:'Write natural connectors and phrases: <code>or</code>, <code>and</code>, <code>in</code>, <code>not</code>/<code>except</code>/<code>without</code>, mid-query <code>-term</code> (<code>jfb -soap</code>), or <code>brands starting with …</code>, <code>skus ending with …</code>, <code>skus containing …</code>.',reel:'plain-nl',q:nlQuery,e:'Plain-English phrases and exclusions compile to the exact same dropdown chips and live row count.'},
+    bt.includes('town')&&t1&&{t:'Exclude and fix typos',d:'Exclude with <code>!</code>, <code>-</code> (leading or space-prefixed mid-query; <code>BPCNO-LP</code> stays intact), or <code>not</code>/<code>except</code>. A one-letter typo still matches (shown with ~).',reel:'typo',q:[frag(b1),'!'+typo(frag(t1))].filter(Boolean).join(' + '),e:`Keeps ${esc(b1?.name||'')}, excludes ${esc(t1.name)}.`},
+    b1&&b2&&{t:'An impossible AND gets a one-key fix',d:'A row has one brand, so “+” or “and” between two brands never matches.',reel:'fix',q:`"${b1.label}" + "${b2.label}"`,fixHint:true,e:`Warning and 0 rows. Press ${kbd('Tab')}: the + becomes a comma and rows come back.`},
+    {t:'A word or pattern in two fields',d:`When a word or pattern matches several fields the pill shows ⇥ with the alternatives. Put the caret on it and press ${kbd('Tab')} to switch field, or write <code>town:</code>, <code>brand:</code>, <code>sku:</code>${bt.includes('category')?', <code>cat:</code>':''}${bt.includes('mitigation')?', <code>mit:</code>':''} in front (applies across <code>,</code>/<code>or</code> in that group).`,reel:'field',q:bt.includes('town')&&t2?'town:'+frag(t2).slice(0,3):'',e:'The field prefix limits the word or pattern to that field.'},
+    {t:'Select cells, then one key',d:`${kbd(MOD)}+click two or three names. The bar previews “Keep … → N” and other rows dim. Tap ${kbd('F')} to keep them. <b>Hold</b> ${kbd('F')} to peek and release to go back. Tap ${kbd('F')} again to flip between filtered and everything.`,reel:'cells',e:'Chips fly from the cells to the dropdowns.'},
+    {t:'Exclude, add, own level',d:`${kbd(MOD)}+click a value and press ${kbd('X')} to exclude it. ${kbd('+')} adds the selection to the current filter. In a tree, ${kbd('Alt')}+click picks only that row’s own level (a town without its brand). ${kbd('Shift')}+click selects a block. Click a row number for the whole row. ${kbd('Space')} adds the clicked cell.`,reel:'exclude',e:'Red “Not …” chips show exclusions.'},
+    {t:'Undo, remove, clear',d:`${kbd(MOD)}+${kbd('Z')} undoes any filter change, including dropdown changes; ${kbd(MOD)}+${kbd('Shift')}+${kbd('Z')}${isMac?'':' or '+kbd('Ctrl')+'+'+kbd('Y')} redoes. ${kbd('Backspace')} removes the last chip and ${kbd('Shift')}+${kbd('Backspace')} clears all. Click a chip to edit it as text.`,reel:'undo',e:'Each toast says what changed.'},
   ].filter(Boolean);
+}
+/* Zoomed-in looping B-roll tutorial demos (Moshi / Screen Studio style, light mode, ~5s loop, click to pause/play). */
+const reelCleanups=[];
+function stopGuideReels(){while(reelCleanups.length)reelCleanups.pop()()}
+const reelType=(str,u)=>str.slice(0,Math.max(1,Math.min(str.length,Math.floor(u*str.length)+1)));
+const rPill=(html,neg)=>`<span class="qf-reel-pill${neg?' neg':''}">${html}</span>`;
+const rOp=op=>`<span class="qf-reel-op">${op}</span>`;
+const rLine=txt=>`<span>${esc(txt)}</span><i class="qf-reel-caret"></i>`;
+const rIdle=()=>`<span class="qf-reel-ph">${kbd('/')} quick filter · type or regex</span>`;
+
+const REEL_SCENES={
+  type:{
+    dur:4950,
+    rows:[
+      ['Bhairob','BPCNO-LP','PCNO 220TK 84X190ML'],
+      ['Narshingdi','BPCNO-LP','PCNO 220TK 84X190ML'],
+      ['Bhairob','BBEL-PO-R','BELI 130TK 144X100ML'],
+      ['Sylhet','JFB_SHMP','JFB SHMP 180ML'],
+    ],
+    frame(u){
+      const p1='bpcno, bbel',p2=' + bhairob';
+      if(u<.07)return {cam:'scale(1) translate(0,0)',line:rIdle(),cnt:'400',sub:'batches',hud:`${kbd('/')} open quick filter`};
+      if(u<.11)return {cam:'scale(1.13) translate(12px,5px)',ed:1,line:rLine(''),cnt:'400',sub:'live',hud:`${kbd('/')} opened formula bar`,tap:1};
+      if(u<.39){
+        const t=reelType(p1,(u-.11)/.25),ok1=t.length>=5,ok2=t.length===p1.length;
+        const pills=(ok1?rPill('<em>Brand ▾:</em> bpcno → 2'):'')+(ok2?rOp('or')+rPill('<em>Brand:</em> BBEL-PO-R'):'');
+        return {cam:'scale(1.13) translate(12px,5px)',ed:1,line:rLine(t),pills,cnt:ok2?'312':ok1?'272':'400',sub:'live',
+          dd:{brand:ok1?'Multiple items':null},rows:[0,0,ok1&&!ok2?'out':0,ok1?'out':0],hud:`<code>,</code> means OR within Brand`};
+      }
+      if(u<.62){
+        const t=p1+reelType(p2,(u-.39)/.20),ok3=t.length>=p1.length+p2.length-1;
+        const pills=rPill('<em>Brand ▾:</em> bpcno → 2')+rOp('or')+rPill('<em>Brand:</em> BBEL-PO-R')+(ok3?rOp('AND')+rPill('<em>Town:</em> Bhairob'):'');
+        return {cam:'scale(1.13) translate(-4px,5px)',ed:1,line:rLine(t),pills,cnt:ok3?'18':'312',sub:'live',
+          dd:{brand:'Multiple items',town:ok3?'Bhairob':null},rows:[0,ok3?'out':0,0,'out'],hud:`<code>+</code> narrows by Town`};
+      }
+      const enter=u<.72;
+      return {cam:'scale(1) translate(0,0)',pills:rPill('Brand: BPCNO-LP +2 ×')+rPill('Town: Bhairob ×'),cnt:'18',sub:'of 400',
+        dd:{brand:'Multiple items',town:'Bhairob'},pulse:enter?['brand','town']:[],rows:[0,'out',0,'out'],
+        hud:enter?`${kbd('Enter')} applied to dropdowns`:`<b>18</b> of 400 batches · dropdowns synced`,tap:enter};
+    },
+  },
+  'regex-nl':{
+    dur:5000,
+    suggTitle:'2 matches · regex',
+    sugg:[{name:'BELI 230TK 96X200ML',meta:'65 batches'},{name:'BELI 130TK 144X100ML',meta:'27 batches'}],
+    rows:[
+      ['Bhairob','BPCNO-LP','PCNO 220TK 84X190ML'],
+      ['Narshingdi','BBEL-PO-R','BELI 230TK 96X200ML'],
+      ['Sylhet','BBEL-PO-R','BELI 130TK 144X100ML'],
+      ['Bhairob','BBEL-PO-R','BELI 130TK 144X100ML'],
+    ],
+    frame(u){
+      const p1='sku:/(100|200)ml/',p2=' except sylhet';
+      if(u<.07)return {cam:'scale(1) translate(0,0)',line:rIdle(),cnt:'400',sub:'batches',hud:`${kbd('/')} open quick filter`};
+      if(u<.11)return {cam:'scale(1.13) translate(12px,5px)',ed:1,line:rLine(''),cnt:'400',sub:'live',hud:`${kbd('/')} opened formula bar`,tap:1};
+      if(u<.31){
+        const t=reelType(p1,(u-.11)/.19),ok=t.length===p1.length;
+        return {cam:'scale(1.13) translate(12px,5px)',ed:1,line:rLine(t),pills:ok?rPill('<em>Parent SKU ▾:</em> /(100|200)ml/ → 2 <em>re</em>'):'',
+          sugg:ok,cnt:ok?'92':'400',sub:'live',dd:{parent:ok?'Multiple items':null},rows:[ok?'out':0,0,0,0],hud:`typing regex <code>/(100|200)ml/</code>`};
+      }
+      if(u<.42){
+        return {cam:'scale(1.13) translate(12px,5px)',ed:1,line:rLine(p1),pills:rPill('<em>Parent SKU ▾:</em> /(100|200)ml/ → 2 <em>re</em>'),
+          sugg:1,cnt:'92',sub:'live',dd:{parent:'Multiple items'},rows:['out',0,0,0],hud:`matches <b>2</b> Parent SKUs live`};
+      }
+      if(u<.60){
+        const t=p1+reelType(p2,(u-.42)/.16),ok2=t.length>=p1.length+p2.length-1;
+        return {cam:'scale(1.13) translate(-5px,5px)',ed:1,line:rLine(t),
+          pills:rPill('<em>Parent SKU ▾:</em> /(100|200)ml/ → 2 <em>re</em>')+(ok2?rOp('AND')+rPill('NOT <em>Town:</em> Sylhet',1):''),
+          cnt:ok2?'90':'92',sub:'live',dd:{parent:'Multiple items',town:ok2?'Multiple items':null},rows:['out',0,ok2?'cut':0,0],
+          hud:`plain English <code>except sylhet</code>`};
+      }
+      const enter=u<.70;
+      return {cam:'scale(1) translate(0,0)',pills:rPill('Parent SKU: BELI 230TK 96X200ML +1 ×')+rPill('Not Town: Sylhet ×',1),
+        cnt:'90',sub:'of 400',dd:{parent:'Multiple items',town:'Multiple items'},pulse:enter?['parent','town']:[],rows:['out',0,'out',0],
+        hud:enter?`${kbd('Enter')} applied to dropdowns`:`<b>90</b> of 400 batches · dropdowns synced`,tap:enter};
+    },
+  },
+  'plain-nl':{
+    dur:5000,
+    rows:[
+      ['Bhairob','BPCNO-LP','PCNO 220TK 84X190ML'],
+      ['Sylhet','BPCNO-SP','PCNO 120TK 144X95ML'],
+      ['Narshingdi','BPCNO-LP','PCNO 220TK 84X190ML'],
+      ['Bhairob','BBEL-PO-R','BELI 130TK 144X100ML'],
+    ],
+    frame(u){
+      const p1='brands starting with bpc',p2=' except bpcno-sp';
+      if(u<.07)return {cam:'scale(1) translate(0,0)',line:rIdle(),cnt:'400',sub:'batches',hud:`${kbd('/')} open quick filter`};
+      if(u<.11)return {cam:'scale(1.13) translate(12px,5px)',ed:1,line:rLine(''),cnt:'400',sub:'live',hud:`${kbd('/')} opened formula bar`,tap:1};
+      if(u<.38){
+        const t=reelType(p1,(u-.11)/.25),ok=t.length===p1.length;
+        return {cam:'scale(1.13) translate(12px,5px)',ed:1,line:rLine(t),pills:ok?rPill('<em>Brand ▾:</em> ^bpc → 2'):'',
+          cnt:ok?'272':'400',sub:'live',dd:{brand:ok?'Multiple items':null},rows:[0,0,0,ok?'out':0],hud:`plain-English prefix match`};
+      }
+      if(u<.62){
+        const t=p1+reelType(p2,(u-.38)/.21),ok2=t.length>=p1.length+p2.length-1;
+        return {cam:'scale(1.13) translate(-6px,5px)',ed:1,line:rLine(t),
+          pills:rPill('<em>Brand ▾:</em> ^bpc → 2')+(ok2?rOp('AND')+rPill('NOT <em>Brand:</em> BPCNO-SP',1):''),
+          cnt:ok2?'221':'272',sub:'live',dd:{brand:ok2?'BPCNO-LP':'Multiple items'},rows:[0,ok2?'cut':0,0,'out'],
+          hud:`<code>except</code> removes one brand`};
+      }
+      const enter=u<.72;
+      return {cam:'scale(1) translate(0,0)',pills:rPill('Brand: BPCNO-LP ×'),cnt:'221',sub:'of 400',
+        dd:{brand:'BPCNO-LP'},pulse:enter?['brand']:[],rows:[0,'out',0,'out'],
+        hud:enter?`${kbd('Enter')} applied to Brand`:`<b>221</b> of 400 batches · BPCNO-LP only`,tap:enter};
+    },
+  },
+  typo:{
+    dur:4900,
+    rows:[
+      ['Bhairob','BPCNO-LP','PCNO 220TK 84X190ML'],
+      ['Narshingdi','BPCNO-LP','PCNO 220TK 84X190ML'],
+      ['Sylhet','BPCNO-SP','PCNO 120TK 144X95ML'],
+      ['Bhairob','BBEL-PO-R','BELI 130TK 144X100ML'],
+    ],
+    frame(u){
+      const p1='bpcno',p2=' -bhiarob';
+      if(u<.07)return {cam:'scale(1) translate(0,0)',line:rIdle(),cnt:'400',sub:'batches',hud:`${kbd('/')} open quick filter`};
+      if(u<.11)return {cam:'scale(1.13) translate(12px,5px)',ed:1,line:rLine(''),cnt:'400',sub:'live',hud:`${kbd('/')} opened formula bar`,tap:1};
+      if(u<.28){
+        const t=reelType(p1,(u-.11)/.15),ok=t.length===p1.length;
+        return {cam:'scale(1.13) translate(12px,5px)',ed:1,line:rLine(t),pills:ok?rPill('<em>Brand ▾:</em> bpcno → 2'):'',
+          cnt:ok?'272':'400',sub:'live',dd:{brand:ok?'Multiple items':null},rows:[0,0,0,ok?'out':0],hud:`typing brand <code>bpcno</code>`};
+      }
+      if(u<.58){
+        const t=p1+reelType(p2,(u-.28)/.26),ok2=t.length>=p1.length+p2.length-1;
+        return {cam:'scale(1.13) translate(8px,5px)',ed:1,line:rLine(t),
+          pills:rPill('<em>Brand ▾:</em> bpcno → 2')+(ok2?rOp('AND')+rPill('NOT <em>Town:</em> Bhairob <em>~</em>',1):''),
+          cnt:ok2?'262':'272',sub:'live',dd:{brand:'Multiple items',town:ok2?'Multiple items':null},rows:[ok2?'cut':0,0,0,'out'],
+          hud:`<code>-bhiarob</code> matches Bhairob despite typo <code>~</code>`};
+      }
+      const enter=u<.70;
+      return {cam:'scale(1) translate(0,0)',pills:rPill('Brand: BPCNO-LP +1 ×')+rPill('Not Town: Bhairob ×',1),
+        cnt:'262',sub:'of 400',dd:{brand:'Multiple items',town:'Multiple items'},pulse:enter?['brand','town']:[],rows:['out',0,0,'out'],
+        hud:enter?`${kbd('Enter')} applied exclusion`:`<b>262</b> of 400 batches · Bhairob excluded`,tap:enter};
+    },
+  },
+  fix:{
+    dur:5000,
+    rows:[
+      ['Bhairob','BPCNO-LP','PCNO 220TK 84X190ML'],
+      ['Narshingdi','BBEL-PO-R','BELI 230TK 96X200ML'],
+      ['Sylhet','BPCNO-LP','PCNO 220TK 84X190ML'],
+      ['Bhairob','JFB_SHMP','JFB SHMP 180ML'],
+    ],
+    frame(u){
+      const bad='"BPCNO-LP" + "BBEL-PO-R"',fixed='"BPCNO-LP", "BBEL-PO-R"';
+      if(u<.07)return {cam:'scale(1) translate(0,0)',line:rIdle(),cnt:'400',sub:'batches',hud:`${kbd('/')} open quick filter`};
+      if(u<.34){
+        const t=reelType(bad,(u-.07)/.24),done=t.length===bad.length;
+        const pills=done?rPill('<em>Brand:</em> BPCNO-LP')+rOp('AND')+rPill('<em>Brand:</em> BBEL-PO-R')+`<span class="qf-reel-warn">⚠ 1 brand/row ${kbd('Tab')} use “,”</span>`:rPill('<em>Brand:</em> BPCNO-LP');
+        return {cam:'scale(1.13) translate(10px,5px)',ed:1,line:rLine(t),pills,cnt:done?'0':'221',sub:'live',
+          dd:{brand:done?'None':'BPCNO-LP'},rows:done?['out','out','out','out']:[0,'out',0,'out'],
+          hud:done?`0 rows — impossible AND`:`typing two brands with <code>+</code>`};
+      }
+      if(u<.47){
+        return {cam:'scale(1.13) translate(10px,5px)',ed:1,line:rLine(bad),
+          pills:rPill('<em>Brand:</em> BPCNO-LP')+rOp('AND')+rPill('<em>Brand:</em> BBEL-PO-R')+`<span class="qf-reel-warn">⚠ 1 brand/row ${kbd('Tab')} use “,”</span>`,
+          cnt:'0',sub:'live',dd:{brand:'None'},rows:['out','out','out','out'],hud:`press ${kbd('Tab')} to fix <code>+</code> → <code>,</code>`};
+      }
+      if(u<.67){
+        const tapTab=u<.55;
+        return {cam:'scale(1.13) translate(10px,5px)',ed:1,line:rLine(fixed),
+          pills:rPill('<em>Brand:</em> BPCNO-LP')+rOp('or')+rPill('<em>Brand:</em> BBEL-PO-R'),
+          cnt:'312',sub:'live',dd:{brand:'Multiple items'},rows:[0,0,0,'out'],
+          hud:`${kbd('Tab')} fixed to “,” — rows back!`,tap:tapTab};
+      }
+      const enter=u<.76;
+      return {cam:'scale(1) translate(0,0)',pills:rPill('Brand: BPCNO-LP +1 ×'),cnt:'312',sub:'of 400',
+        dd:{brand:'Multiple items'},pulse:enter?['brand']:[],rows:[0,0,0,'out'],
+        hud:enter?`${kbd('Enter')} applied`:`<b>312</b> of 400 batches · both brands kept`,tap:enter};
+    },
+  },
+  field:{
+    dur:4900,
+    rows:[
+      ['Sylhet','JFB_SHMP','JFB SHMP 180ML'],
+      ['Narshingdi','PN_SHMP_S','PN SHMP 340ML'],
+      ['Bhairob','BPCNO-LP','PCNO 220TK 84X190ML'],
+      ['Rajshahi','PN_SHMP_R','PN SHMP 180ML'],
+    ],
+    frame(u){
+      const q='shmp';
+      if(u<.07)return {cam:'scale(1) translate(0,0)',line:rIdle(),cnt:'400',sub:'batches',hud:`${kbd('/')} open quick filter`};
+      if(u<.25){
+        const t=reelType(q,(u-.07)/.15),ok=t.length===q.length;
+        return {cam:'scale(1.14) translate(14px,5px)',ed:1,line:rLine(t),
+          pills:ok?rPill('<em>Brand ▾:</em> shmp → 3 <em>⇥ 3 parent sku</em>'):'',
+          cnt:ok?'34':'400',sub:'live',dd:{brand:ok?'Multiple items':null},rows:ok?[0,0,'out',0]:[0,0,0,0],
+          hud:`<code>shmp</code> matches Brand &amp; Parent SKU`};
+      }
+      if(u<.42){
+        return {cam:'scale(1.14) translate(14px,5px)',ed:1,line:rLine(q),
+          pills:rPill('<em>Brand ▾:</em> shmp → 3 <em>⇥ 3 parent sku</em>'),
+          cnt:'34',sub:'live',dd:{brand:'Multiple items'},rows:[0,0,'out',0],hud:`<code>⇥</code> shows alternate field`};
+      }
+      if(u<.66){
+        const tapTab=u<.52;
+        return {cam:'scale(1.14) translate(14px,5px)',ed:1,line:rLine(q),
+          pills:rPill('<em>Parent SKU ▾:</em> shmp → 3 <em>⇥ 3 brand</em>'),
+          cnt:'34',sub:'live',dd:{parent:'Multiple items'},pulse:tapTab?['parent']:[],rows:[0,0,'out',0],
+          hud:`${kbd('Tab')} switched to Parent SKU`,tap:tapTab};
+      }
+      const enter=u<.76;
+      return {cam:'scale(1) translate(0,0)',pills:rPill('Parent SKU: JFB SHMP 180ML +2 ×'),cnt:'34',sub:'of 400',
+        dd:{parent:'Multiple items'},pulse:enter?['parent']:[],rows:[0,0,'out',0],
+        hud:enter?`${kbd('Enter')} applied to Parent SKU`:`<b>34</b> of 400 batches · Parent SKU filtered`,tap:enter};
+    },
+  },
+  cells:{
+    dur:5000,
+    rows:[
+      ['Bhairob','BPCNO-LP','PCNO 220TK 84X190ML'],
+      ['Narshingdi','BPCNO-LP','PCNO 220TK 84X190ML'],
+      ['Sylhet','BBEL-PO-R','BELI 130TK 144X100ML'],
+      ['Rajshahi','JFB_SHMP','JFB SHMP 180ML'],
+    ],
+    frame(u){
+      if(u<.09)return {cam:'scale(1) translate(0,0)',line:rIdle(),cnt:'400',sub:'batches',hud:`${kbd(MOD)}+click cells to select`};
+      if(u<.27){
+        const click=u>.16&&u<.22;
+        return {cam:'scale(1.10) translate(6px,-10px)',line:u>.18?`<span class="qf-reel-ph"><b>Keep</b> Brand: BPCNO-LP → 221</span>`:rIdle(),
+          cnt:u>.18?'221':'400',sub:'batches',rows:u>.18?[0,0,'dim','dim']:[0,0,0,0],cells:u>.18?[[0,1]]:[],
+          cur:{x:108,y:87,on:1,tap:click},hud:`${kbd(MOD)}+click <b>BPCNO-LP</b>`,tap:click};
+      }
+      if(u<.47){
+        const click=u>.35&&u<.41;
+        return {cam:'scale(1.10) translate(6px,-10px)',
+          line:`<span class="qf-reel-ph"><b>Keep</b> Brand: BPCNO-LP${u>.37?' · Town: Narshingdi → 14':' → 221'}</span>`,
+          cnt:u>.37?'14':'221',sub:'batches',rows:u>.37?['dim',0,'dim','dim']:[0,0,'dim','dim'],
+          cells:u>.37?[[0,1],[1,0]]:[[0,1]],cur:{x:42,y:107,on:1,tap:click},hud:`${kbd(MOD)}+click <b>Narshingdi</b>`,tap:click};
+      }
+      if(u<.75){
+        const tapF=u<.57;
+        return {cam:'scale(1) translate(0,0)',pills:rPill('Brand: BPCNO-LP ×')+rPill('Town: Narshingdi ×'),
+          cnt:'14',sub:'of 400',dd:{brand:'BPCNO-LP',town:'Narshingdi'},pulse:tapF?['brand','town']:[],rows:['out',0,'out','out'],
+          hud:tapF?`${kbd('F')} kept selection`:`<b>14</b> of 400 batches · tap ${kbd('F')} to flip`,tap:tapF};
+      }
+      const flip=u<.86;
+      return {cam:'scale(1) translate(0,0)',line:rIdle(),cnt:'400',sub:'of 400',rows:[0,0,0,0],
+        hud:`${kbd('F')} again flips back to all 400`,tap:flip};
+    },
+  },
+  exclude:{
+    dur:4900,
+    rows:[
+      ['Bhairob','BPCNO-LP','PCNO 220TK 84X190ML'],
+      ['Narshingdi','BPCNO-LP','PCNO 220TK 84X190ML'],
+      ['Sylhet','BPCNO-LP','PCNO 220TK 84X190ML'],
+      ['Rajshahi','BPCNO-LP','PCNO 220TK 84X190ML'],
+    ],
+    frame(u){
+      if(u<.12)return {cam:'scale(1) translate(0,0)',pills:rPill('Brand: BPCNO-LP ×'),cnt:'221',sub:'of 400',
+        dd:{brand:'BPCNO-LP'},hud:`filtered to <b>BPCNO-LP</b> (221 batches)`};
+      if(u<.42){
+        const click=u>.22&&u<.29,sel=u>.24;
+        return {cam:'scale(1.11) translate(8px,-8px)',
+          line:sel?`<span class="qf-reel-ph"><b>Selected</b> Town: Bhairob · ${kbd('X')} exclude</span>`:'',
+          pills:sel?'':rPill('Brand: BPCNO-LP ×'),cnt:'221',sub:'of 400',dd:{brand:'BPCNO-LP'},
+          rows:sel?[0,'dim','dim','dim']:[0,0,0,0],cells:sel?[[0,0]]:[],cur:{x:42,y:87,on:1,tap:click},
+          hud:`${kbd(MOD)}+click <b>Bhairob</b>`,tap:click};
+      }
+      if(u<.56){
+        return {cam:'scale(1) translate(0,0)',pills:rPill('Brand: BPCNO-LP ×')+rPill('Not Town: Bhairob ×',1),
+          cnt:'211',sub:'of 400',dd:{brand:'BPCNO-LP',town:'Multiple items'},pulse:['town'],rows:['cut',0,0,0],
+          hud:`${kbd('X')} excluded Bhairob`,tap:1};
+      }
+      return {cam:'scale(1) translate(0,0)',pills:rPill('Brand: BPCNO-LP ×')+rPill('Not Town: Bhairob ×',1),
+        cnt:'211',sub:'of 400',dd:{brand:'BPCNO-LP',town:'Multiple items'},rows:['out',0,0,0],
+        hud:`<b>211</b> of 400 · red chip marks exclusion`};
+    },
+  },
+  undo:{
+    dur:4850,
+    rows:[
+      ['Narshingdi','BPCNO-LP','PCNO 220TK 84X190ML'],
+      ['Bhairob','BPCNO-LP','PCNO 220TK 84X190ML'],
+      ['Sylhet','BBEL-PO-R','BELI 130TK 144X100ML'],
+      ['Rajshahi','JFB_SHMP','JFB SHMP 180ML'],
+    ],
+    frame(u){
+      if(u<.16)return {cam:'scale(1.08) translate(6px,4px)',pills:rPill('Brand: BPCNO-LP ×')+rPill('Not Town: Bhairob ×',1),
+        cnt:'211',sub:'of 400',dd:{brand:'BPCNO-LP',town:'Multiple items'},rows:[0,'out','out','out'],hud:`2 active filter chips`};
+      if(u<.42){
+        const tap=u<.27;
+        return {cam:'scale(1.08) translate(6px,4px)',pills:rPill('Brand: BPCNO-LP ×'),cnt:'221',sub:'of 400',
+          dd:{brand:'BPCNO-LP'},pulse:tap?['town']:[],rows:[0,0,'out','out'],
+          hud:`${kbd('Backspace')} removed last chip`,tap};
+      }
+      if(u<.68){
+        const tap=u<.53;
+        return {cam:'scale(1) translate(0,0)',line:rIdle(),cnt:'400',sub:'of 400',rows:[0,0,0,0],
+          hud:`${kbd('Shift')}+${kbd('Backspace')} cleared all`,tap};
+      }
+      const tap=u<.79;
+      return {cam:'scale(1) translate(0,0)',pills:rPill('Brand: BPCNO-LP ×'),cnt:'221',sub:'of 400',
+        dd:{brand:'BPCNO-LP'},pulse:tap?['brand']:[],rows:[0,0,'out','out'],
+        hud:`${kbd(MOD)}+${kbd('Z')} brought filter back`,tap};
+    },
+  },
+};
+
+function mountGuideReel(host,kind){
+  const scene=REEL_SCENES[kind]||REEL_SCENES['regex-nl'];
+  setHTML(host,`<div class="qf-reel-cam">
+      <div class="qf-reel-win">
+        <div class="qf-reel-dd">
+          <div class="qf-reel-ddb" data-rd="brand"><span>Brand</span><b>All</b></div>
+          <div class="qf-reel-ddb" data-rd="parent"><span>Parent SKU</span><b>All</b></div>
+          <div class="qf-reel-ddb" data-rd="town"><span>Town</span><b>All</b></div>
+        </div>
+        <div class="qf-reel-fx" data-rfx>
+          <div class="qf-reel-nb">A1</div><div class="qf-reel-fxs">fx</div>
+          <div class="qf-reel-main"><div class="qf-reel-line" data-rline></div><div class="qf-reel-pills" data-rpills></div></div>
+          <div class="qf-reel-ro" data-rro><span>400</span><small>batches</small></div>
+        </div>
+        <div class="qf-reel-body">
+          <div class="qf-reel-row hd"><span>Town</span><span>Brand</span><span>Material</span></div>
+          ${scene.rows.map((r,i)=>`<div class="qf-reel-row" data-rrow="${i}">${r.map((c,ci)=>`<span data-rc="${ci}">${esc(c)}</span>`).join('')}</div>`).join('')}
+          ${scene.sugg?`<div class="qf-reel-sugg" data-rsugg>
+            <div class="qf-reel-sgh"><span>Parent SKU</span><span>${esc(scene.suggTitle||'')}</span></div>
+            ${scene.sugg.map(s=>`<div class="qf-reel-sgi"><span>${esc(s.name)}</span><small>${esc(s.meta)}</small></div>`).join('')}
+          </div>`:''}
+        </div>
+      </div>
+      <div class="qf-reel-cur" data-rcur></div>
+    </div>
+    <div class="qf-reel-hud">
+      <span class="qf-reel-cap" data-rcap></span>
+      <button type="button" class="qf-reel-ctl" data-rtog aria-label="Pause demo" aria-pressed="false" title="Click anywhere on demo to pause or play">❚❚</button>
+    </div>
+    <div class="qf-reel-prog"><i data-rprog></i></div>`);
+
+  const cam=$('.qf-reel-cam',host),fx=$('[data-rfx]',host),line=$('[data-rline]',host),pills=$('[data-rpills]',host);
+  const ro=$('[data-rro]',host),suggEl=$('[data-rsugg]',host),cap=$('[data-rcap]',host),tog=$('[data-rtog]',host),prog=$('[data-rprog]',host),cur=$('[data-rcur]',host);
+  const dds={brand:$('[data-rd="brand"]',host),parent:$('[data-rd="parent"]',host),town:$('[data-rd="town"]',host)};
+  const rowEls=$$('[data-rrow]',host);
+  const D=scene.dur;
+  let elapsed=0,lastTs=0,raf=0,paused=false,inView=true,lastKey='';
+  const reduced=root.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  if(reduced){paused=true;elapsed=Math.round(D*.76)}
+
+  function renderAt(t){
+    const u=t/D;
+    prog.style.width=(Math.min(1,u)*100).toFixed(2)+'%';
+    cam.style.opacity=u>=.94?'.15':'1';
+    const f=scene.frame(u);
+    const dd=f.dd||{},pulse=f.pulse||[],rows=f.rows||[],cells=f.cells||[],c=f.cur||{};
+    const sk=JSON.stringify([f.cam,!!f.ed,f.line||'',f.pills||'',f.cnt,f.sub,f.hud,!!f.tap,!!f.sugg,dd,pulse,rows,cells,c]);
+    if(sk===lastKey)return;
+    lastKey=sk;
+    cam.style.transform=f.cam||'scale(1) translate(0,0)';
+    fx.classList.toggle('ed',!!f.ed);
+    suggEl?.classList.toggle('on',!!f.sugg);
+    cap.classList.toggle('tap',!!f.tap);
+    setHTML(cap,f.hud||'');
+    setHTML(ro,`<span>${esc(f.cnt||'400')}</span><small>${esc(f.sub||'batches')}</small>`);
+    setHTML(line,f.line||'');
+    setHTML(pills,f.pills||'');
+    for(const k of ['brand','parent','town']){
+      const val=dd[k];
+      dds[k].classList.toggle('on',!!val);
+      dds[k].classList.toggle('pulse',pulse.includes(k));
+      $('b',dds[k]).textContent=val||'All';
+    }
+    const selSet=new Set(cells.map(([r,col])=>r+':'+col));
+    rowEls.forEach((el,i)=>{
+      const st=rows[i]||0;
+      el.classList.toggle('out',st==='out');
+      el.classList.toggle('cut',st==='cut');
+      el.classList.toggle('dim',st==='dim');
+      $$('[data-rc]',el).forEach((sp,ci)=>sp.classList.toggle('sel',selSet.has(i+':'+ci)));
+    });
+    cur.classList.toggle('on',!!c.on);
+    cur.classList.toggle('tap',!!c.tap);
+    if(c.x!=null){cur.style.left=c.x+'px';cur.style.top=c.y+'px'}
+  }
+
+  function tick(ts){
+    raf=0;
+    if(paused||!inView)return;
+    if(!lastTs)lastTs=ts;
+    elapsed=(elapsed+Math.min(64,ts-lastTs))%D;
+    lastTs=ts;
+    renderAt(elapsed);
+    raf=requestAnimationFrame(tick);
+  }
+  function start(){if(!paused&&inView&&!raf){lastTs=0;raf=requestAnimationFrame(tick)}}
+  function stop(){if(raf){cancelAnimationFrame(raf);raf=0}lastTs=0}
+  function setPaused(p){
+    paused=p;
+    host.classList.toggle('paused',paused);
+    tog.textContent=paused?'▸':'❚❚';
+    tog.setAttribute('aria-label',paused?'Play demo':'Pause demo');
+    tog.setAttribute('aria-pressed',String(paused));
+    if(paused)stop();else start();
+  }
+  host.tabIndex=0;
+  host.onclick=()=>{setPaused(!paused)};
+  host.onkeydown=e=>{if(e.target===host&&(e.key===' '||e.key==='Enter')){e.preventDefault();setPaused(!paused)}};
+  setPaused(paused);
+  renderAt(elapsed);
+
+  let io=null;
+  if(typeof IntersectionObserver!=='undefined'){
+    io=new IntersectionObserver(entries=>{inView=entries.some(e=>e.isIntersecting);if(inView)start();else stop()},{threshold:.15});
+    io.observe(host);
+  }
+  start();
+  reelCleanups.push(()=>{stop();io?.disconnect()});
 }
 function guideHTML(){
   const b=bindings.find(visible);
-  if(guideTab==='try')return `<p>${b?`Examples use this report’s data. <b>Try</b> types the query into the table’s formula bar.`:'Open a report with a table to try these.'}</p>`+steps(b).map((s,i)=>`<section class="qf-step"><h4>${i+1}. ${s.t}</h4><p>${s.d}</p>${s.q&&b?`<p><code>${esc(s.q)}</code> <button type="button" class="btn sm" data-try="${i}">Try ▸</button></p>`:''}<p class="qf-expect">Expect: ${s.e}</p></section>`).join('');
+  if(guideTab==='try')return `<p>${b?`Examples use this report’s data. Click any demo to pause or play, or click <b>Try</b> to run it on your table.`:'Open a report with a table to try these.'}</p>`+steps(b).map((s,i)=>`<section class="qf-step"><h4>${i+1}. ${s.t}</h4><p>${s.d}</p>${s.reel?`<div class="qf-reel" data-reel="${esc(s.reel)}" role="region" aria-label="Animated demo of ${esc(s.t)}"></div>`:''}${s.q&&b?`<p><code>${esc(s.q)}</code> <button type="button" class="btn sm" data-try="${i}">Try ▸</button></p>`:''}<p class="qf-expect">Expect: ${s.e}</p></section>`).join('');
   if(guideTab==='language')return `<table class="qf-gt"><tr><th>Type</th><th>Means</th></tr>
-    <tr><td><code>a, b</code></td><td>a <b>or</b> b — values of one field</td></tr>
-    <tr><td><code>a+b</code> · <code>a + b</code></td><td>a <b>and</b> b — spaces are optional everywhere</td></tr>
-    <tr><td><code>!a</code> · <code>-a</code></td><td><b>not</b> a (a minus only at the start; BPCNO-LP stays one name)</td></tr>
-    <tr><td><code>shmp</code></td><td>every value that contains, starts with or nearly spells it</td></tr>
-    <tr><td><code>"Sylhet"</code></td><td>exactly one value (choosing a suggestion writes this). Quote a name that contains <code>+</code> or <code>,</code>, e.g. <code>"SAF ACTV+"</code></td></tr>
-    <tr><td><code>town:raj</code></td><td>only that field: <code>brand:</code> <code>sku:</code> <code>parent:</code> <code>town:</code> <code>cat:</code></td></tr></table>
-    <p>The bar text <b>is</b> the filter, so deleting a part removes it. Each field holds one list of values, as in the dropdowns. Two different fields joined by “,” are not possible; the bar suggests “+” instead. When nothing matches, the bar says which part to remove.</p>`;
+    <tr><td><code>a, b</code> · <code>a or b</code></td><td>a <b>or</b> b — values of one field</td></tr>
+    <tr><td><code>a+b</code> · <code>a and b</code><br><code>a in b</code></td><td>a <b>and</b> b — spaces are optional around <code>+</code></td></tr>
+    <tr><td><code>!a</code> · <code>-a</code><br><code>not a</code> · <code>except a, b</code></td><td><b>not</b> a (space-prefixed <code>-a</code> works mid-query; <code>BPCNO-LP</code> stays intact; <code>not</code>/<code>except</code>/<code>without</code> apply across <code>,</code>/<code>or</code> and reset after <code>+</code>/<code>and</code>/<code>in</code>)</td></tr>
+    <tr><td><code>brands starting with bpc</code><br><code>skus ending with 200ml</code><br><code>skus containing 100ml</code></td><td>plain-English patterns (also <code>not starting with</code>, <code>towns without …</code>, <code>brands matching /…/</code>)</td></tr>
+    <tr><td><code>bpc*</code> · <code>*200ml*</code><br><code>bpcno-?p</code> · <code>^bpc</code> · <code>_s$</code></td><td>wildcards (<code>*</code> any chars, <code>?</code> one char) and start/end anchors (<code>^exact$</code> matches one full value)</td></tr>
+    <tr><td><code>/(100|200)ml/</code><br><code>brand:/^(bpc|jfb)/</code></td><td>case-insensitive regular expression (invalid or unsafe regex warns inline and stays open until fixed)</td></tr>
+    <tr><td><code>shmp</code></td><td>fuzzy match: prefix, word start, contains, or one-letter typo (shown with <code>~</code>)</td></tr>
+    <tr><td><code>"Sylhet"</code></td><td>exactly one value (choosing a suggestion writes this). Quote names with <code>+</code>, <code>,</code> or keywords like <code>"SAF ACTV+"</code></td></tr>
+    <tr><td><code>town:raj</code><br><code>sku:100ml, 200ml</code></td><td>only that field: <code>brand:</code> <code>sku:</code> <code>parent:</code> <code>town:</code> <code>cat:</code> <code>mit:</code> (applies across <code>,</code>/<code>or</code> in the same group; negation works after <code>:</code> too, e.g. <code>brand:!bpcno-lp</code>)</td></tr></table>
+    <p>The bar text <b>is</b> the filter, so deleting a part removes it. Each field holds one list of values, as in the dropdowns. Two different fields joined by “,” or “or” are not possible; the bar suggests “+” instead. When nothing matches, the bar says which part to remove.</p>`;
   return `<table class="qf-gt"><tr><th>Key / mouse</th><th>Does</th></tr>
     <tr><td>${kbd('/')} · click the formula bar</td><td>type a filter (starts from the current one)</td></tr>
-    <tr><td>type a letter in a table</td><td>starts a filter with it</td></tr>
+    <tr><td>type a letter, <code>^</code> or <code>*</code> in a table</td><td>starts a filter with it</td></tr>
     <tr><td>${kbd(MOD)}+click · ${kbd('Space')}</td><td>select / unselect a cell</td></tr>
     <tr><td>${kbd('Shift')}+click · row number</td><td>select a block · a whole row</td></tr>
     <tr><td>${kbd('Alt')}+click</td><td>only the row’s own level</td></tr>
@@ -625,9 +1328,11 @@ function guideHTML(){
 }
 function drawGuide(){
   if(!guide)return;
+  stopGuideReels();
   $$('[data-gtab]',guide).forEach(t=>t.setAttribute('aria-selected',t.dataset.gtab===guideTab));
   setHTML($('.qf-gbody',guide),guideHTML());
   $$('[data-try]',guide).forEach(btn=>btn.onclick=()=>tryStep(+btn.dataset.try));
+  $$('[data-reel]',guide).forEach(el=>mountGuideReel(el,el.dataset.reel));
 }
 function openGuide(){
   if(!guide){
@@ -641,14 +1346,14 @@ function openGuide(){
   drawGuide();guide.classList.add('on');document.body.classList.add('qf-guide-open');
   root.document.getElementById('qfGuideBtn')?.setAttribute('aria-expanded','true');
 }
-function closeGuide(){guide?.classList.remove('on');document.body.classList.remove('qf-guide-open');root.document.getElementById('qfGuideBtn')?.setAttribute('aria-expanded','false')}
+function closeGuide(){stopGuideReels();guide?.classList.remove('on');document.body.classList.remove('qf-guide-open');root.document.getElementById('qfGuideBtn')?.setAttribute('aria-expanded','false')}
 function toggleGuide(){if(guide?.classList.contains('on'))closeGuide();else openGuide()}
 function tryStep(i){
   const b=bindings.find(visible),s=b&&steps(b)[i];if(!s?.q)return;
   if(editing)closeBar(editing,false);
   b.sel.clear();b.sheet.scrollIntoView({block:'nearest'});openBar(b);
   const input=$('.qf-input',b.qf);input.value='';live(b);let n=0;
-  const type=()=>{if(editing!==b)return;input.value=s.q.slice(0,++n);input.setSelectionRange(n,n);input.oninput();if(n<s.q.length)setTimeout(type,40);else toast('Typed for you — press Enter to apply'+(i===2?' (or Tab to fix it)':''))};
+  const type=()=>{if(editing!==b)return;input.value=s.q.slice(0,++n);input.setSelectionRange(n,n);input.oninput();if(n<s.q.length)setTimeout(type,40);else toast('Typed for you — press Enter to apply'+(s.fixHint?' (or Tab to fix it)':''))};
   type();
 }
 

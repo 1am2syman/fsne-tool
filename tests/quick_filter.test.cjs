@@ -95,3 +95,102 @@ test('a group without scopes can undo its first change',()=>{
     assert.equal(group.undo(),true);assert.deepEqual(group.selection(),{});
   }finally{delete global.document}
 });
+
+const richDefs=[...defs,{key:'mitigation',label:'Mitigation category'}];
+const richRows=[
+  {brand:'BPCNO-LP',parent:'101',pdesc:'BPCNO LP 100ML',town:'Ashuliya',mitigation:'Transfer'},
+  {brand:'BPCNO-AC',parent:'102',pdesc:'BPCNO AC 50ML',town:'Ashuliya South',mitigation:'Sales push'},
+  {brand:'JFB_SHMP',parent:'201',pdesc:'BELI (F BELI 15ML) 120TK 96X100ML',town:'Sylhet',mitigation:'Transfer'},
+  {brand:'JFB_SOAP',parent:'202',pdesc:'JFB TPST GEL OR 100TK 48X45G',town:'Sylhet',mitigation:'Not actionable'},
+  {brand:'JFB_WASH',parent:'203',pdesc:'BELI 200TK 96X200ML',town:'Narshingdi',mitigation:'Transfer'},
+  {brand:'PN_SHMP_S',parent:'204',pdesc:'PN SHMP 340ML',town:'Rajshahi',mitigation:'Sales push'},
+  {brand:'RK_CLO_S',parent:'301',pdesc:'SAF ACTV+ 100G',town:'Bhairob',mitigation:''},
+];
+const VR=Q.vocabulary(richDefs,richRows);
+
+test('wildcards and start/end anchors select multiple items accurately',()=>{
+  assert.deepEqual(st(Q.compile(VR,'brand:bpc*').state),{brand:['BPCNO-AC','BPCNO-LP']});
+  assert.deepEqual(st(Q.compile(VR,'brand:*_s').state),{brand:['PN_SHMP_S','RK_CLO_S']});
+  assert.deepEqual(st(Q.compile(VR,'brand:bpcno-?p').state),{brand:['BPCNO-LP']});
+  assert.deepEqual(st(Q.compile(VR,'sku:*(*)*').state),{parent:['201']});
+  assert.deepEqual(st(Q.compile(VR,'^bpc').state),{brand:['BPCNO-AC','BPCNO-LP']});
+  assert.deepEqual(st(Q.compile(VR,'sku:100ml$').state),{parent:['101','201']});
+  assert.deepEqual(st(Q.compile(VR,'town:^ashuliya$').state),{town:['Ashuliya']});
+  assert.deepEqual(st(Q.compile(VR,'town:^ashuliya').state),{town:['Ashuliya','Ashuliya South']});
+});
+
+test('safe regex selects multiple items and flags invalid or unsafe regexes without crashing',()=>{
+  assert.deepEqual(st(Q.compile(VR,'sku:/(100|200)ml/').state),{parent:['101','201','203']});
+  assert.deepEqual(st(Q.compile(VR,'sku:/\\(f /').state),{parent:['201']});
+  assert.deepEqual(st(Q.compile(VR,'brand:/^(bpc|pn)/i').state),{brand:['BPCNO-AC','BPCNO-LP','PN_SHMP_S']});
+  assert.deepEqual(st(Q.compile(VR,'sku:/(\\d+ml)?100g/').state),{parent:['301']});
+  // Operators and connectors inside regex literals never split the scanner.
+  assert.equal(Q.scan('sku:/a+b, c or d/ + sylhet').length,2);
+  assert.equal(Q.scan('/100\\/200/ + sylhet').length,2);
+  // Invalid, unclosed, unsupported-flag, and nested-quantifier regexes produce error diagnostics.
+  const unclosed=Q.compile(VR,'sku:/(100|200)ml');
+  assert.equal(unclosed.errors.length,1);assert.equal(unclosed.errors[0].error,'unclosed');
+  const bad=Q.compile(VR,'/[unclosed/');
+  assert.equal(bad.errors.length,1);assert.equal(bad.errors[0].error,'syntax');
+  const badParen=Q.compile(VR,'/(100|200/');
+  assert.equal(badParen.errors.length,1);assert.equal(badParen.errors[0].error,'syntax');
+  const redos=Q.compile(VR,'/(a+)+$/');
+  assert.equal(redos.errors.length,1);assert.equal(redos.errors[0].error,'complex');
+  const badFlag=Q.compile(VR,'/bpc/g');
+  assert.equal(badFlag.errors.length,1);assert.equal(badFlag.errors[0].error,'flags');
+});
+
+test('natural-language connectors, space-negation, and group negation propagation',()=>{
+  assert.deepEqual(
+    st(Q.compile(VR,'bpcno or shmp in sylhet').state),
+    st(Q.compile(VR,'bpcno, shmp + sylhet').state),
+  );
+  assert.deepEqual(
+    st(Q.compile(VR,'bpcno and ashuliya').state),
+    st(Q.compile(VR,'bpcno + ashuliya').state),
+  );
+  // Space-prefixed -term negates, while intra-word hyphens (BPCNO-LP) remain intact.
+  assert.deepEqual(st(Q.compile(VR,'jfb -soap').state),{brand:['JFB_SHMP','JFB_WASH']});
+  assert.deepEqual(st(Q.compile(VR,'BPCNO-LP').state),{brand:['BPCNO-LP']});
+  // except/without/not propagate across "," and "or", then reset after "in"/"and".
+  assert.deepEqual(st(Q.compile(VR,'all jfb except soap, wash').state),{brand:['JFB_SHMP']});
+  assert.deepEqual(st(Q.compile(VR,'all jfb except soap or wash in sylhet').state),{brand:['JFB_SHMP'],town:['Sylhet']});
+  assert.deepEqual(st(Q.compile(VR,'all jfb except for soap').state),{brand:['JFB_SHMP','JFB_WASH']});
+  assert.deepEqual(st(Q.compile(VR,'bpcno not in sylhet').state),{brand:['BPCNO-AC','BPCNO-LP'],town:['Ashuliya','Ashuliya South','Bhairob','Narshingdi','Rajshahi']});
+  assert.deepEqual(st(Q.compile(VR,'not sylhet and bpcno').state),{brand:['BPCNO-AC','BPCNO-LP'],town:['Ashuliya','Ashuliya South','Bhairob','Narshingdi','Rajshahi']});
+  // Negation works after a field prefix too.
+  assert.deepEqual(st(Q.compile(VR,'brand:!bpcno-lp').state).brand.includes('BPCNO-LP'),false);
+  assert.deepEqual(st(Q.compile(VR,'brand: not bpcno-lp').state).brand.includes('BPCNO-LP'),false);
+  // Quoted SKU names containing OR still resolve cleanly.
+  assert.deepEqual(st(Q.compile(VR,'"JFB TPST GEL OR 100TK 48X45G"').state),{parent:['202']});
+});
+
+test('natural-language pattern phrases and field inheritance across OR lists',()=>{
+  assert.deepEqual(st(Q.compile(VR,'brands starting with bpc').state),{brand:['BPCNO-AC','BPCNO-LP']});
+  assert.deepEqual(st(Q.compile(VR,'skus ending with 100ml').state),{parent:['101','201']});
+  assert.deepEqual(st(Q.compile(VR,'skus containing (f').state),{parent:['201']});
+  assert.deepEqual(st(Q.compile(VR,'brands matching /^(bpc|rk)/').state),{brand:['BPCNO-AC','BPCNO-LP','RK_CLO_S']});
+  assert.deepEqual(st(Q.compile(VR,'brands not starting with bpc').state),{brand:['JFB_SHMP','JFB_SOAP','JFB_WASH','PN_SHMP_S','RK_CLO_S']});
+  assert.deepEqual(st(Q.compile(VR,'skus not containing 100ml').state),{parent:['102','202','203','204','301']});
+  assert.deepEqual(st(Q.compile(VR,'towns without sylhet').state),{town:['Ashuliya','Ashuliya South','Bhairob','Narshingdi','Rajshahi']});
+  // Forced field carries across "," and "or" within the same group.
+  assert.deepEqual(st(Q.compile(VR,'town:b*, r*').state),{town:['Bhairob','Rajshahi']});
+  assert.deepEqual(st(Q.compile(VR,'sku:100ml, 200ml').state),{parent:['101','201','203']});
+  // Mitigation short alias works.
+  assert.deepEqual(st(Q.compile(VR,'mit:transfer').state),{mitigation:['Transfer']});
+  assert.deepEqual(st(Q.compile(VR,'m:sales').state),{mitigation:['Sales push']});
+});
+
+test('Tab override works on patterns, fixes work on NL queries, and large dimensions are not truncated at 80',()=>{
+  const override=new Map([['^b','town']]);
+  assert.equal(Q.resolve(VR,'^b').dim,'brand');
+  assert.equal(Q.resolve(VR,'^b',override).dim,'town');
+  assert.equal(Q.mergeFix('"BPCNO-LP" and "JFB_SHMP"',0,1),'"BPCNO-LP", "JFB_SHMP"');
+  assert.equal(Q.splitFix(VR,'"BPCNO-LP" or sylhet',0),'"BPCNO-LP" + sylhet');
+  const manyRows=Array.from({length:120},(_,i)=>({brand:'B1',parent:'P1',pdesc:'SKU 1',town:'Town_'+String(i).padStart(3,'0')}));
+  const VM=Q.vocabulary(defs,manyRows);
+  assert.equal(Q.compile(VM,'town:/^town_/').state.town,undefined); // matches all 120 -> equivalent to All
+  assert.equal(Q.resolve(VM,'town:/^town_/').vals.size,120);
+  assert.equal(Q.resolve(VM,'town:town_*').vals.size,120);
+  assert.equal(Q.resolve(VM,'town:town_').vals.size,120);
+});
