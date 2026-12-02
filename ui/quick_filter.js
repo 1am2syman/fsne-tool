@@ -4,20 +4,33 @@
 (function(root){
 'use strict';
 const norm=s=>String(s??'').toLowerCase().trim();
-const compact=s=>norm(s).replace(/[^\p{L}\p{N}]/gu,'');
-const words=s=>norm(s).split(/[^\p{L}\p{N}]+/u).filter(Boolean);
-const text=raw=>({lower:norm(raw),compact:compact(raw),words:words(raw)});
+const HAS_PUNCT=/[^\p{L}\p{N}\s]/u;
+const compactLower=l=>l.replace(/[^\p{L}\p{N}]/gu,'');
+const wordsLower=l=>l.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+const compact=s=>compactLower(norm(s));
+const words=s=>wordsLower(norm(s));
+const text=raw=>{const lower=norm(raw);return {lower,compact:compactLower(lower),words:wordsLower(lower),hasPunct:HAS_PUNCT.test(lower)}};
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const BLANK='(Blanks)';
 
 /* ---------- fuzzy & pattern matching ---------- */
 function oneEdit(a,b){
   if(a===b)return true;const la=a.length,lb=b.length;if(Math.abs(la-lb)>1)return false;
-  let i=0;while(i<la&&i<lb&&a[i]===b[i])i++;
-  if(la===lb)return a.slice(i+1)===b.slice(i+1)||(a[i]===b[i+1]&&a[i+1]===b[i]&&a.slice(i+2)===b.slice(i+2));
-  return la>lb?a.slice(i+1)===b.slice(i):a.slice(i)===b.slice(i+1);
+  let i=0;while(i<la&&i<lb&&a.charCodeAt(i)===b.charCodeAt(i))i++;
+  if(la===lb){
+    let j=i+1;while(j<la&&a.charCodeAt(j)===b.charCodeAt(j))j++;
+    if(j===la)return true;
+    if(i+1<la&&a.charCodeAt(i)===b.charCodeAt(i+1)&&a.charCodeAt(i+1)===b.charCodeAt(i)){
+      let k=i+2;while(k<la&&a.charCodeAt(k)===b.charCodeAt(k))k++;
+      return k===la;
+    }
+    return false;
+  }
+  const longer=la>lb?a:b,shorter=la>lb?b:a;
+  for(let j=i;j<shorter.length;j++)if(longer.charCodeAt(j+1)!==shorter.charCodeAt(j))return false;
+  return true;
 }
-function subsequence(q,t){let j=0,gaps=0,last=-1;for(let i=0;i<t.length&&j<q.length;i++)if(t[i]===q[j]){if(last>=0)gaps+=i-last-1;last=i;j++}return j===q.length?Math.max(1,60-gaps):0}
+function subsequence(q,t){let j=0,gaps=0,last=-1;for(let i=0;i<t.length&&j<q.length;i++)if(t.charCodeAt(i)===q.charCodeAt(j)){if(last>=0)gaps+=i-last-1;last=i;j++}return j===q.length?Math.max(1,60-gaps):0}
 /* Tiers: 1000 exact, 850 prefix, 760 word start, 740/660 all words, 640 contains, 480 one typo, 200+ letters in order. */
 function score(q,e){
   if(!q.compact)return 0;
@@ -28,28 +41,36 @@ function score(q,e){
   else if(e.words.some(w=>w.startsWith(q.compact)))s=760;
   else if(q.words.length>1&&q.words.every(w=>e.lower.includes(w)))s=660;
   else if(q.compact.length>=2&&e.compact.includes(q.compact))s=640;
-  else if(q.compact.length>=4&&(oneEdit(q.compact,e.compact)||e.words.some(w=>w.length>=4&&oneEdit(q.compact,w))||oneEdit(q.compact,e.compact.slice(0,q.compact.length))))s=480;
+  else if(q.compact.length>=4&&(oneEdit(q.compact,e.compact)||e.words.some(w=>w.length>=4&&oneEdit(q.compact,w))||(e.compact.length>q.compact.length&&oneEdit(q.compact,e.compact.slice(0,q.compact.length)))))s=480;
   else if(q.compact.length>=3){const k=subsequence(q.compact,e.compact);if(k)s=200+k}
   // Punctuation the user typed (e.g. "actv+") prefers names that contain it literally.
-  if(s&&s<1000&&/[^\p{L}\p{N}\s]/u.test(q.lower)&&e.lower.includes(q.lower))s+=60;
+  if(s&&s<1000&&q.hasPunct&&e.lower.includes(q.lower))s+=60;
   return s;
 }
-/* Bounded-DP anchored glob matcher (* = any chars, ? = one char, ~ escapes next char); immune to regex backtracking. */
-function globMatch(pattern,target){
-  const p=norm(pattern),t=norm(target),tokens=[];
+/* Allocation-free iterative anchored glob matcher (* = any chars, ? = one char, ~ escapes next char); immune to ReDoS. */
+function compileGlob(pattern){
+  const p=norm(pattern),types=[],lits=[]; // 0=lit, 1=?, 2=*
   for(let i=0;i<p.length;i++){
-    if(p[i]==='~'&&i+1<p.length)tokens.push({lit:p[++i]});
-    else tokens.push(p[i]==='*'||p[i]==='?'?{wild:p[i]}:{lit:p[i]});
+    if(p[i]==='~'&&i+1<p.length){types.push(0);lits.push(p.charCodeAt(++i))}
+    else if(p[i]==='*'){if(types[types.length-1]!==2){types.push(2);lits.push(0)}}
+    else if(p[i]==='?'){types.push(1);lits.push(0)}
+    else{types.push(0);lits.push(p.charCodeAt(i))}
   }
-  let prev=Array(t.length+1).fill(false);prev[0]=true;
-  for(const tok of tokens){
-    const next=Array(t.length+1).fill(false);
-    next[0]=tok.wild==='*'&&prev[0];
-    for(let i=1;i<=t.length;i++)next[i]=tok.wild==='*'?(prev[i]||next[i-1]):prev[i-1]&&(tok.wild==='?'||t[i-1]===tok.lit);
-    prev=next;
-  }
-  return prev[t.length];
+  const plen=types.length;
+  return target=>{
+    const t=norm(target),tlen=t.length;
+    let pi=0,ti=0,starPi=-1,starTi=0;
+    while(ti<tlen){
+      if(pi<plen&&(types[pi]===1||(types[pi]===0&&lits[pi]===t.charCodeAt(ti)))){pi++;ti++}
+      else if(pi<plen&&types[pi]===2){starPi=pi++;starTi=ti}
+      else if(starPi>=0){pi=starPi+1;ti=++starTi}
+      else return false;
+    }
+    while(pi<plen&&types[pi]===2)pi++;
+    return pi===plen;
+  };
 }
+function globMatch(pattern,target){return compileGlob(pattern)(target)}
 /* Compile a /pattern/i literal safely: reject overly long or nested-quantifier patterns that risk UI stalls. */
 function parseRegex(raw){
   if(!raw||raw[0]!=='/')return null;
@@ -91,46 +112,124 @@ const ALIASES={
 };
 const KNOWN_DIM_WORDS=new Set(Object.values(ALIASES).flat());
 
-/* ---------- vocabulary: the values each field can take in this report ---------- */
+/* ---------- vocabulary: values + columnar integer index for instant counts & O(1) exact lookups ---------- */
 function vocabulary(defs,rows){
-  const dims=new Map(),aliases=new Map();
-  for(const {key,label} of defs){
-    const values=new Map();
-    for(const r of rows){
-      const v=String(r[key]??'');let e=values.get(v);
+  const dims=new Map(),aliases=new Map(),n=rows.length,kCount=defs.length;
+  const states=defs.map(({key,label})=>({
+    key,label,values:new Map(),lowerSet:new Set(),exactMap:new Map(),
+    col:n?new Uint16Array(n):null,nextId:0,
+  }));
+  for(let i=0;i<n;i++){
+    const r=rows[i];
+    for(let di=0;di<kCount;di++){
+      const st=states[di],key=st.key;
+      const rawV=r[key],v=typeof rawV==='string'?rawV:rawV==null?'':String(rawV);
+      let e=st.values.get(v);
       if(!e){
+        const id=st.nextId++;
+        if(id===65536&&st.col){const up=new Uint32Array(n);up.set(st.col);st.col=up}
         const name=v===''?BLANK:key==='parent'&&r.pdesc&&r.pdesc!==v?String(r.pdesc):v;
         const full=key==='parent'&&name!==v?name+' · '+v:name;
-        const raws=[...new Set([name,v].filter(Boolean))];
-        e={value:v,name,label:full,weight:0,lowerLabel:norm(full),raws,texts:[...new Set([name,v,full].filter(Boolean))].map(text)};
-        values.set(v,e);
+        const raws=name===v?[name]:[name,v].filter(Boolean);
+        const textInputs=full===name?raws:[...new Set([name,v,full].filter(Boolean))];
+        const texts=textInputs.map(text);
+        const lowerLabel=norm(full);
+        e={id,value:v,name,label:full,weight:0,lowerLabel,raws,texts};
+        st.values.set(v,e);
+        st.lowerSet.add(lowerLabel);
+        let arr=st.exactMap.get(lowerLabel);if(!arr){arr=[];st.exactMap.set(lowerLabel,arr)}
+        arr.push(v);
+        for(let ti=0;ti<texts.length;ti++){
+          const tl=texts[ti].lower;
+          st.lowerSet.add(tl);
+          if(tl!==lowerLabel){
+            let a2=st.exactMap.get(tl);if(!a2){a2=[];st.exactMap.set(tl,a2)}
+            if(!a2.includes(v))a2.push(v);
+          }
+        }
       }
       e.weight++;
+      st.col[i]=e.id;
     }
-    dims.set(key,{key,label,values,list:[...values.values()].sort((a,b)=>b.weight-a.weight)});
-    for(const a of [...(ALIASES[key]||[]),key,norm(label)])if(!aliases.has(a))aliases.set(a,key);
   }
-  return {defs,dims,aliases,order:defs.map(d=>d.key)};
+  for(let di=0;di<kCount;di++){
+    const st=states[di],list=[...st.values.values()].sort((a,b)=>b.weight-a.weight);
+    dims.set(st.key,{key:st.key,label:st.label,values:st.values,list,allVals:list.map(e=>e.value),lowerSet:st.lowerSet,exactMap:st.exactMap,col:st.col,card:st.nextId});
+    for(const a of [...(ALIASES[st.key]||[]),st.key,norm(st.label)])if(!aliases.has(a))aliases.set(a,st.key);
+  }
+  return {defs,dims,aliases,order:defs.map(d=>d.key),rowCount:n,_resolveCache:new Map(),_fuzzyCache:new Map()};
 }
 const dimLabel=(V,d)=>V.dims.get(d)?.label||d;
 const valueName=(V,d,v)=>V.dims.get(d)?.values.get(v)?.name??(v===''?BLANK:v);
 const valueLabel=(V,d,v)=>V.dims.get(d)?.values.get(v)?.label??(v===''?BLANK:v);
-const allValues=(V,d)=>V.dims.get(d)?.list.map(e=>e.value)||[];
+const allValues=(V,d)=>V.dims.get(d)?.allVals||[];
+/* Fast row count using prebuilt columnar integer arrays; returns null if state references a dim outside V. */
+function countState(V,state){
+  if(!state)return V.rowCount;
+  const active=[];
+  for(const k in state){
+    const set=state[k];if(set==null)continue;
+    const dim=V.dims.get(k);if(!dim)return null;
+    if(!set.size)return 0;
+    active.push([dim,set]);
+  }
+  const ac=active.length;
+  if(!ac)return V.rowCount;
+  if(ac===1){
+    const [dim,set]=active[0];let total=0;
+    for(const v of set){const e=dim.values.get(v);if(e)total+=e.weight}
+    return total;
+  }
+  const masks=[],cols=[];
+  for(let j=0;j<ac;j++){
+    const [dim,set]=active[j],mask=new Uint8Array(dim.card);
+    let hits=0;
+    for(const v of set){const e=dim.values.get(v);if(e){mask[e.id]=1;hits++}}
+    if(!hits)return 0;
+    masks.push(mask);cols.push(dim.col);
+  }
+  const n=V.rowCount;let count=0;
+  if(ac===2){
+    const m0=masks[0],c0=cols[0],m1=masks[1],c1=cols[1];
+    for(let i=0;i<n;i++)if(m0[c0[i]]&&m1[c1[i]])count++;
+    return count;
+  }
+  if(ac===3){
+    const m0=masks[0],c0=cols[0],m1=masks[1],c1=cols[1],m2=masks[2],c2=cols[2];
+    for(let i=0;i<n;i++)if(m0[c0[i]]&&m1[c1[i]]&&m2[c2[i]])count++;
+    return count;
+  }
+  for(let i=0;i<n;i++){
+    let ok=1;
+    for(let j=0;j<ac;j++)if(!masks[j][cols[j][i]]){ok=0;break}
+    if(ok)count++;
+  }
+  return count;
+}
+function cacheSet(map,k,v,max=256){if(map.size>=max)map.clear();map.set(k,v);return v}
 function fuzzy(V,raw,dims=V.order){
+  const ck=raw+'\0'+(dims===V.order?'*':dims.join(','));
+  const cached=V._fuzzyCache?.get(ck);
+  if(cached)return cached;
   const q=text(raw),out={};
   for(const d of dims){
-    const list=[];
-    for(const e of V.dims.get(d).list){let s=0;for(const t of e.texts)s=Math.max(s,score(q,t));if(s)list.push({v:e.value,s,w:e.weight})}
+    const list=[],entries=V.dims.get(d).list;
+    for(let i=0;i<entries.length;i++){
+      const e=entries[i],ts=e.texts;let s=0;
+      for(let j=0;j<ts.length;j++){const sc=score(q,ts[j]);if(sc>s)s=sc}
+      if(s)list.push({v:e.value,s,w:e.weight});
+    }
     out[d]=list.sort((a,b)=>b.s-a.s||b.w-a.w);
   }
-  return out;
+  return V._fuzzyCache?cacheSet(V._fuzzyCache,ck,out,192):out;
 }
 function patternMatch(V,testFn,dims=V.order){
   const out={};
   for(const d of dims){
-    const list=[];
-    for(const e of V.dims.get(d).list){
-      if(e.raws.some(testFn))list.push({v:e.value,s:800,w:e.weight});
+    const list=[],entries=V.dims.get(d).list;
+    for(let i=0;i<entries.length;i++){
+      const e=entries[i],rs=e.raws;
+      for(let j=0;j<rs.length;j++)if(testFn(rs[j])){list.push({v:e.value,s:800,w:e.weight});break}
     }
     out[d]=list;
   }
@@ -139,14 +238,14 @@ function patternMatch(V,testFn,dims=V.order){
 
 /* ---------- query language ----------
  * "a, b" or "a or b" = OR (one field) · "a+b", "a and b", "a in b" = AND ·
- * "!a", "-a", "not a", "except a", "without a", " -a" = NOT ·
+ * "!a", " !a", "not a", "except a", "without a", "excluding a" = NOT (hyphens are always literal) ·
  * "town:raj" or "brands starting with bpc" forces a field ·
  * "*200ml*", "^bpc", "200ml$", "/(100|200)ml/" = wildcards, anchors & safe regex ·
  * "\"Exact\"" names one value; quotes also keep literal operators or keywords inside a name. */
-const REGEX_LEAD=/^\s*(?:(?:all\s+)?(?:not|except|without|excluding|minus)(?:\s+(?:in|for))?\s+|[!-]\s*)?(?:all\s+)?(?:[a-z][a-z ]{0,20}:\s*(?:(?:not|except|without|excluding|minus)(?:\s+(?:in|for))?\s+|[!-]\s*)?|(?:(?:[a-z][a-z ]{0,20}\s+)?(?:not\s+)?(?:matching|matches)\s+))?$/i;
+const REGEX_LEAD=/^\s*(?:(?:all\s+)?(?:not|except|without|excluding)(?:\s+(?:in|for))?\s+|!\s*)?(?:all\s+)?(?:[a-z][a-z ]{0,20}:\s*(?:(?:not|except|without|excluding)(?:\s+(?:in|for))?\s+|!\s*)?|(?:(?:[a-z][a-z ]{0,20}\s+)?(?:not\s+)?(?:matching|matches)\s+))?$/i;
 const NL_VERB_TAIL=/(?:starts?|starting|begins?|beginning|ends?|ending)\s+with$|(?:contains?|containing|matches?|matching|equals?|named|called)$/i;
-const NL_BARE_LEAD=/^(?:all|not|except|without|excluding|minus)(?:\s+(?:in|for))?$/i;
-const NL_NEG_WORD=/^(not|except|without|excluding|minus)(?:\s+(?:in|for))?\s+/i;
+const NL_BARE_LEAD=/^(?:all|not|except|without|excluding)(?:\s+(?:in|for))?$/i;
+const NL_NEG_WORD=/^(not|except|without|excluding)(?:\s+(?:in|for))?\s+/i;
 const NL_AND_WORD=/^(and|in)\s+/i;
 const NL_OR_WORD=/^or\s+/i;
 const NL_DIM_ONLY=s=>{const t=norm(s).replace(/^all\s+/,'');return KNOWN_DIM_WORDS.has(t)};
@@ -173,8 +272,8 @@ function scan(q){
       const before=q.slice(ps,i).trim();
       if(before&&!before.endsWith(':')&&!NL_VERB_TAIL.test(before)&&!NL_BARE_LEAD.test(before)){
         const rest=q.slice(i);
-        // Space-prefixed -term or !term (e.g. "jfb -soap") starts a negated group; "BPCNO-LP" has no space so stays intact.
-        if((ch==='-'||ch==='!')&&i+1<q.length&&!/\s/.test(q[i+1])&&!NL_DIM_ONLY(before)){
+        // Space-prefixed !term (e.g. "jfb !soap") starts a negated group; hyphens stay literal everywhere.
+        if(ch==='!'&&i+1<q.length&&!/\s/.test(q[i+1])&&!NL_DIM_ONLY(before)){
           endPart(i);g.end=i;groups.push(g);ps=i;g={start:i,parts:[]};continue;
         }
         const mAnd=NL_AND_WORD.exec(rest);
@@ -192,7 +291,7 @@ function scan(q){
 }
 const NL_VERB_RE=/^(starts?\s+with|starting\s+with|begins?\s+with|beginning\s+with|ends?\s+with|ending\s+with|contains?|containing|matches?|matching|equals?|named|called)\s+(.+)$/i;
 const NL_DIM_VERB_RE=/^([a-z][a-z ]{0,20})\s+(?:(not)\s+)?(starts?\s+with|starting\s+with|begins?\s+with|beginning\s+with|ends?\s+with|ending\s+with|contains?|containing|matches?|matching|equals?|named|called)\s+(.+)$/i;
-const NL_DIM_NEG_RE=/^([a-z][a-z ]{0,20})\s+(not|except|without|excluding|minus)\s+(.+)$/i;
+const NL_DIM_NEG_RE=/^([a-z][a-z ]{0,20})\s+(not|except|without|excluding)\s+(.+)$/i;
 const stripQuotes=s=>s.length>1&&s[0]==='"'&&s.endsWith('"')?s.slice(1,-1):s;
 function buildPatternSpec(s,verb){
   if(verb){
@@ -229,7 +328,7 @@ function parsePartPrefix(V,raw){
   const stripNeg=()=>{
     const mn=NL_NEG_WORD.exec(s);
     if(mn){P.neg=true;P.negScope=true;s=s.slice(mn[0].length).trim();return true}
-    if(s[0]==='!'||(s[0]==='-'&&s.length>1&&!/\s/.test(s[1]))){P.neg=true;s=s.slice(1).trim();return true}
+    if(s[0]==='!'){P.neg=true;s=s.slice(1).trim();return true}
     return false;
   };
   stripAll();stripNeg();stripAll();
@@ -269,63 +368,77 @@ function pickBestDim(V,picks,dims,force,override,overrideKey){
   if(!force&&chosen&&picks[chosen]?.length)best=chosen;
   return best;
 }
-function resolve(V,raw,override,groupForce){
-  const P=parsePartPrefix(V,raw);if(!P)return null;
-  const s=P.core;if(!s)return {...P,kind:'empty'};
+function overrideSig(override){
+  if(!override||!override.size)return '';
+  let s='';for(const [k,v] of override)s+=k+'='+v+';';return s;
+}
+function resolve(V,raw,override,groupForce,ovSig){
+  const cache=V._resolveCache;
+  let ck='';
+  if(cache){
+    const sig=ovSig!==undefined?ovSig:overrideSig(override);
+    ck=(groupForce||'')+'\0'+sig+'\0'+raw;
+    const hit=cache.get(ck);
+    if(hit!==undefined)return hit;
+  }
+  const store=val=>cache?cacheSet(cache,ck,val,384):val;
+  const P=parsePartPrefix(V,raw);if(!P)return store(null);
+  const s=P.core;if(!s)return store({...P,kind:'empty'});
   const effectiveForce=P.force||groupForce||null;
   const dims=effectiveForce?[effectiveForce]:V.order;
   if(!P.verb&&s.length>1&&s[0]==='"'&&s.endsWith('"')){
     const t=norm(s.slice(1,-1));
     for(const d of dims){
-      const vals=V.dims.get(d).list.filter(e=>e.lowerLabel===t||e.texts.some(x=>x.lower===t)).map(e=>e.value);
-      if(vals.length)return {...P,kind:'exact',dim:d,vals:new Set(vals),label:vals.length===1?valueName(V,d,vals[0]):s.slice(1,-1)+' ('+vals.length+')'};
+      const vals=V.dims.get(d).exactMap.get(t);
+      if(vals?.length)return store({...P,kind:'exact',dim:d,vals:new Set(vals),label:vals.length===1?valueName(V,d,vals[0]):s.slice(1,-1)+' ('+vals.length+')'});
     }
-    return {...P,kind:'none',label:'no exact match for '+s};
+    return store({...P,kind:'none',label:'no exact match for '+s});
   }
   const pat=buildPatternSpec(s,P.verb);
   if(pat){
-    if(pat.empty)return {...P,kind:'empty'};
+    if(pat.empty)return store({...P,kind:'empty'});
     if(pat.mode==='exact'){
       const t=norm(pat.exact);
       for(const d of dims){
-        const vals=V.dims.get(d).list.filter(e=>e.lowerLabel===t||e.texts.some(x=>x.lower===t)).map(e=>e.value);
-        if(vals.length)return {...P,kind:'exact',dim:d,vals:new Set(vals),label:vals.length===1?valueName(V,d,vals[0]):pat.exact+' ('+vals.length+')'};
+        const vals=V.dims.get(d).exactMap.get(t);
+        if(vals?.length)return store({...P,kind:'exact',dim:d,vals:new Set(vals),label:vals.length===1?valueName(V,d,vals[0]):pat.exact+' ('+vals.length+')'});
       }
-      return {...P,kind:'none',label:'no exact match for “'+pat.exact+'”'};
+      return store({...P,kind:'none',label:'no exact match for “'+pat.exact+'”'});
     }
     let testFn,display,mode=pat.mode;
     if(pat.mode==='regex'){
       const pr=pat.parsed;
-      if(pr.empty)return {...P,kind:'empty'};
-      if(pr.error)return {...P,kind:'error',error:pr.error,label:pr.label,detail:pr.detail};
+      if(pr.empty)return store({...P,kind:'empty'});
+      if(pr.error)return store({...P,kind:'error',error:pr.error,label:pr.label,detail:pr.detail});
       testFn=rawVal=>pr.rx.test(rawVal);display=pr.display;
     }else{
-      testFn=rawVal=>globMatch(pat.glob,rawVal);display=pat.display;
+      testFn=compileGlob(pat.glob);display=pat.display;
     }
     const found=patternMatch(V,testFn,dims),key=norm(display);
     const best=pickBestDim(V,found,dims,effectiveForce,override,key);
-    if(!best)return {...P,kind:'none',label:'no match for '+display};
+    if(!best)return store({...P,kind:'none',label:'no match for '+display});
     const pick=found[best],vals=new Set(pick.map(x=>x.v));
     const others=Object.fromEntries(dims.filter(d=>d!==best&&found[d].length).map(d=>[d,found[d].length]));
-    return {...P,kind:'pattern',mode,dim:best,vals,word:display,key,others,label:vals.size===1?valueName(V,best,[...vals][0]):display+' → '+vals.size};
+    return store({...P,kind:'pattern',mode,dim:best,vals,word:display,key,others,label:vals.size===1?valueName(V,best,[...vals][0]):display+' → '+vals.size});
   }
-  const word=s.replace(/^"/,'');if(!compact(word))return {...P,kind:'empty'};
+  const word=s.replace(/^"/,'');if(!compact(word))return store({...P,kind:'empty'});
   const found=fuzzy(V,word,dims),picks={};
   for(const d of dims)picks[d]=tier(found[d]);
   const key=norm(word);
   const best=pickBestDim(V,picks,dims,effectiveForce,override,key);
-  if(!best)return {...P,kind:'none',label:'no match for “'+word+'”'};
+  if(!best)return store({...P,kind:'none',label:'no match for “'+word+'”'});
   const pick=picks[best],vals=new Set(pick.map(x=>x.v));
   const others=Object.fromEntries(dims.filter(d=>d!==best&&picks[d].length&&picks[d][0].s>=480).map(d=>[d,picks[d].length]));
-  return {...P,kind:'fuzzy',dim:best,vals,word,key,typo:pick[0].s===480,others,label:vals.size===1?valueName(V,best,[...vals][0]):word+' → '+vals.size};
+  return store({...P,kind:'fuzzy',dim:best,vals,word,key,typo:pick[0].s===480,others,label:vals.size===1?valueName(V,best,[...vals][0]):word+' → '+vals.size});
 }
-function compile(V,q,override){
-  const groups=scan(q),res={groups:[],hints:[],errors:[],state:{},empty:[]},positive=new Map(),negative=new Map();
+function compile(V,q,override,scannedGroups){
+  const groups=scannedGroups||scan(q),ovSig=overrideSig(override);
+  const res={groups:[],hints:[],errors:[],state:{},empty:[],ops:{}},positive=new Map(),negative=new Map();
   groups.forEach((g,gi)=>{
     let groupNeg=false,groupForce=null;
     const parts=[];
     for(const p of g.parts){
-      let r=resolve(V,p.raw,override,groupForce);
+      let r=resolve(V,p.raw,override,groupForce,ovSig);
       if(!r||r.kind==='empty')continue;
       if(r.force)groupForce=r.force;
       if(r.negScope)groupNeg=true;
@@ -347,11 +460,38 @@ function compile(V,q,override){
   for(const d of V.order){
     const pos=positive.get(d)?.set,neg=negative.get(d);
     if(!pos&&!neg)continue;
+    res.ops[d]={hasPos:!!pos,hasNeg:!!neg,neg:neg||null};
     const all=allValues(V,d),set=new Set(pos||all);neg?.forEach(v=>set.delete(v));
     if(set.size===all.length&&all.every(v=>set.has(v)))continue;
     res.state[d]=set;if(!set.size)res.empty.push(d);
   }
   return res;
+}
+/* Layer a newly typed query over already-applied filters:
+ * - Other fields keep their active filter (AND).
+ * - Same field with a positive query replaces the active filter for that field.
+ * - Same field with exclusions only subtracts from the active filter for that field. */
+function mergeLayeredState(V,baseState,res){
+  const merged=cloneState(baseState),empty=[],effects={};
+  for(const d of V.order){
+    const op=res.ops?.[d];
+    if(!op){
+      if(merged[d]!=null&&!merged[d].size)empty.push(d);
+      continue;
+    }
+    if(op.hasPos){
+      if(baseState?.[d]!=null)effects[d]='replaced';
+      if(res.state[d]!=null){merged[d]=new Set(res.state[d]);if(!merged[d].size)empty.push(d)}
+      else delete merged[d];
+    }else if(op.hasNeg){
+      const all=allValues(V,d),set=new Set(baseState?.[d]!=null?baseState[d]:all);
+      op.neg.forEach(v=>set.delete(v));
+      if(baseState?.[d]!=null)effects[d]='narrowed';
+      if(set.size===all.length&&all.every(v=>set.has(v)))delete merged[d];
+      else{merged[d]=set;if(!set.size)empty.push(d)}
+    }
+  }
+  return {state:merged,empty,effects};
 }
 const groupTexts=q=>scan(q).map(g=>q.slice(g.start,g.end).trim());
 function mergeFix(q,first,second){const parts=groupTexts(q);parts[first]+=', '+parts[second];parts.splice(second,1);return parts.filter(Boolean).join(' + ')}
@@ -364,7 +504,9 @@ function splitFix(V,q,group,override){
 /* A token names one value exactly; the field prefix is added only when an earlier field has the same text. */
 function token(V,d,v){
   const label=valueLabel(V,d,v),t=norm(label);
-  const earlier=V.order.slice(0,V.order.indexOf(d)).some(o=>V.dims.get(o).list.some(e=>e.lowerLabel===t||e.texts.some(x=>x.lower===t)));
+  const idx=V.order.indexOf(d);
+  let earlier=false;
+  for(let i=0;i<idx;i++)if(V.dims.get(V.order[i]).lowerSet.has(t)){earlier=true;break}
   const alias=(ALIASES[d]||[d]).find(a=>a.length>1&&!a.includes(' '))||d;
   return (earlier?alias+':':'')+'"'+label+'"';
 }
@@ -398,7 +540,7 @@ function excludeState(V,base,items){
   return s;
 }
 
-const api={norm,score,globMatch,parseRegex,vocabulary,fuzzy,patternMatch,scan,resolve,compile,mergeFix,splitFix,token,serialize,serializeText,keepState,addState,excludeState,unionOf,valueName,valueLabel,dimLabel};
+const api={norm,score,globMatch,compileGlob,parseRegex,vocabulary,countState,fuzzy,patternMatch,scan,resolve,compile,mergeLayeredState,mergeFix,splitFix,token,serialize,serializeText,keepState,addState,excludeState,unionOf,valueName,valueLabel,dimLabel};
 if(typeof module!=='undefined')module.exports=api;
 if(typeof document==='undefined'){root.FSNEQuick=api;return}
 
@@ -414,7 +556,8 @@ const setHTML=(el,markup)=>{
   el.replaceChildren(range.createContextualFragment(markup));
 };
 const bindings=[];
-let editing=null,toast=()=>{},fDown=null,sugg=null,sIdx=-1,items=[],guide=null,guideTab='try',liveTimer=0,measureCtx=null;
+let editing=null,toast=()=>{},fDown=null,sugg=null,sIdx=-1,items=[],suggEls=[],suggEnterHint=null,guide=null,guideTab='try',updateRaf=0,measureCtx=null;
+const rIC=typeof root.requestIdleCallback==='function'?fn=>root.requestIdleCallback(fn,{timeout:600}):fn=>setTimeout(fn,60);
 
 function sourceRows(b){
   if(b.vocabKey){
@@ -439,12 +582,20 @@ function vocab(b){
   b.vocabRows=rows.length;b.vocabFirst=rows[0];b.vocabLast=rows.at(-1);
   return b.vocab=vocabulary(b.group.defs,rows);
 }
-const count=(b,state)=>root.FSNEFilters.countMatches(sourceRows(b),state);
+function schedulePrewarm(b){
+  if(b.prewarmed||!visible(b))return;
+  b.prewarmed=true;
+  rIC(()=>{b.prewarmed=false;if(visible(b))vocab(b)});
+}
+const count=(b,state)=>{
+  const V=vocab(b),fast=countState(V,state);
+  return fast!=null?fast:root.FSNEFilters.countMatches(sourceRows(b),state);
+};
 const visible=b=>b.sheet.getClientRects().length>0;
 const modal=()=>document.querySelector('dialog[open]');
 const sheetRows=b=>b.sheetState()?.rows||[];
 const pathOf=(b,row)=>(row?b.path(row):[]).filter(([,v])=>v!=null).map(([d,v])=>[d,String(v)]);
-const pathKey=path=>JSON.stringify(path);
+const pathKey=path=>{let k='';for(let i=0;i<path.length;i++)k+=(i?'\x01':'')+path[i][0]+'\0'+path[i][1];return k};
 
 function item(b,r,c,own){
   const row=sheetRows(b)[r];if(!row)return null;
@@ -454,7 +605,8 @@ function item(b,r,c,own){
   if(colDim){const hit=path.find(([d])=>d===colDim);if(hit)facts=[hit]}
   else if(own)facts=path.slice(-1);
   const primary=colDim||own||b.tree?facts.at(-1)[0]:null;
-  return {key:pathKey(path)+'|'+c+(own?'|own':''),path:pathKey(path),c,facts:Object.fromEntries(facts),primary,
+  const pk=pathKey(path);
+  return {key:pk+'|'+c+(own?'|own':''),path:pk,c,facts:Object.fromEntries(facts),primary,
     label:facts.map(([d,v])=>valueName(V,d,v)).join(' · ')};
 }
 function toggle(b,r,c,own){
@@ -487,26 +639,37 @@ function example(b){
   return V.example??=buildExample(V);
 }
 function buildExample(V){
-  const frag=(d,i=0)=>{const list=(V.dims.get(d)?.list||[]).slice(0,40);const seen=new Set();for(const e of list){const w=words(e.name).find(x=>x.length>=3&&!/^\d+$/.test(x));if(!w||seen.has(w))continue;const r=resolve(V,w);if(r?.kind==='fuzzy'&&r.dim===d){seen.add(w);if(seen.size>i)return w}}return null};
-  const brands=[frag('brand',0),frag('brand',1)].filter(Boolean),town=frag('town',0);
-  return [brands.join(', '),town].filter(Boolean).join(' + ')||'type a brand, parent or town';
+  const pick=(d,limit)=>{
+    const out=[],seen=new Set(),list=V.dims.get(d)?.list||[];
+    for(let i=0;i<list.length&&out.length<limit;i++){
+      const w=words(list[i].name).find(x=>x.length>=3&&!/^\d+$/.test(x));
+      if(w&&!seen.has(w)){seen.add(w);out.push(w)}
+    }
+    return out;
+  };
+  const brands=pick('brand',2),town=pick('town',1);
+  return [brands.join(', '),town[0]].filter(Boolean).join(' + ')||'type a brand, parent or town';
 }
 function drawIdle(b){
   if(editing===b)return;
   if(!visible(b)){b.idleDirty=true;return}
   b.idleDirty=false;
-  const V=vocab(b),chips=serialize(V,b.group.committed());
+  const committed=b.group.committed(),snap=b.group.snapshot(committed),selSize=b.sel.size;
+  if(!selSize&&b.idleSnap===snap&&b.idleSel===0&&b.idleHtml!=null){paint(b);schedulePrewarm(b);return}
+  b.idleSnap=snap;b.idleSel=selSize;
+  const V=vocab(b),chips=serialize(V,committed);
   let h='';
-  if(b.sel.size){
-    const sel=[...b.sel.values()],u=unionOf(sel),n=count(b,keepState(b.group.committed(),sel));
+  if(selSize){
+    const sel=[...b.sel.values()],u=unionOf(sel),n=count(b,keepState(committed,sel));
     const parts=Object.entries(u).map(([d,s])=>`${esc(dimLabel(V,d))}: ${esc([...s].slice(0,2).map(v=>valueName(V,d,v)).join(', '))}${s.size>2?' +'+(s.size-2):''}`);
     h+=`<span class="qf-hud"><b>Keep</b> ${parts.join(' · ')} → <b>${n.toLocaleString('en-US')}</b> ${esc(b.noun)}</span><span class="qf-keys">${kbd('F')} keep ${kbd('X')} exclude ${kbd('+')} add ${kbd('Esc')}</span>`;
   }
   h+=chips.map((c,i)=>`<span class="qf-chip${c.neg?' neg':''}" data-chip="${i}" title="${esc(c.title)} — click to edit">${esc(c.label)}<button type="button" data-rm="${i}" aria-label="Remove ${esc(c.label)}">×</button></span>`).join('');
   if(chips.length)h+=`<button type="button" class="qf-chip qf-clear" data-clear title="Clear all filters (Shift+Backspace)">Clear</button>`;
-  else if(!b.sel.size)h+=`<span class="qf-ph">${kbd('/')} quick filter · e.g. <code>${esc(example(b))}</code></span>`;
+  else if(!selSize)h+=`<span class="qf-ph">${kbd('/')} quick filter · e.g. <code>${esc(example(b))}</code></span>`;
   if(b.idleHtml!==h){b.idleHtml=h;setHTML(b.qf,h)}
   paint(b);
+  schedulePrewarm(b);
 }
 function bindingAt(el){const sheet=el?.closest?.('.sheet');return bindings.find(b=>b.sheet===sheet)||null}
 function activeBinding(target){
@@ -578,54 +741,79 @@ function flyTo(b,sources,dims){
   setTimeout(()=>targets.forEach(t=>{t.classList.remove('qf-pulse');void t.offsetWidth;t.classList.add('qf-pulse')}),560);
 }
 
-/* ---------- formula-bar editing ---------- */
-function seed(b){
-  const V=vocab(b),chips=serialize(V,b.group.committed());
-  if(!b.sel.size)return chips.map(c=>c.text).filter(Boolean).join(' + ');
-  const u=unionOf(b.sel.values());
-  return [...chips.filter(c=>!u[c.dim]).map(c=>c.text),...Object.entries(u).map(([d,s])=>[...s].map(v=>token(V,d,v)).join(', '))].filter(Boolean).join(' + ');
+/* ---------- formula-bar editing (overlay, commit-on-Enter, active filters at bottom) ---------- */
+function scheduleUpdate(b){
+  if(updateRaf)return;
+  updateRaf=requestAnimationFrame(()=>{updateRaf=0;if(editing===b)updateBar(b)});
+}
+function flushUpdate(b){
+  if(updateRaf){cancelAnimationFrame(updateRaf);updateRaf=0;if(editing===b)updateBar(b)}
 }
 function openBar(b,{append,chip}={}){
-  if(editing&&editing!==b)closeBar(editing,false);
-  if(editing===b){$('.qf-input',b.qf)?.focus();return}
-  vocab(b);
-  const hadSel=b.sel.size>0;
-  let q=seed(b);b.sel.clear();
-  if(append!=null)q=q?q+' + '+append:append;
-  editing=b;b.override=b.override||new Map();
-  b.previewKey=b.group.snapshot(b.group.committed());
-  b.lastSuggKey='';b.idleHtml=null;
-  b.fx.classList.add('qf-editing');b.fx.classList.remove('qf-has-sel');
-  setHTML(b.qf,`<div class="qf-edit"><input class="qf-input" spellcheck="false" autocomplete="off" aria-label="Quick filter query" placeholder="Brand, parent or town — “,”/or · “+”/and/in · “!”/not · *wild* · /regex/"><div class="qf-pills" aria-live="polite"></div></div><div class="qf-readout"></div>`);
-  const input=$('.qf-input',b.qf);input.value=q;input.focus();
-  b.inputFont=getComputedStyle(input).font;
-  const g=chip!=null&&scan(q)[chip];
-  if(g)input.setSelectionRange(g.start+(q[g.start]===' '?1:0),g.end);else input.setSelectionRange(q.length,q.length);
-  // Heavy reports redraw slowly, so the preview waits for a typing pause at least as long as the last redraw.
-  input.oninput=()=>{sIdx=-1;clearTimeout(liveTimer);liveTimer=setTimeout(()=>live(b),Math.min(350,Math.max(120,b.cost||0)));suggest(b)};
-  input.onkeydown=e=>barKey(b,e);
-  input.onclick=()=>suggest(b);
-  input.onkeyup=e=>{if(['ArrowLeft','ArrowRight','Home','End'].includes(e.key))suggest(b)};
-  input.onblur=()=>setTimeout(()=>{if(editing===b&&document.activeElement!==input&&!sugg?.matches(':hover'))closeBar(b,false)},150);
-  if(append!=null){
-    b.res=compile(vocab(b),input.value,b.override);
-    drawPills(b);suggest(b);
-    liveTimer=setTimeout(()=>live(b),Math.min(350,Math.max(120,b.cost||0)));
+  if(editing&&editing!==b)closeBar(editing);
+  if(editing===b){b.input?.focus();return}
+  const V=vocab(b),committed=b.group.committed(),hadSel=b.sel.size>0;
+  let baseState=cloneState(committed),q='',selectAll=false;
+  if(chip!=null){
+    const chips=serialize(V,committed),c=chips[chip];
+    if(c){q=c.text;delete baseState[c.dim];selectAll=true}
   }else if(hadSel){
-    live(b);
-  }else{
-    b.res=compile(vocab(b),input.value,b.override);
-    b.previewKey=b.group.snapshot(b.res.state);
-    drawPills(b);suggest(b);
+    const u=unionOf(b.sel.values());
+    for(const d of Object.keys(u))delete baseState[d];
+    q=Object.entries(u).map(([d,s])=>[...s].map(v=>token(V,d,v)).join(', ')).filter(Boolean).join(' + ');
+    if(append!=null)q=q?q+' + '+append:append;
+  }else if(append!=null){
+    q=append;
   }
+  b.sel.clear();
+  editing=b;b.baseState=baseState;b.override=b.override||new Map();
+  b.lastSuggKey='';b.lastSuggStart=-1;b.lastSuggScroll=-1;b.lastPillsHtml=null;b.lastActiveHtml=null;b.lastReadoutHtml=null;b.idleHtml=null;b.idleSnap=null;b.geom=null;b.geomReady=false;
+  const nbText=$('.nb',b.fx)?.textContent||'A1';
+  b.fx.classList.add('qf-editing');b.fx.classList.remove('qf-has-sel');
+  setHTML(b.qf,`<span class="qf-nb">${esc(nbText)}</span><span class="qf-fi">ƒx</span><div class="qf-edit"><input class="qf-input" spellcheck="false" autocomplete="off" aria-label="Quick filter query" placeholder="Brand, parent or town — “,”/or · “+”/and/in · “!”/not/except · *wild* · /regex/"><div class="qf-pills" aria-live="polite"></div><div class="qf-active" hidden></div></div><div class="qf-readout"></div>`);
+  const input=b.input=$('.qf-input',b.qf);
+  b.pillsEl=$('.qf-pills',b.qf);b.activeEl=$('.qf-active',b.qf);b.readoutEl=$('.qf-readout',b.qf);
+  input.value=q;input.focus({preventScroll:true});
+  if(selectAll)input.setSelectionRange(0,q.length);else input.setSelectionRange(q.length,q.length);
+  input.oninput=()=>{sIdx=-1;scheduleUpdate(b)};
+  input.onkeydown=e=>barKey(b,e);
+  input.onclick=()=>{flushUpdate(b);suggest(b)};
+  input.onkeyup=e=>{if(['ArrowLeft','ArrowRight','Home','End'].includes(e.key)){flushUpdate(b);suggest(b)}};
+  input.onblur=()=>setTimeout(()=>{if(editing===b&&document.activeElement!==input&&!b.qf.matches(':hover')&&!sugg?.matches(':hover'))closeBar(b)},150);
+  b.activeEl.onmousedown=e=>{
+    const rm=e.target.closest('[data-base-rm]');
+    if(rm){e.preventDefault();delete b.baseState[rm.dataset.baseRm];updateBar(b);input.focus({preventScroll:true});return}
+    if(e.target.closest('[data-base-clear]')){e.preventDefault();b.baseState={};updateBar(b);input.focus({preventScroll:true});return}
+    const ed=e.target.closest('[data-base-edit]');
+    if(ed){
+      e.preventDefault();
+      const dim=ed.dataset.baseEdit,c=serialize(vocab(b),{[dim]:b.baseState[dim]})[0];
+      if(!c)return;
+      delete b.baseState[dim];
+      const cur=input.value.trim(),next=cur?cur+' + '+c.text:c.text;
+      input.value=next;
+      input.setSelectionRange(cur?cur.length+3:0,next.length);
+      updateBar(b);input.focus({preventScroll:true});
+    }
+  };
+  updateBar(b);
   paint(b);
 }
-function live(b){
-  const input=$('.qf-input',b.qf);if(!input||editing!==b)return;
-  b.res=compile(vocab(b),input.value,b.override);
-  const key=b.group.snapshot(b.res.state);
-  if(key!==b.previewKey){const t=performance.now();b.group.preview(b.res.state);b.cost=performance.now()-t;b.previewKey=key}
-  drawPills(b);suggest(b);
+function updateBar(b){
+  const input=b.input;if(!input||editing!==b)return;
+  // Phase 1 (reads only): capture layout geometry before any DOM mutation to avoid forced sync reflow.
+  const scrollLeft=input.scrollLeft;
+  if(!b.geom&&b.geomReady)barGeom(b);
+  // Phase 2 (compute) + Phase 3 (writes): compile, update pills/active/readout, then update suggestions.
+  const V=vocab(b),q=input.value,scanned=scan(q);
+  b.res=compile(V,q,b.override,scanned);
+  b.merged=mergeLayeredState(V,b.baseState,b.res);
+  const layoutChanged=drawPills(b);
+  if(q.trim())suggest(b,scanned,scrollLeft);else hideSuggest();
+  if(layoutChanged||!b.geomReady){
+    b.geomReady=true;
+    requestAnimationFrame(()=>{if(editing===b){b.geom=null;if(sugg&&!sugg.hidden)sugg.style.top=(barGeom(b).qfBottom+4)+'px'}});
+  }
 }
 function zeroHint(b,state){
   const V=vocab(b);let best=null;
@@ -633,7 +821,9 @@ function zeroHint(b,state){
   return best?` Removing ${esc(dimLabel(V,best.d))} gives ${best.n.toLocaleString('en-US')}.`:'';
 }
 function drawPills(b){
-  const V=vocab(b),res=b.res,el=$('.qf-pills',b.qf);if(!el)return;
+  const V=vocab(b),res=b.res,merged=b.merged,el=b.pillsEl,actEl=b.activeEl,roEl=b.readoutEl;
+  if(!el)return;
+  const hasTyped=res.groups.some(g=>g.parts.length);
   let h='';
   res.groups.forEach(g=>{
     if(!g.parts.length)return;
@@ -650,24 +840,45 @@ function drawPills(b){
     }).join('<span class="qf-op">or</span>');
   });
   for(const hint of res.hints)h+=`<span class="qf-hint">⚠ ${esc(hint.text)} ${kbd('Tab')} <button type="button" data-fix>${hint.type==='onedim'?'use “,” instead':'split with “+”'}</button></span>`;
-  const n=count(b,res.state),total=sourceRows(b).length;
-  if(!n&&!res.errors.length&&res.groups.some(g=>g.parts.length))h+=`<span class="qf-hint">No ${esc(b.noun)} match.${zeroHint(b,res.state)}</span>`;
-  if(!res.groups.some(g=>g.parts.length))h+=`<span class="qf-tip">Type names, <code>or</code>/<code>and</code>/<code>in</code>/<code>except</code>, <code>*</code> wildcards, or <code>/regex/</code> · ${kbd('Enter')} apply · ${kbd('Esc')} cancel</span>`;
-  setHTML(el,h);
-  const fix=$('[data-fix]',el);if(fix)fix.onmousedown=e=>{e.preventDefault();applyFix(b)};
-  setHTML($('.qf-readout',b.qf),`<b>${n.toLocaleString('en-US')}</b> of ${total.toLocaleString('en-US')} ${esc(b.noun)}<small>live preview</small>`);
+  const n=count(b,merged.state),total=V.rowCount;
+  if(!n&&!res.errors.length&&(hasTyped||Object.keys(merged.state).length))h+=`<span class="qf-hint">No ${esc(b.noun)} match.${zeroHint(b,merged.state)}</span>`;
+  if(!hasTyped&&!res.hints.length)h+=`<span class="qf-tip">Type names, <code>or</code>/<code>and</code>/<code>in</code>/<code>except</code>, <code>*</code> wildcards, or <code>/regex/</code> · ${kbd('Enter')} apply · ${kbd('Esc')} cancel</span>`;
+  let layoutChanged=false;
+  if(b.lastPillsHtml!==h){
+    b.lastPillsHtml=h;setHTML(el,h);layoutChanged=true;
+    const fix=$('[data-fix]',el);if(fix)fix.onmousedown=e=>{e.preventDefault();applyFix(b)};
+  }
+  const activeChips=serialize(V,b.baseState);
+  let ah='';
+  if(activeChips.length){
+    ah=`<span class="qf-active-lbl">Active</span>`+activeChips.map(c=>{
+      const eff=merged.effects[c.dim];
+      const effCls=eff==='replaced'?' is-replaced':eff==='narrowed'?' is-narrowed':'';
+      const effTip=eff==='replaced'?' — replaced by query above':eff==='narrowed'?' — narrowed by exclusion above':' — click to edit';
+      return `<span class="qf-chip${c.neg?' neg':''}${effCls}" data-base-edit="${esc(c.dim)}" title="${esc(c.title+effTip)}">${esc(c.label)}<button type="button" data-base-rm="${esc(c.dim)}" aria-label="Remove ${esc(c.label)}">×</button></span>`;
+    }).join('')+`<button type="button" class="qf-chip qf-clear" data-base-clear title="Clear active filters">Clear</button>`;
+  }
+  if(b.lastActiveHtml!==ah){
+    b.lastActiveHtml=ah;
+    actEl.hidden=!ah;
+    setHTML(actEl,ah);
+    layoutChanged=true;
+  }
+  const rh=`<b>${n.toLocaleString('en-US')}</b> of ${total.toLocaleString('en-US')} ${esc(b.noun)}<small>${kbd('Enter')} to apply</small>`;
+  if(b.lastReadoutHtml!==rh){b.lastReadoutHtml=rh;setHTML(roEl,rh)}
+  return layoutChanged;
 }
 function applyFix(b){
   const hint=b.res?.hints[0];if(!hint)return false;
-  const input=$('.qf-input',b.qf);
+  const input=b.input;
   input.value=hint.type==='onedim'?mergeFix(input.value,hint.first,hint.second):splitFix(vocab(b),input.value,hint.group,b.override);
-  input.setSelectionRange(input.value.length,input.value.length);live(b);
+  input.setSelectionRange(input.value.length,input.value.length);updateBar(b);
   toast(hint.type==='onedim'?'Changed “+” to “,” — either value now matches':'Split into separate “+” groups');
   return true;
 }
-function partAtCaret(input){
-  const pos=input.selectionStart;
-  for(const g of scan(input.value)){
+function partAtCaret(input,scanned){
+  const pos=input.selectionStart,groups=scanned||scan(input.value);
+  for(const g of groups){
     for(const p of g.parts)if(pos>=p.start&&pos<=p.end)return {p,g};
   }
   return null;
@@ -682,70 +893,104 @@ function groupForceBefore(V,g,target){
   return force;
 }
 function cycleField(b){
-  const input=$('.qf-input',b.qf),hit=partAtCaret(input),V=vocab(b);
+  const input=b.input,hit=partAtCaret(input),V=vocab(b);
   const r=hit&&resolve(V,hit.p.raw,b.override,groupForceBefore(V,hit.g,hit.p));
   if(!r||(r.kind!=='fuzzy'&&r.kind!=='pattern')){toast('Tab switches the field of a typed word or pattern; this one is exact');return}
   const options=[r.dim,...Object.keys(r.others)];if(options.length<2){toast('“'+r.word+'” only matches '+dimLabel(V,r.dim));return}
   const next=options.length>1?options[1]:r.dim;
   // Keep cycling in field order: the current choice moves to the back.
   const order=V.order.filter(d=>options.includes(d)),to=order[(order.indexOf(r.dim)+1)%order.length]||next;
-  b.override.set(r.key||norm(r.word),to);live(b);toast('“'+r.word+'” now means '+dimLabel(V,to));
+  b.override.set(r.key||norm(r.word),to);updateBar(b);toast('“'+r.word+'” now means '+dimLabel(V,to));
 }
-function closeBar(b,keepPreview){
-  clearTimeout(liveTimer);editing=null;hideSuggest();b.previewKey=null;
+function closeBar(b){
+  if(updateRaf){cancelAnimationFrame(updateRaf);updateRaf=0}
+  editing=null;hideSuggest();b.baseState=null;b.input=null;b.pillsEl=null;b.activeEl=null;b.readoutEl=null;b.geom=null;b.geomReady=false;
   b.fx.classList.remove('qf-editing');
-  if(!keepPreview)b.group.endPreview();
   drawIdle(b);
 }
 function commitBar(b){
-  const input=$('.qf-input',b.qf);const V=vocab(b),res=compile(V,input.value,b.override);
+  flushUpdate(b);
+  const input=b.input,V=vocab(b);
+  const res=b.res||compile(V,input.value,b.override);
   if(res.errors.length){toast(res.errors[0].label+(res.errors[0].detail?' — '+res.errors[0].detail:''));return}
-  if(res.empty.length){toast('Nothing is left for '+res.empty.map(d=>dimLabel(V,d)).join(', ')+' — change the query');return}
+  const merged=b.merged||mergeLayeredState(V,b.baseState,res);
+  if(merged.empty.length){toast('Nothing is left for '+merged.empty.map(d=>dimLabel(V,d)).join(', ')+' — change the query');return}
   const fly=$$('.qf-pill:not(.err)',b.qf).slice(0,8).map(el=>({rect:el.getBoundingClientRect(),label:el.textContent.replace(/\s*⇥.*$/,''),neg:el.classList.contains('neg')}));
-  closeBar(b,true);
-  if(!commit(b,res.state,'Applied: '+(serialize(V,res.state).map(c=>c.label).join(' · ')||'no filters'),{fly}))drawIdle(b);
+  closeBar(b);
+  if(!commit(b,merged.state,'Applied: '+(serialize(V,merged.state).map(c=>c.label).join(' · ')||'no filters'),{fly}))drawIdle(b);
   focusSheet(b);
 }
 function barKey(b,e){
-  if(e.key==='ArrowDown'&&items.length){e.preventDefault();sIdx=Math.min(items.length-1,sIdx+1);suggest(b);return}
-  if(e.key==='ArrowUp'&&items.length){e.preventDefault();sIdx=Math.max(-1,sIdx-1);suggest(b);return}
-  if(e.key==='Enter'){e.preventDefault();if(sIdx>=0&&sugg&&!sugg.hidden){pick(b,sIdx);return}clearTimeout(liveTimer);commitBar(b);return}
-  if(e.key==='Escape'){e.preventDefault();e.stopPropagation();if(sIdx>=0){sIdx=-1;suggest(b);return}closeBar(b,false);focusSheet(b);toast('Cancelled — filters restored');return}
-  if(e.key==='Tab'){e.preventDefault();clearTimeout(liveTimer);live(b);if(applyFix(b))return;cycleField(b)}
+  if(e.key==='ArrowDown'){flushUpdate(b);if(items.length){e.preventDefault();moveSuggest(Math.min(items.length-1,sIdx+1));return}}
+  if(e.key==='ArrowUp'){flushUpdate(b);if(items.length){e.preventDefault();moveSuggest(Math.max(-1,sIdx-1));return}}
+  if(e.key==='Enter'){e.preventDefault();flushUpdate(b);if(sIdx>=0&&sugg&&!sugg.hidden){pick(b,sIdx);return}commitBar(b);return}
+  if(e.key==='Escape'){e.preventDefault();e.stopPropagation();if(sIdx>=0){moveSuggest(-1);return}closeBar(b);focusSheet(b);toast('Cancelled');return}
+  if(e.key==='Tab'){e.preventDefault();flushUpdate(b);if(applyFix(b))return;cycleField(b)}
 }
 
-/* ---------- suggestions ---------- */
-function hideSuggest(){if(sugg)sugg.hidden=true;items=[];sIdx=-1;if(editing)editing.lastSuggKey=''}
-function suggest(b){
-  const input=$('.qf-input',b.qf);if(!input||editing!==b){hideSuggest();return}
-  const V=vocab(b),hit=partAtCaret(input);
+/* ---------- suggestions (cache-first, zero-rebuild ↑/↓ highlight, cached geometry) ---------- */
+function hideSuggest(){if(sugg)sugg.hidden=true;items=[];suggEls=[];suggEnterHint=null;sIdx=-1;if(editing)editing.lastSuggKey=''}
+function moveSuggest(nextIdx){
+  if(nextIdx===sIdx)return;
+  if(sIdx>=0&&suggEls[sIdx])suggEls[sIdx].classList.remove('on');
+  sIdx=nextIdx;
+  if(sIdx>=0&&suggEls[sIdx]){suggEls[sIdx].classList.add('on');suggEls[sIdx].scrollIntoView({block:'nearest'})}
+  if(suggEnterHint)suggEnterHint.textContent=sIdx>=0?' use pick':' apply';
+}
+function barGeom(b){
+  if(!b.geom){
+    const ir=b.input.getBoundingClientRect(),qr=b.qf.getBoundingClientRect();
+    b.geom={inputLeft:ir.left,qfBottom:qr.bottom};
+    if(!b.inputFont)b.inputFont=getComputedStyle(b.input).font;
+  }
+  return b.geom;
+}
+function positionSuggest(b,p,forceTop,scrollLeftArg){
+  const input=b.input,scrollLeft=scrollLeftArg!=null?scrollLeftArg:input.scrollLeft,g=barGeom(b);
+  if(forceTop||p.start!==b.lastSuggStart||scrollLeft!==b.lastSuggScroll){
+    b.lastSuggStart=p.start;b.lastSuggScroll=scrollLeft;
+    if(!measureCtx)measureCtx=document.createElement('canvas').getContext('2d');
+    measureCtx.font=b.inputFont;
+    const x=g.inputLeft+(p.start?measureCtx.measureText(input.value.slice(0,p.start)).width:0)-scrollLeft;
+    sugg.style.left=Math.max(8,Math.min(x,innerWidth-448))+'px';
+    sugg.style.top=(g.qfBottom+4)+'px';
+  }
+}
+function suggest(b,scanned,scrollLeftArg){
+  const input=b.input;if(!input||editing!==b){hideSuggest();return}
+  const V=vocab(b),hit=partAtCaret(input,scanned);
   if(!hit){hideSuggest();return}
   const {p,g}=hit,P=parsePartPrefix(V,p.raw);
   if(!P||!P.core){hideSuggest();return}
   const force=P.force||groupForceBefore(V,g,p);
   const dims=force?[force]:V.order;
   const pat=buildPatternSpec(P.core,P.verb);
-  let found,modeTag='',skCore=P.core;
+  let skCore='',modeTag='',searchKind='fuzzy',searchArg='';
   if(pat){
     if(pat.empty){hideSuggest();return}
     if(pat.mode==='regex'){
       if(pat.parsed.empty||pat.parsed.error){hideSuggest();return}
-      found=patternMatch(V,rawVal=>pat.parsed.rx.test(rawVal),dims);
-      modeTag=' · regex';skCore='re:'+pat.parsed.display;
+      searchKind='regex';searchArg=pat.parsed;modeTag=' · regex';skCore='re:'+pat.parsed.display;
     }else if(pat.mode==='wildcard'){
-      found=patternMatch(V,rawVal=>globMatch(pat.glob,rawVal),dims);
-      modeTag=' · pattern';skCore='gl:'+pat.glob;
+      searchKind='glob';searchArg=pat.glob;modeTag=' · pattern';skCore='gl:'+pat.glob;
     }else{
       const raw=pat.exact;if(!compact(raw)){hideSuggest();return}
-      found=fuzzy(V,raw,dims);skCore='ex:'+raw;
+      searchKind='fuzzy';searchArg=raw;skCore='ex:'+raw;
     }
   }else{
     const raw=P.core.replace(/^"|"$/g,'');
     if(!compact(raw)){hideSuggest();return}
-    found=fuzzy(V,raw,dims);skCore=raw;
+    searchKind='fuzzy';searchArg=raw;skCore=raw;
   }
-  const sk=skCore+'|'+dims.join(',')+'|'+sIdx+'|'+p.start;
-  if(sugg&&!sugg.hidden&&b.lastSuggKey===sk)return;
+  const sk=skCore+'|'+dims.join(',')+'|'+p.start+'|'+(P.neg?1:0);
+  if(sugg&&!sugg.hidden&&b.lastSuggKey===sk){
+    positionSuggest(b,p,!b.geom,scrollLeftArg);
+    return;
+  }
+  let found;
+  if(searchKind==='regex')found=patternMatch(V,rawVal=>searchArg.rx.test(rawVal),dims);
+  else if(searchKind==='glob')found=patternMatch(V,compileGlob(searchArg),dims);
+  else found=fuzzy(V,searchArg,dims);
   b.lastSuggKey=sk;items=[];
   let h='';
   for(const d of dims){
@@ -755,26 +1000,24 @@ function suggest(b){
       h+=`<div class="qf-sg-i${items.length-1===sIdx?' on':''}" data-i="${items.length-1}"><span>${esc(e.name)}${d==='parent'&&e.name!==e.value?` <small>${esc(e.value)}</small>`:''}</span><small>${e.weight.toLocaleString('en-US')} ${esc(b.noun)}</small></div>`}
   }
   if(!items.length){hideSuggest();return}
-  h+=`<div class="qf-sg-f"><span>${kbd('↑')}${kbd('↓')} pick</span><span>${kbd('Enter')} ${sIdx>=0?'use pick':'apply'}</span><span>${kbd('Tab')} switch field</span><span>${kbd('Esc')} cancel</span></div>`;
-  if(!sugg){sugg=document.createElement('div');sugg.className='qf-sugg';sugg.setAttribute('role','listbox')}
+  h+=`<div class="qf-sg-f"><span>${kbd('↑')}${kbd('↓')} pick</span><span>${kbd('Enter')}<span data-sg-enter>${sIdx>=0?' use pick':' apply'}</span></span><span>${kbd('Tab')} switch field</span><span>${kbd('Esc')} cancel</span></div>`;
+  if(!sugg){
+    sugg=document.createElement('div');sugg.className='qf-sugg';sugg.setAttribute('role','listbox');
+    sugg.onmousedown=e=>{const row=e.target.closest('.qf-sg-i');if(row&&editing){e.preventDefault();pick(editing,+row.dataset.i)}};
+  }
   const layer=modal()||document.body;if(sugg.parentNode!==layer)layer.append(sugg);
-  // Read layout geometry before mutating the suggestion popup to avoid forced sync layout thrashing.
-  const rect=input.getBoundingClientRect(),fxRect=b.fx.getBoundingClientRect(),scrollLeft=input.scrollLeft;
-  if(!measureCtx)measureCtx=document.createElement('canvas').getContext('2d');
-  measureCtx.font=b.inputFont||(b.inputFont=getComputedStyle(input).font);
-  const x=rect.left+measureCtx.measureText(input.value.slice(0,p.start)).width-scrollLeft;
   setHTML(sugg,h);sugg.hidden=false;
-  $$('.qf-sg-i',sugg).forEach(el=>el.onmousedown=e=>{e.preventDefault();pick(b,+el.dataset.i)});
-  if(sIdx>=0)$('.qf-sg-i.on',sugg)?.scrollIntoView({block:'nearest'});
-  const suggW=440;
-  sugg.style.left=Math.max(8,Math.min(x,innerWidth-suggW-8))+'px';sugg.style.top=(fxRect.bottom+4)+'px';
+  suggEls=$$('.qf-sg-i',sugg);
+  suggEnterHint=$('[data-sg-enter]',sugg);
+  if(sIdx>=0&&suggEls[sIdx])suggEls[sIdx].scrollIntoView({block:'nearest'});
+  positionSuggest(b,p,true,scrollLeftArg);
 }
 function pick(b,i){
-  const it=items[i];if(!it)return;const input=$('.qf-input',b.qf),p=it.p,V=vocab(b);
+  const it=items[i];if(!it)return;const input=b.input,p=it.p,V=vocab(b);
   const lead=p.raw.match(/^\s*/)[0],tail=p.raw.match(/\s*$/)[0],neg=it.neg?'!':'';
   const t=lead+neg+token(V,it.d,it.v)+tail;
   input.value=input.value.slice(0,p.start)+t+input.value.slice(p.end);
-  const pos=p.start+t.length;input.setSelectionRange(pos,pos);sIdx=-1;live(b);
+  const pos=p.start+t.length;input.setSelectionRange(pos,pos);sIdx=-1;updateBar(b);
 }
 
 /* ---------- mouse ---------- */
@@ -787,7 +1030,7 @@ function onClick(b,e){
   if(e.target.closest('button,a,input,select,summary,[role="button"]'))return;
   const td=e.target.closest('td');if(!td||td.parentNode.parentNode!==b.T.tBodies[0]||td.classList.contains('empty'))return;
   const r=td.parentNode.sectionRowIndex,c=td.cellIndex-1,mod=isMac?e.metaKey:e.ctrlKey||e.metaKey;
-  if(editing===b)closeBar(b,false);
+  if(editing===b)closeBar(b);
   if(td.classList.contains('rn')){e.stopPropagation();if(!mod)b.sel.clear();toggle(b,r,-1,false);b.anchor={r,c:-1};focusSheet(b);drawIdle(b);return}
   if(mod||e.altKey){e.stopPropagation();e.preventDefault();toggle(b,r,c,e.altKey);b.anchor={r,c};focusSheet(b);drawIdle(b);return}
   if(e.shiftKey&&b.anchor){e.stopPropagation();e.preventDefault();range(b,b.anchor,{r,c});focusSheet(b);drawIdle(b);return}
@@ -859,7 +1102,7 @@ function steps(b){
   if(!nlQuery&&bPref&&hasMatch(`brands starting with ${bPref}`))nlQuery=`brands starting with ${bPref}`;
 
   // Build a live wildcard/regex query guaranteed to match multiple items in this report.
-  let patQuery='',patExpect='Matches every value fitting the pattern (shown with re) and applies exclusions live.';
+  let patQuery='',patExpect='Matches every value fitting the pattern (shown with re) and applies exclusions on Enter.';
   const sizes=[...new Set(listOf('parent').flatMap(e=>(e.name.match(/\b\d+(?:ml|g)\b/gi)||[]).map(s=>s.toLowerCase())))];
   if(sizes.length>=2){
     const cand=`sku:/(${sizes[0]}|${sizes[1]})/`+(bt.includes('town')&&t1?` except ${frag(t1)}`:'');
@@ -876,10 +1119,11 @@ function steps(b){
   if(!patQuery&&bPref&&hasMatch(`brand:${bPref}*`))patQuery=`brand:${bPref}*`;
 
   return [
-    {t:'Type a filter',d:`Press ${kbd('/')} (or click the formula bar) and type. Use <code>,</code>/<code>or</code>, <code>+</code>/<code>and</code>/<code>in</code>, and <code>!</code>/<code>not</code>/<code>except</code>. The table filters live; ${kbd('Enter')} applies, ${kbd('Esc')} restores.`,reel:'type',q:ex,e:'Pills name each match (Brand ▾ = several brands). On Enter, chips fly into the dropdowns above the table.'},
+    {t:'Type a filter',d:`Press ${kbd('/')} (or click the formula bar) and type. Use <code>,</code>/<code>or</code>, <code>+</code>/<code>and</code>/<code>in</code>, and <code>!</code>/<code>not</code>/<code>except</code>. Pills and row count update instantly as you type; the table updates once on ${kbd('Enter')}, and ${kbd('Esc')} cancels cleanly.`,reel:'type',q:ex,e:'Pills name each match (Brand ▾ = several brands). On Enter, chips fly into the dropdowns above the table.'},
+    {t:'Build on active filters',d:`Already-applied filters stay in the <b>ACTIVE</b> strip at the bottom of the pane so your input starts clean. Typing a new field adds to them (AND), an exclusion narrows the same field, and a positive value replaces it. Click <code>×</code> to drop an active chip or click the chip to edit its text.`,reel:'layered',e:'Existing filters stay visible at the bottom without getting in the way of typing.'},
     patQuery&&{t:'Select many items with wildcards or regex',d:'Use <code>*</code> (any chars), <code>?</code> (one char), <code>^</code>/<code>$</code> anchors, or <code>/regex/</code> with plain-English exclusions like <code>except</code>. Click any demo to pause or play.',reel:'regex-nl',q:patQuery,e:patExpect},
-    nlQuery&&{t:'Filter in plain English',d:'Write natural connectors and phrases: <code>or</code>, <code>and</code>, <code>in</code>, <code>not</code>/<code>except</code>/<code>without</code>, mid-query <code>-term</code> (<code>jfb -soap</code>), or <code>brands starting with …</code>, <code>skus ending with …</code>, <code>skus containing …</code>.',reel:'plain-nl',q:nlQuery,e:'Plain-English phrases and exclusions compile to the exact same dropdown chips and live row count.'},
-    bt.includes('town')&&t1&&{t:'Exclude and fix typos',d:'Exclude with <code>!</code>, <code>-</code> (leading or space-prefixed mid-query; <code>BPCNO-LP</code> stays intact), or <code>not</code>/<code>except</code>. A one-letter typo still matches (shown with ~).',reel:'typo',q:[frag(b1),'!'+typo(frag(t1))].filter(Boolean).join(' + '),e:`Keeps ${esc(b1?.name||'')}, excludes ${esc(t1.name)}.`},
+    nlQuery&&{t:'Filter in plain English',d:'Write natural connectors and phrases: <code>or</code>, <code>and</code>, <code>in</code>, <code>not</code>/<code>except</code>/<code>without</code>/<code>excluding</code>, mid-query <code>!term</code> (<code>jfb !soap</code>), or <code>brands starting with …</code>, <code>skus ending with …</code>, <code>skus containing …</code>.',reel:'plain-nl',q:nlQuery,e:'Plain-English phrases and exclusions compile to the exact same dropdown chips and instant row count.'},
+    bt.includes('town')&&t1&&{t:'Exclude and fix typos',d:'Exclude with <code>!</code> (leading or space-prefixed mid-query, e.g. <code>jfb !soap</code>), <code>not</code>, <code>except</code>, <code>without</code>, or <code>excluding</code>. Hyphens are always literal so names like <code>BPCNO-LP</code> never conflict. A one-letter typo still matches (shown with ~).',reel:'typo',q:[frag(b1),'!'+typo(frag(t1))].filter(Boolean).join(' + '),e:`Keeps ${esc(b1?.name||'')}, excludes ${esc(t1.name)}.`},
     b1&&b2&&{t:'An impossible AND gets a one-key fix',d:'A row has one brand, so “+” or “and” between two brands never matches.',reel:'fix',q:`"${b1.label}" + "${b2.label}"`,fixHint:true,e:`Warning and 0 rows. Press ${kbd('Tab')}: the + becomes a comma and rows come back.`},
     {t:'A word or pattern in two fields',d:`When a word or pattern matches several fields the pill shows ⇥ with the alternatives. Put the caret on it and press ${kbd('Tab')} to switch field, or write <code>town:</code>, <code>brand:</code>, <code>sku:</code>${bt.includes('category')?', <code>cat:</code>':''}${bt.includes('mitigation')?', <code>mit:</code>':''} in front (applies across <code>,</code>/<code>or</code> in that group).`,reel:'field',q:bt.includes('town')&&t2?'town:'+frag(t2).slice(0,3):'',e:'The field prefix limits the word or pattern to that field.'},
     {t:'Select cells, then one key',d:`${kbd(MOD)}+click two or three names. The bar previews “Keep … → N” and other rows dim. Tap ${kbd('F')} to keep them. <b>Hold</b> ${kbd('F')} to peek and release to go back. Tap ${kbd('F')} again to flip between filtered and everything.`,reel:'cells',e:'Chips fly from the cells to the dropdowns.'},
@@ -908,23 +1152,49 @@ const REEL_SCENES={
     frame(u){
       const p1='bpcno, bbel',p2=' + bhairob';
       if(u<.07)return {cam:'scale(1) translate(0,0)',line:rIdle(),cnt:'400',sub:'batches',hud:`${kbd('/')} open quick filter`};
-      if(u<.11)return {cam:'scale(1.13) translate(12px,5px)',ed:1,line:rLine(''),cnt:'400',sub:'live',hud:`${kbd('/')} opened formula bar`,tap:1};
+      if(u<.11)return {cam:'scale(1.13) translate(12px,5px)',ed:1,line:rLine(''),cnt:'400',sub:'Enter',hud:`${kbd('/')} opened formula bar`,tap:1};
       if(u<.39){
         const t=reelType(p1,(u-.11)/.25),ok1=t.length>=5,ok2=t.length===p1.length;
         const pills=(ok1?rPill('<em>Brand ▾:</em> bpcno → 2'):'')+(ok2?rOp('or')+rPill('<em>Brand:</em> BBEL-PO-R'):'');
-        return {cam:'scale(1.13) translate(12px,5px)',ed:1,line:rLine(t),pills,cnt:ok2?'312':ok1?'272':'400',sub:'live',
-          dd:{brand:ok1?'Multiple items':null},rows:[0,0,ok1&&!ok2?'out':0,ok1?'out':0],hud:`<code>,</code> means OR within Brand`};
+        return {cam:'scale(1.13) translate(12px,5px)',ed:1,line:rLine(t),pills,cnt:ok2?'312':ok1?'272':'400',sub:'Enter',
+          hud:`<code>,</code> means OR within Brand`};
       }
       if(u<.62){
         const t=p1+reelType(p2,(u-.39)/.20),ok3=t.length>=p1.length+p2.length-1;
         const pills=rPill('<em>Brand ▾:</em> bpcno → 2')+rOp('or')+rPill('<em>Brand:</em> BBEL-PO-R')+(ok3?rOp('AND')+rPill('<em>Town:</em> Bhairob'):'');
-        return {cam:'scale(1.13) translate(-4px,5px)',ed:1,line:rLine(t),pills,cnt:ok3?'18':'312',sub:'live',
-          dd:{brand:'Multiple items',town:ok3?'Bhairob':null},rows:[0,ok3?'out':0,0,'out'],hud:`<code>+</code> narrows by Town`};
+        return {cam:'scale(1.13) translate(-4px,5px)',ed:1,line:rLine(t),pills,cnt:ok3?'18':'312',sub:'Enter',
+          hud:`<code>+</code> narrows by Town · count updates live`};
       }
       const enter=u<.72;
       return {cam:'scale(1) translate(0,0)',pills:rPill('Brand: BPCNO-LP +2 ×')+rPill('Town: Bhairob ×'),cnt:'18',sub:'of 400',
         dd:{brand:'Multiple items',town:'Bhairob'},pulse:enter?['brand','town']:[],rows:[0,'out',0,'out'],
-        hud:enter?`${kbd('Enter')} applied to dropdowns`:`<b>18</b> of 400 batches · dropdowns synced`,tap:enter};
+        hud:enter?`${kbd('Enter')} applied to table & dropdowns`:`<b>18</b> of 400 batches · dropdowns synced`,tap:enter};
+    },
+  },
+  layered:{
+    dur:4950,
+    rows:[
+      ['Bhairob','BPCNO-LP','PCNO 220TK 84X190ML'],
+      ['Narshingdi','BPCNO-LP','PCNO 220TK 84X190ML'],
+      ['Sylhet','BPCNO-LP','PCNO 220TK 84X190ML'],
+      ['Bhairob','BBEL-PO-R','BELI 130TK 144X100ML'],
+    ],
+    frame(u){
+      const q='bhairob';
+      if(u<.12)return {cam:'scale(1) translate(0,0)',pills:rPill('Brand: BPCNO-LP ×'),cnt:'221',sub:'of 400',
+        dd:{brand:'BPCNO-LP'},rows:[0,0,0,'out'],hud:`already filtered to <b>BPCNO-LP</b>`};
+      if(u<.24)return {cam:'scale(1.12) translate(10px,4px)',ed:1,line:rLine(''),active:`<em>ACTIVE</em>`+rPill('Brand: BPCNO-LP ×'),
+        cnt:'221',sub:'Enter',dd:{brand:'BPCNO-LP'},rows:[0,0,0,'out'],hud:`${kbd('/')} opens clean · active filter at bottom`,tap:u<.18};
+      if(u<.62){
+        const t=reelType(q,(u-.24)/.28),ok=t.length>=4;
+        return {cam:'scale(1.12) translate(10px,4px)',ed:1,line:rLine(t),pills:ok?rPill('<em>Town:</em> Bhairob'):'',
+          active:`<em>ACTIVE</em>`+rPill('Brand: BPCNO-LP ×'),cnt:ok?'14':'221',sub:'Enter',
+          dd:{brand:'BPCNO-LP'},rows:[0,0,0,'out'],hud:`type <code>bhairob</code> directly — no prefix needed`};
+      }
+      const enter=u<.73;
+      return {cam:'scale(1) translate(0,0)',pills:rPill('Brand: BPCNO-LP ×')+rPill('Town: Bhairob ×'),cnt:'14',sub:'of 400',
+        dd:{brand:'BPCNO-LP',town:'Bhairob'},pulse:enter?['town']:[],rows:[0,'out','out','out'],
+        hud:enter?`${kbd('Enter')} combined with active filter`:`<b>14</b> of 400 batches · both filters active`,tap:enter};
     },
   },
   'regex-nl':{
@@ -940,22 +1210,21 @@ const REEL_SCENES={
     frame(u){
       const p1='sku:/(100|200)ml/',p2=' except sylhet';
       if(u<.07)return {cam:'scale(1) translate(0,0)',line:rIdle(),cnt:'400',sub:'batches',hud:`${kbd('/')} open quick filter`};
-      if(u<.11)return {cam:'scale(1.13) translate(12px,5px)',ed:1,line:rLine(''),cnt:'400',sub:'live',hud:`${kbd('/')} opened formula bar`,tap:1};
+      if(u<.11)return {cam:'scale(1.13) translate(12px,5px)',ed:1,line:rLine(''),cnt:'400',sub:'Enter',hud:`${kbd('/')} opened formula bar`,tap:1};
       if(u<.31){
         const t=reelType(p1,(u-.11)/.19),ok=t.length===p1.length;
         return {cam:'scale(1.13) translate(12px,5px)',ed:1,line:rLine(t),pills:ok?rPill('<em>Parent SKU ▾:</em> /(100|200)ml/ → 2 <em>re</em>'):'',
-          sugg:ok,cnt:ok?'92':'400',sub:'live',dd:{parent:ok?'Multiple items':null},rows:[ok?'out':0,0,0,0],hud:`typing regex <code>/(100|200)ml/</code>`};
+          sugg:ok,cnt:ok?'92':'400',sub:'Enter',hud:`typing regex <code>/(100|200)ml/</code>`};
       }
       if(u<.42){
         return {cam:'scale(1.13) translate(12px,5px)',ed:1,line:rLine(p1),pills:rPill('<em>Parent SKU ▾:</em> /(100|200)ml/ → 2 <em>re</em>'),
-          sugg:1,cnt:'92',sub:'live',dd:{parent:'Multiple items'},rows:['out',0,0,0],hud:`matches <b>2</b> Parent SKUs live`};
+          sugg:1,cnt:'92',sub:'Enter',hud:`matches <b>2</b> Parent SKUs · 92 batches`};
       }
       if(u<.60){
         const t=p1+reelType(p2,(u-.42)/.16),ok2=t.length>=p1.length+p2.length-1;
         return {cam:'scale(1.13) translate(-5px,5px)',ed:1,line:rLine(t),
           pills:rPill('<em>Parent SKU ▾:</em> /(100|200)ml/ → 2 <em>re</em>')+(ok2?rOp('AND')+rPill('NOT <em>Town:</em> Sylhet',1):''),
-          cnt:ok2?'90':'92',sub:'live',dd:{parent:'Multiple items',town:ok2?'Multiple items':null},rows:['out',0,ok2?'cut':0,0],
-          hud:`plain English <code>except sylhet</code>`};
+          cnt:ok2?'90':'92',sub:'Enter',hud:`plain English <code>except sylhet</code>`};
       }
       const enter=u<.70;
       return {cam:'scale(1) translate(0,0)',pills:rPill('Parent SKU: BELI 230TK 96X200ML +1 ×')+rPill('Not Town: Sylhet ×',1),
@@ -974,18 +1243,17 @@ const REEL_SCENES={
     frame(u){
       const p1='brands starting with bpc',p2=' except bpcno-sp';
       if(u<.07)return {cam:'scale(1) translate(0,0)',line:rIdle(),cnt:'400',sub:'batches',hud:`${kbd('/')} open quick filter`};
-      if(u<.11)return {cam:'scale(1.13) translate(12px,5px)',ed:1,line:rLine(''),cnt:'400',sub:'live',hud:`${kbd('/')} opened formula bar`,tap:1};
+      if(u<.11)return {cam:'scale(1.13) translate(12px,5px)',ed:1,line:rLine(''),cnt:'400',sub:'Enter',hud:`${kbd('/')} opened formula bar`,tap:1};
       if(u<.38){
         const t=reelType(p1,(u-.11)/.25),ok=t.length===p1.length;
         return {cam:'scale(1.13) translate(12px,5px)',ed:1,line:rLine(t),pills:ok?rPill('<em>Brand ▾:</em> ^bpc → 2'):'',
-          cnt:ok?'272':'400',sub:'live',dd:{brand:ok?'Multiple items':null},rows:[0,0,0,ok?'out':0],hud:`plain-English prefix match`};
+          cnt:ok?'272':'400',sub:'Enter',hud:`plain-English prefix match`};
       }
       if(u<.62){
         const t=p1+reelType(p2,(u-.38)/.21),ok2=t.length>=p1.length+p2.length-1;
         return {cam:'scale(1.13) translate(-6px,5px)',ed:1,line:rLine(t),
           pills:rPill('<em>Brand ▾:</em> ^bpc → 2')+(ok2?rOp('AND')+rPill('NOT <em>Brand:</em> BPCNO-SP',1):''),
-          cnt:ok2?'221':'272',sub:'live',dd:{brand:ok2?'BPCNO-LP':'Multiple items'},rows:[0,ok2?'cut':0,0,'out'],
-          hud:`<code>except</code> removes one brand`};
+          cnt:ok2?'221':'272',sub:'Enter',hud:`<code>except</code> removes one brand`};
       }
       const enter=u<.72;
       return {cam:'scale(1) translate(0,0)',pills:rPill('Brand: BPCNO-LP ×'),cnt:'221',sub:'of 400',
@@ -1002,20 +1270,19 @@ const REEL_SCENES={
       ['Bhairob','BBEL-PO-R','BELI 130TK 144X100ML'],
     ],
     frame(u){
-      const p1='bpcno',p2=' -bhiarob';
+      const p1='bpcno',p2=' !bhiarob';
       if(u<.07)return {cam:'scale(1) translate(0,0)',line:rIdle(),cnt:'400',sub:'batches',hud:`${kbd('/')} open quick filter`};
-      if(u<.11)return {cam:'scale(1.13) translate(12px,5px)',ed:1,line:rLine(''),cnt:'400',sub:'live',hud:`${kbd('/')} opened formula bar`,tap:1};
+      if(u<.11)return {cam:'scale(1.13) translate(12px,5px)',ed:1,line:rLine(''),cnt:'400',sub:'Enter',hud:`${kbd('/')} opened formula bar`,tap:1};
       if(u<.28){
         const t=reelType(p1,(u-.11)/.15),ok=t.length===p1.length;
         return {cam:'scale(1.13) translate(12px,5px)',ed:1,line:rLine(t),pills:ok?rPill('<em>Brand ▾:</em> bpcno → 2'):'',
-          cnt:ok?'272':'400',sub:'live',dd:{brand:ok?'Multiple items':null},rows:[0,0,0,ok?'out':0],hud:`typing brand <code>bpcno</code>`};
+          cnt:ok?'272':'400',sub:'Enter',hud:`typing brand <code>bpcno</code>`};
       }
       if(u<.58){
         const t=p1+reelType(p2,(u-.28)/.26),ok2=t.length>=p1.length+p2.length-1;
         return {cam:'scale(1.13) translate(8px,5px)',ed:1,line:rLine(t),
           pills:rPill('<em>Brand ▾:</em> bpcno → 2')+(ok2?rOp('AND')+rPill('NOT <em>Town:</em> Bhairob <em>~</em>',1):''),
-          cnt:ok2?'262':'272',sub:'live',dd:{brand:'Multiple items',town:ok2?'Multiple items':null},rows:[ok2?'cut':0,0,0,'out'],
-          hud:`<code>-bhiarob</code> matches Bhairob despite typo <code>~</code>`};
+          cnt:ok2?'262':'272',sub:'Enter',hud:`<code>!bhiarob</code> matches Bhairob despite typo <code>~</code>`};
       }
       const enter=u<.70;
       return {cam:'scale(1) translate(0,0)',pills:rPill('Brand: BPCNO-LP +1 ×')+rPill('Not Town: Bhairob ×',1),
@@ -1037,21 +1304,19 @@ const REEL_SCENES={
       if(u<.34){
         const t=reelType(bad,(u-.07)/.24),done=t.length===bad.length;
         const pills=done?rPill('<em>Brand:</em> BPCNO-LP')+rOp('AND')+rPill('<em>Brand:</em> BBEL-PO-R')+`<span class="qf-reel-warn">⚠ 1 brand/row ${kbd('Tab')} use “,”</span>`:rPill('<em>Brand:</em> BPCNO-LP');
-        return {cam:'scale(1.13) translate(10px,5px)',ed:1,line:rLine(t),pills,cnt:done?'0':'221',sub:'live',
-          dd:{brand:done?'None':'BPCNO-LP'},rows:done?['out','out','out','out']:[0,'out',0,'out'],
+        return {cam:'scale(1.13) translate(10px,5px)',ed:1,line:rLine(t),pills,cnt:done?'0':'221',sub:'Enter',
           hud:done?`0 rows — impossible AND`:`typing two brands with <code>+</code>`};
       }
       if(u<.47){
         return {cam:'scale(1.13) translate(10px,5px)',ed:1,line:rLine(bad),
           pills:rPill('<em>Brand:</em> BPCNO-LP')+rOp('AND')+rPill('<em>Brand:</em> BBEL-PO-R')+`<span class="qf-reel-warn">⚠ 1 brand/row ${kbd('Tab')} use “,”</span>`,
-          cnt:'0',sub:'live',dd:{brand:'None'},rows:['out','out','out','out'],hud:`press ${kbd('Tab')} to fix <code>+</code> → <code>,</code>`};
+          cnt:'0',sub:'Enter',hud:`press ${kbd('Tab')} to fix <code>+</code> → <code>,</code>`};
       }
       if(u<.67){
         const tapTab=u<.55;
         return {cam:'scale(1.13) translate(10px,5px)',ed:1,line:rLine(fixed),
           pills:rPill('<em>Brand:</em> BPCNO-LP')+rOp('or')+rPill('<em>Brand:</em> BBEL-PO-R'),
-          cnt:'312',sub:'live',dd:{brand:'Multiple items'},rows:[0,0,0,'out'],
-          hud:`${kbd('Tab')} fixed to “,” — rows back!`,tap:tapTab};
+          cnt:'312',sub:'Enter',hud:`${kbd('Tab')} fixed to “,” — 312 matches!`,tap:tapTab};
       }
       const enter=u<.76;
       return {cam:'scale(1) translate(0,0)',pills:rPill('Brand: BPCNO-LP +1 ×'),cnt:'312',sub:'of 400',
@@ -1074,20 +1339,18 @@ const REEL_SCENES={
         const t=reelType(q,(u-.07)/.15),ok=t.length===q.length;
         return {cam:'scale(1.14) translate(14px,5px)',ed:1,line:rLine(t),
           pills:ok?rPill('<em>Brand ▾:</em> shmp → 3 <em>⇥ 3 parent sku</em>'):'',
-          cnt:ok?'34':'400',sub:'live',dd:{brand:ok?'Multiple items':null},rows:ok?[0,0,'out',0]:[0,0,0,0],
-          hud:`<code>shmp</code> matches Brand &amp; Parent SKU`};
+          cnt:ok?'34':'400',sub:'Enter',hud:`<code>shmp</code> matches Brand &amp; Parent SKU`};
       }
       if(u<.42){
         return {cam:'scale(1.14) translate(14px,5px)',ed:1,line:rLine(q),
           pills:rPill('<em>Brand ▾:</em> shmp → 3 <em>⇥ 3 parent sku</em>'),
-          cnt:'34',sub:'live',dd:{brand:'Multiple items'},rows:[0,0,'out',0],hud:`<code>⇥</code> shows alternate field`};
+          cnt:'34',sub:'Enter',hud:`<code>⇥</code> shows alternate field`};
       }
       if(u<.66){
         const tapTab=u<.52;
         return {cam:'scale(1.14) translate(14px,5px)',ed:1,line:rLine(q),
           pills:rPill('<em>Parent SKU ▾:</em> shmp → 3 <em>⇥ 3 brand</em>'),
-          cnt:'34',sub:'live',dd:{parent:'Multiple items'},pulse:tapTab?['parent']:[],rows:[0,0,'out',0],
-          hud:`${kbd('Tab')} switched to Parent SKU`,tap:tapTab};
+          cnt:'34',sub:'Enter',hud:`${kbd('Tab')} switched to Parent SKU`,tap:tapTab};
       }
       const enter=u<.76;
       return {cam:'scale(1) translate(0,0)',pills:rPill('Parent SKU: JFB SHMP 180ML +2 ×'),cnt:'34',sub:'of 400',
@@ -1199,7 +1462,7 @@ function mountGuideReel(host,kind){
         </div>
         <div class="qf-reel-fx" data-rfx>
           <div class="qf-reel-nb">A1</div><div class="qf-reel-fxs">fx</div>
-          <div class="qf-reel-main"><div class="qf-reel-line" data-rline></div><div class="qf-reel-pills" data-rpills></div></div>
+          <div class="qf-reel-main"><div class="qf-reel-line" data-rline></div><div class="qf-reel-pills" data-rpills></div><div class="qf-reel-act" data-ract></div></div>
           <div class="qf-reel-ro" data-rro><span>400</span><small>batches</small></div>
         </div>
         <div class="qf-reel-body">
@@ -1219,7 +1482,7 @@ function mountGuideReel(host,kind){
     </div>
     <div class="qf-reel-prog"><i data-rprog></i></div>`);
 
-  const cam=$('.qf-reel-cam',host),fx=$('[data-rfx]',host),line=$('[data-rline]',host),pills=$('[data-rpills]',host);
+  const cam=$('.qf-reel-cam',host),fx=$('[data-rfx]',host),line=$('[data-rline]',host),pills=$('[data-rpills]',host),act=$('[data-ract]',host);
   const ro=$('[data-rro]',host),suggEl=$('[data-rsugg]',host),cap=$('[data-rcap]',host),tog=$('[data-rtog]',host),prog=$('[data-rprog]',host),cur=$('[data-rcur]',host);
   const dds={brand:$('[data-rd="brand"]',host),parent:$('[data-rd="parent"]',host),town:$('[data-rd="town"]',host)};
   const rowEls=$$('[data-rrow]',host);
@@ -1234,7 +1497,7 @@ function mountGuideReel(host,kind){
     cam.style.opacity=u>=.94?'.15':'1';
     const f=scene.frame(u);
     const dd=f.dd||{},pulse=f.pulse||[],rows=f.rows||[],cells=f.cells||[],c=f.cur||{};
-    const sk=JSON.stringify([f.cam,!!f.ed,f.line||'',f.pills||'',f.cnt,f.sub,f.hud,!!f.tap,!!f.sugg,dd,pulse,rows,cells,c]);
+    const sk=JSON.stringify([f.cam,!!f.ed,f.line||'',f.pills||'',f.active||'',f.cnt,f.sub,f.hud,!!f.tap,!!f.sugg,dd,pulse,rows,cells,c]);
     if(sk===lastKey)return;
     lastKey=sk;
     cam.style.transform=f.cam||'scale(1) translate(0,0)';
@@ -1245,6 +1508,7 @@ function mountGuideReel(host,kind){
     setHTML(ro,`<span>${esc(f.cnt||'400')}</span><small>${esc(f.sub||'batches')}</small>`);
     setHTML(line,f.line||'');
     setHTML(pills,f.pills||'');
+    setHTML(act,f.active||'');
     for(const k of ['brand','parent','town']){
       const val=dd[k];
       dds[k].classList.toggle('on',!!val);
@@ -1303,17 +1567,17 @@ function guideHTML(){
   if(guideTab==='language')return `<table class="qf-gt"><tr><th>Type</th><th>Means</th></tr>
     <tr><td><code>a, b</code> · <code>a or b</code></td><td>a <b>or</b> b — values of one field</td></tr>
     <tr><td><code>a+b</code> · <code>a and b</code><br><code>a in b</code></td><td>a <b>and</b> b — spaces are optional around <code>+</code></td></tr>
-    <tr><td><code>!a</code> · <code>-a</code><br><code>not a</code> · <code>except a, b</code></td><td><b>not</b> a (space-prefixed <code>-a</code> works mid-query; <code>BPCNO-LP</code> stays intact; <code>not</code>/<code>except</code>/<code>without</code> apply across <code>,</code>/<code>or</code> and reset after <code>+</code>/<code>and</code>/<code>in</code>)</td></tr>
+    <tr><td><code>!a</code> · <code>not a</code><br><code>except a, b</code> · <code>without a</code></td><td><b>not</b> a (space-prefixed <code>!a</code> works mid-query, e.g. <code>jfb !soap</code>; hyphens like <code>BPCNO-LP</code> are always literal; <code>not</code>/<code>except</code>/<code>without</code>/<code>excluding</code> apply across <code>,</code>/<code>or</code> and reset after <code>+</code>/<code>and</code>/<code>in</code>)</td></tr>
     <tr><td><code>brands starting with bpc</code><br><code>skus ending with 200ml</code><br><code>skus containing 100ml</code></td><td>plain-English patterns (also <code>not starting with</code>, <code>towns without …</code>, <code>brands matching /…/</code>)</td></tr>
     <tr><td><code>bpc*</code> · <code>*200ml*</code><br><code>bpcno-?p</code> · <code>^bpc</code> · <code>_s$</code></td><td>wildcards (<code>*</code> any chars, <code>?</code> one char) and start/end anchors (<code>^exact$</code> matches one full value)</td></tr>
     <tr><td><code>/(100|200)ml/</code><br><code>brand:/^(bpc|jfb)/</code></td><td>case-insensitive regular expression (invalid or unsafe regex warns inline and stays open until fixed)</td></tr>
     <tr><td><code>shmp</code></td><td>fuzzy match: prefix, word start, contains, or one-letter typo (shown with <code>~</code>)</td></tr>
     <tr><td><code>"Sylhet"</code></td><td>exactly one value (choosing a suggestion writes this). Quote names with <code>+</code>, <code>,</code> or keywords like <code>"SAF ACTV+"</code></td></tr>
     <tr><td><code>town:raj</code><br><code>sku:100ml, 200ml</code></td><td>only that field: <code>brand:</code> <code>sku:</code> <code>parent:</code> <code>town:</code> <code>cat:</code> <code>mit:</code> (applies across <code>,</code>/<code>or</code> in the same group; negation works after <code>:</code> too, e.g. <code>brand:!bpcno-lp</code>)</td></tr></table>
-    <p>The bar text <b>is</b> the filter, so deleting a part removes it. Each field holds one list of values, as in the dropdowns. Two different fields joined by “,” or “or” are not possible; the bar suggests “+” instead. When nothing matches, the bar says which part to remove.</p>`;
+    <p>Already-applied filters stay at the bottom of the pane so you can type immediately. Each field holds one list of values, as in the dropdowns: typing a new field combines with active filters (AND), typing an exclusion narrows the same field, and typing a positive value replaces that field. Two different fields joined by “,” or “or” are not possible; the bar suggests “+” instead. When nothing matches, the bar says which part to remove.</p>`;
   return `<table class="qf-gt"><tr><th>Key / mouse</th><th>Does</th></tr>
-    <tr><td>${kbd('/')} · click the formula bar</td><td>type a filter (starts from the current one)</td></tr>
-    <tr><td>type a letter, <code>^</code> or <code>*</code> in a table</td><td>starts a filter with it</td></tr>
+    <tr><td>${kbd('/')} · click the formula bar</td><td>open a clean input (active filters stay at the bottom)</td></tr>
+    <tr><td>type a letter, <code>!</code>, <code>^</code> or <code>*</code> in a table</td><td>starts a filter with it</td></tr>
     <tr><td>${kbd(MOD)}+click · ${kbd('Space')}</td><td>select / unselect a cell</td></tr>
     <tr><td>${kbd('Shift')}+click · row number</td><td>select a block · a whole row</td></tr>
     <tr><td>${kbd('Alt')}+click</td><td>only the row’s own level</td></tr>
@@ -1350,9 +1614,9 @@ function closeGuide(){stopGuideReels();guide?.classList.remove('on');document.bo
 function toggleGuide(){if(guide?.classList.contains('on'))closeGuide();else openGuide()}
 function tryStep(i){
   const b=bindings.find(visible),s=b&&steps(b)[i];if(!s?.q)return;
-  if(editing)closeBar(editing,false);
+  if(editing)closeBar(editing);
   b.sel.clear();b.sheet.scrollIntoView({block:'nearest'});openBar(b);
-  const input=$('.qf-input',b.qf);input.value='';live(b);let n=0;
+  const input=b.input;input.value='';updateBar(b);let n=0;
   const type=()=>{if(editing!==b)return;input.value=s.q.slice(0,++n);input.setSelectionRange(n,n);input.oninput();if(n<s.q.length)setTimeout(type,40);else toast('Typed for you — press Enter to apply'+(s.fixHint?' (or Tab to fix it)':''))};
   type();
 }
@@ -1380,9 +1644,10 @@ function init({toast:t,guideButton}={}){
   if(t)toast=t;
   guideButton?.addEventListener('click',toggleGuide);
 }
-function refreshVisible(){for(const b of bindings)if(b.idleDirty&&visible(b))drawIdle(b)}
+function refreshVisible(){for(const b of bindings){if(visible(b)){if(b.idleDirty)drawIdle(b);else schedulePrewarm(b)}}}
 document.addEventListener('keydown',onKey);
 document.addEventListener('keyup',onKeyUp);
+addEventListener('resize',()=>{if(editing){editing.geom=null;if(sugg&&!sugg.hidden)suggest(editing)}});
 addEventListener('blur',()=>{if(fDown){const {b}=fDown;fDown=null;b.group.endPreview();drawIdle(b)}});
 document.addEventListener('scroll',e=>{if(sugg&&!sugg.hidden&&!sugg.contains(e.target))hideSuggest()},{capture:true,passive:true});
 root.FSNEQuick={...api,attach,init,openGuide,closeGuide,refreshVisible,bindings};
