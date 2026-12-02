@@ -330,6 +330,43 @@ class CatcherTests(unittest.TestCase):
         conceal.assert_not_called()
 
 
+class WindowSizingTests(unittest.TestCase):
+    def test_new_window_is_maximized_whether_edge_started_minimized_or_normal(self):
+        window = windows_shell.Window(7, 42, "created", Path("msedge.exe"))
+        for minimized, zoomed in ((True, False), (False, False), (True, True)):
+            with self.subTest(minimized=minimized, zoomed=zoomed):
+                api = Mock()
+                api.IsIconic.return_value = minimized
+                api.IsZoomed.return_value = zoomed
+                api.ShowWindowAsync.return_value = True
+                with patch.object(windows_shell.sys, "platform", "win32"), \
+                     patch.object(windows_shell, "edge_windows", return_value=[window]), \
+                     patch.object(windows_shell, "_window_api", return_value=api):
+                    self.assertTrue(windows_shell.maximize_window(window))
+                api.ShowWindowAsync.assert_called_once_with(window.hwnd, 3)  # SW_MAXIMIZE
+
+    def test_already_maximized_window_needs_no_sizing_request(self):
+        window = windows_shell.Window(7, 42, "created", Path("msedge.exe"))
+        api = Mock()
+        api.IsZoomed.return_value = True
+        api.IsIconic.return_value = False
+        with patch.object(windows_shell.sys, "platform", "win32"), \
+             patch.object(windows_shell, "edge_windows", return_value=[window]), \
+             patch.object(windows_shell, "_window_api", return_value=api):
+            self.assertFalse(windows_shell.maximize_window(window))
+        api.ShowWindowAsync.assert_not_called()
+        api.AllowSetForegroundWindow.assert_not_called()
+
+    def test_reused_handle_with_different_process_identity_is_not_resized(self):
+        window = windows_shell.Window(7, 42, "old", Path("msedge.exe"))
+        replacement = windows_shell.Window(7, 42, "new", Path("msedge.exe"))
+        with patch.object(windows_shell.sys, "platform", "win32"), \
+             patch.object(windows_shell, "edge_windows", return_value=[replacement]), \
+             patch.object(windows_shell, "_window_api") as api:
+            self.assertFalse(windows_shell.maximize_window(window))
+        api.assert_not_called()
+
+
 class ConcealedOpenTests(unittest.TestCase):
     def browser(self) -> tuple[desktop_browser.EdgeBrowser, Mock]:
         edge = object.__new__(desktop_browser.EdgeBrowser)
@@ -344,9 +381,9 @@ class ConcealedOpenTests(unittest.TestCase):
         self.addCleanup(stack.close)
         shell = desktop_browser.windows_shell
         stack.enter_context(patch.object(shell, "AppWindowCatcher", return_value=catcher))
-        restore = stack.enter_context(patch.object(shell, "restore_window"))
+        maximize = stack.enter_context(patch.object(shell, "maximize_window"))
         windows = stack.enter_context(patch.object(shell, "edge_windows", return_value=["late"]))
-        return restore, windows
+        return maximize, windows
 
     def test_open_unbound_accepts_named_window_fragment_and_rejects_others(self):
         edge = object.__new__(desktop_browser.EdgeBrowser)
@@ -357,6 +394,7 @@ class ConcealedOpenTests(unittest.TestCase):
         with patch.object(desktop_browser.subprocess, "Popen", return_value=process) as popen:
             edge.open_unbound("http://127.0.0.1:8770/fsne/#fsne-window=0123456789abcdef")
         self.assertIn("--app=http://127.0.0.1:8770/fsne/#fsne-window=0123456789abcdef", popen.call_args.args[0])
+        self.assertIn("--start-maximized", popen.call_args.args[0])
         for bad in (
             "http://127.0.0.1:8770/fsne/#other=1",
             "http://127.0.0.1:8770/fsne/#fsne-window=bad",
@@ -364,6 +402,23 @@ class ConcealedOpenTests(unittest.TestCase):
         ):
             with self.assertRaises(desktop_browser.ContractError):
                 edge.open_unbound(bad)
+
+    def test_maximized_launch_preserves_minimized_startup_until_concealed(self):
+        edge = object.__new__(desktop_browser.EdgeBrowser)
+        edge.config = cast(Any, SimpleNamespace(host="127.0.0.1", port=8770, app_path="/fsne/", state_dir=Path("/nonexistent")))
+        edge.edge = Path("msedge.exe")
+        process = Mock()
+        process.wait.return_value = 0
+        startup = SimpleNamespace(dwFlags=0, wShowWindow=0)
+        with patch.object(desktop_browser.sys, "platform", "win32"), \
+             patch.object(desktop_browser.subprocess, "STARTUPINFO", return_value=startup, create=True), \
+             patch.object(desktop_browser.subprocess, "STARTF_USESHOWWINDOW", 1, create=True), \
+             patch.object(desktop_browser.subprocess, "Popen", return_value=process) as popen:
+            edge.open_unbound("http://127.0.0.1:8770/fsne/", minimized=True)
+        self.assertIn("--start-maximized", popen.call_args.args[0])
+        self.assertIs(popen.call_args.kwargs["startupinfo"], startup)
+        self.assertEqual(startup.dwFlags & 1, 1)
+        self.assertEqual(startup.wShowWindow, 7)  # SW_SHOWMINNOACTIVE
 
     def test_hook_is_installed_before_edge_is_launched_and_removed_after(self):
         order = []
@@ -373,42 +428,42 @@ class ConcealedOpenTests(unittest.TestCase):
         catcher.stop.side_effect = lambda: order.append("unhook")
         edge, launch = self.browser()
         launch.side_effect = lambda _url, **_options: order.append("launch")
-        restore, _ = self.shell(catcher)
-        restore.side_effect = lambda _window: order.append("restore")
+        maximize, _ = self.shell(catcher)
+        maximize.side_effect = lambda _window: order.append("maximize")
         self.assertEqual(edge.open_concealed("http://127.0.0.1:8770/fsne/"), "window")
-        self.assertEqual(order, ["hook", "launch", "unhook", "restore"])
+        self.assertEqual(order, ["hook", "launch", "unhook", "maximize"])
 
-    def test_starting_edge_opens_minimized_and_is_restored_once_transparent(self):
+    def test_starting_edge_opens_minimized_and_is_maximized_once_transparent(self):
         # Concealing waits for Edge's UI thread, so a starting Edge could show the window
         # blank for a frame first; a minimized window is not drawn.
         catcher = Mock()
         catcher.start.return_value = True
         catcher.wait.return_value = "window"
         edge, launch = self.browser()
-        restore, _ = self.shell(catcher)
+        maximize, _ = self.shell(catcher)
         edge.open_concealed("http://127.0.0.1:8770/fsne/")
         launch.assert_called_once_with("http://127.0.0.1:8770/fsne/", minimized=True)
-        restore.assert_called_once_with("window")
+        maximize.assert_called_once_with("window")
 
     def test_an_uncaught_window_is_never_left_minimized(self):
         catcher = Mock()
         catcher.start.return_value = True
         catcher.wait.return_value = None
         edge, _ = self.browser()
-        restore, windows = self.shell(catcher)
+        maximize, windows = self.shell(catcher)
         self.assertIsNone(edge.open_concealed("http://127.0.0.1:8770/fsne/"))
         windows.assert_called_once_with(Path("msedge.exe"), exclude={1})
-        restore.assert_called_once_with("late")
+        maximize.assert_called_once_with("late")
 
     def test_without_a_hook_edge_still_opens_normally(self):
         catcher = Mock()
         catcher.start.return_value = False
         edge, launch = self.browser()
-        restore, _ = self.shell(catcher)
+        maximize, _ = self.shell(catcher)
         self.assertIsNone(edge.open_concealed("http://127.0.0.1:8770/fsne/"))
         launch.assert_called_once_with("http://127.0.0.1:8770/fsne/")
         catcher.wait.assert_not_called()
-        restore.assert_not_called()
+        maximize.assert_not_called()
 
     def test_close_includes_a_window_edge_has_not_shown_yet(self):
         window = cast(Any, SimpleNamespace(hwnd=2))

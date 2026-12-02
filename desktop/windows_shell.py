@@ -140,7 +140,7 @@ _EVENT_OBJECT_SHOW = 0x8002
 _WINEVENT_SKIPOWNPROCESS = 0x2  # Out of context (0) too: delivered to the hooking thread's queue, no DLL.
 _QS_ALLINPUT = 0x04FF
 _GA_ROOT = 2
-_SW_RESTORE = 9
+_SW_MAXIMIZE = 3
 _GW_OWNER = 4
 
 
@@ -332,25 +332,30 @@ def unconceal_window(window: Window) -> bool:
     return changed
 
 
-def restore_window(window: Window) -> bool:
-    """Restore and activate a minimized Edge window; True if it was minimized.
+def maximize_window(window: Window) -> bool:
+    """Request maximization of a verified new Edge window; True if queued.
 
-    Used for a window Edge started minimized, once it is concealed: restoring
-    it lets the page render while it stays transparent.
+    Used once after launch, while the caught window is still transparent, so
+    it can paint at the monitor's work-area size. Works whether Edge started
+    minimized or reused a running browser's normal window placement.
     """
     if sys.platform != "win32":
         return False
     if window not in edge_windows(window.executable, include_hidden=True):
         return False
     user = _window_api()
+    user.IsZoomed.argtypes = [wintypes.HWND]
+    user.IsZoomed.restype = wintypes.BOOL
     user.IsIconic.argtypes = [wintypes.HWND]
+    user.IsIconic.restype = wintypes.BOOL
     user.ShowWindowAsync.argtypes = [wintypes.HWND, ctypes.c_int]
+    user.ShowWindowAsync.restype = wintypes.BOOL
     user.AllowSetForegroundWindow.argtypes = [wintypes.DWORD]
-    if not user.IsIconic(window.hwnd):
+    if user.IsZoomed(window.hwnd) and not user.IsIconic(window.hwnd):
         return False
     # The user's click lets this launcher bring a window forward; pass that on to Edge.
     user.AllowSetForegroundWindow(window.pid)
-    return bool(user.ShowWindowAsync(window.hwnd, _SW_RESTORE))
+    return bool(user.ShowWindowAsync(window.hwnd, _SW_MAXIMIZE))
 
 
 def close_window(window: Window, *, include_hidden: bool = False) -> None:
