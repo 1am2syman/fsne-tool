@@ -86,6 +86,14 @@ def runtime_config(checkout: Path, mode: LaunchMode, *, state_dir: Path | None =
     return RuntimeConfig("FSNE", install_id, root, python, pythonw, state, state / "logs/backend.log", mode, host, port)
 
 
+def enable_bytecode_cache(state_dir: Path) -> Path:
+    """Store repo .pyc files under state_dir so the git checkout stays clean even under -B."""
+    cache = state_dir / "pycache"
+    sys.pycache_prefix = str(cache)
+    sys.dont_write_bytecode = False
+    return cache
+
+
 class _Handle:
     def __init__(self, close):
         self._close = close

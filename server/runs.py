@@ -29,17 +29,13 @@ import uuid
 from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from openpyxl import Workbook
-from openpyxl.styles import Protection
-from openpyxl.worksheet.datavalidation import DataValidation
-from openpyxl.worksheet.table import Table
-
-from src.saved_reports import copy_saved_report, read_saved_report
-
-from . import plan_notes
-from .action_plans import STATUSES, ActionPlanCycle, decorate, previous_month
 from .errors import RunError
+from .meta import STATUSES, decorate, previous_month
+
+if TYPE_CHECKING:
+    from .action_plans import ActionPlanCycle
 
 ROOT = Path(__file__).resolve().parent.parent
 BUNDLED_HISTORY = ROOT / "history"
@@ -121,8 +117,6 @@ def _seed_empty_history(target: Path, bundled: Path = BUNDLED_HISTORY) -> None:
             shutil.copyfile(source, dest)
 
 
-RUNS_DIR = default_runs_dir()
-SHARED_HISTORY = default_history_dir()
 RUN_ID = re.compile(r"^RUN-\d{4,}$")
 
 # slot -> (label, canonical file stem, allowed extensions). The stems are what
@@ -209,7 +203,7 @@ class Store:
             self._switching = False
             self._request = threading.local()
             self.lock = threading.RLock()
-            self.cycle = ActionPlanCycle(self)
+            self._cycle: ActionPlanCycle | None = None
             self.jobs: queue.Queue[str | None] = queue.Queue()
             self._job_operations = {}
             self.process = None
@@ -226,6 +220,14 @@ class Store:
             if owned_here:
                 held.close()
             raise
+
+    @property
+    def cycle(self) -> ActionPlanCycle:
+        if self._cycle is None:
+            from .action_plans import ActionPlanCycle
+
+            self._cycle = ActionPlanCycle(self)
+        return self._cycle
 
     def _recover_interrupted(self) -> None:
         for meta in self.list():
@@ -629,6 +631,8 @@ class Store:
             meta["history_override"] = not has_previous and override_unsettled
             # Freeze the chosen sources at acceptance, before a queued run can
             # race a settlement/reopen. Later changes flag this dependency.
+            from src.saved_reports import copy_saved_report
+
             sources = self.path(run_id) / "history-source"
             with tempfile.TemporaryDirectory(prefix=".history-source-", dir=self.path(run_id)) as directory:
                 staged = Path(directory) / "history-source"
@@ -733,6 +737,8 @@ class Store:
 
     def action_plan_path(self, run_id: str) -> Path:
         """Build or upgrade an older export from its frozen private history."""
+        from . import plan_notes
+
         with self.lock:
             meta = self.get(run_id)
             if meta["status"] != "ok":
@@ -771,12 +777,16 @@ class Store:
             return target
 
     def plan_notes(self, run_id: str) -> dict:
+        from . import plan_notes
+
         with self.lock:
             meta = self.get(run_id)
             return {"plans": plan_notes.read(self.path(run_id)),
                     "editable": meta["status"] == "ok" and meta.get("plan_state") != "settled"}
 
     def save_plan_note(self, run_id: str, body: dict, user: str) -> dict:
+        from . import plan_notes
+
         with self.lock:
             plans = plan_notes.save(self.path(run_id), self.get(run_id), body, user)
         return {"plans": plans}
@@ -947,6 +957,8 @@ class Store:
 def run_summary(out: Path, hist: Path, report_date: str) -> dict:
     import polars as pl
 
+    from src.saved_reports import read_saved_report
+
     current = pl.read_parquet(out / "inferred_report.parquet")
     totals = current.select(pl.col("total_closing_stock_bdt").sum(), pl.col("exposure_bdt").sum()).row(0, named=True)
     previous = None
@@ -1028,6 +1040,9 @@ def fsne_month_end(month: str) -> str:
 
 def write_configuration(target: Path, report_date: str) -> int:
     """Mark new configurations explicitly; legacy snapshots keep their old date rule."""
+    from openpyxl import Workbook
+    from openpyxl.worksheet.table import Table
+
     workbook = Workbook()
     sheet = workbook.active
     assert sheet is not None
@@ -1125,6 +1140,8 @@ def history_by_date(paths: list[Path]) -> dict[str, Path]:
     """One source per report date; later supplied versions win."""
     import polars as pl
 
+    from src.saved_reports import read_saved_report
+
     result: dict[str, Path] = {}
     for path in paths:
         # Reading bytes releases the OS handle before retaining parsed sheets.
@@ -1145,6 +1162,8 @@ def write_action_plan(frame, report_date: str, target: Path, by_date: dict[str, 
     Legacy history spellings are accepted at this input boundary.
     """
     import polars as pl
+
+    from src.saved_reports import read_saved_report
 
     month = (date.fromisoformat(report_date).replace(day=1) - timedelta(days=1)).isoformat()[:7]
     candidates = [dt for dt in by_date if dt[:7] == month]
@@ -1181,7 +1200,9 @@ def write_action_plan(frame, report_date: str, target: Path, by_date: dict[str, 
         # Excel protection is an editing aid. Uploads still discard every
         # report column and validate identities independently.
         from openpyxl import load_workbook
+        from openpyxl.styles import Protection
         from openpyxl.utils import get_column_letter
+        from openpyxl.worksheet.datavalidation import DataValidation
 
         workbook = load_workbook(temporary)
         sheet = workbook.active
@@ -1217,6 +1238,8 @@ def snapshot(
     movement key. An explicit gap override leaves both kinds of labels empty.
     """
     import polars as pl
+
+    from src.saved_reports import copy_saved_report, read_saved_report
 
     frame = pl.read_parquet(report_parquet)
     if frame.is_empty():

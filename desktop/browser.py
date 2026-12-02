@@ -65,6 +65,7 @@ class EdgeBrowser:
         self.config = config
         self.edge = _edge_path()
         self.observed_windows: list[windows_shell.Window] = []
+        self._last_process: subprocess.Popen | None = None
 
     def activate(self, instance: LiveInstance, identity: BrowserIdentity) -> bool:
         # The observed AUMID excludes port and cannot establish which backend
@@ -98,8 +99,26 @@ class EdgeBrowser:
                 if not catcher.start():
                     self.open_unbound(url)
                     return None
+                self._last_process = None
                 self.open_unbound(url, minimized=True)
-                window = catcher.wait(wait)
+                process = getattr(self, "_last_process", None)
+                self._last_process = None
+                if process is None:
+                    window = catcher.wait(wait)
+                else:
+                    window = None
+                    deadline = time.monotonic() + wait
+                    while window is None:
+                        code = process.poll()
+                        if code:
+                            raise ContractError(
+                                "browser_unavailable",
+                                f"Microsoft Edge exited with code {code}. Check browser installation or policy.",
+                            )
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            break
+                        window = catcher.wait(min(0.05, remaining))
             finally:
                 catcher.stop()
             try:
@@ -194,6 +213,14 @@ class EdgeBrowser:
             process = subprocess.Popen([str(self.edge), "--start-maximized", "--app=" + url], cwd=cwd,
                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                        close_fds=True, startupinfo=startup)
+            if minimized:
+                # Caller (open_concealed) waits concurrently on the WinEvent catcher and process exit,
+                # so the minimized window is restored immediately once caught instead of stalling 500 ms.
+                self._last_process = process
+                code = process.poll()
+                if code:
+                    raise ContractError("browser_unavailable", f"Microsoft Edge exited with code {code}. Check browser installation or policy.")
+                return
             try:
                 code = process.wait(timeout=0.5)
             except subprocess.TimeoutExpired:

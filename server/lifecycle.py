@@ -1,12 +1,12 @@
 """Thread-safe admission and shutdown state for a single backend."""
 from __future__ import annotations
 
+import secrets
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
 from threading import Condition, Event, RLock
 from time import monotonic
-from uuid import uuid4
 
 from desktop.contracts import ContractError, Failure, LifecycleState, OperationSummary
 
@@ -84,7 +84,7 @@ class _Lifecycle:
         with self._condition:
             if self._state not in ("starting", "ready"):
                 raise ContractError("stopping", "Backend is stopping or has stopped")
-            summary = OperationSummary(uuid4().hex, kind, "staging", detail, run_id,
+            summary = OperationSummary(secrets.token_hex(16), kind, "staging", detail, run_id,
                                        datetime.now(UTC).isoformat(), "")
             operation = _Operation(self, summary)
             self._operations[summary.operation_id] = operation

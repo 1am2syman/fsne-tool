@@ -43,26 +43,21 @@ from typing import cast
 from urllib.parse import parse_qs, unquote, urlsplit
 from uuid import uuid4
 
-import polars as pl
-
 from desktop.contracts import ContractError
-from server.boot import BootState, painted_window
-from src import evolution
-from src.movement import read_raw_reports
-from src.saved_reports import read_saved_report
-from ui.filter_data import enrich_payload
-from ui.global_filter_data import project as project_global_filters
-from ui.movement_data import METHOD as MOVEMENT_METHOD
-from ui.movement_data import SCOPE as MOVEMENT_SCOPE
-from ui.not_actionables_data import COLS as NOT_ACTIONABLE_COLS
-from ui.not_actionables_data import build_payload as not_actionables_payload
-from ui.render import extract_legacy, render
-from ui.rescue_data import CURRENT_COLS, with_current_plans
-from ui.status_data import with_categories
+from server.boot import BootState, painted_window, parse_boot_wait
+from ui.render import extract_legacy, render, ui_asset
+from ui.wire_cache import (
+    VALID_SLICE_ENDPOINTS,
+    cache_dir_for,
+    is_valid,
+    read_overview,
+    write_wire_cache,
+)
 
-from . import global_filters, history_inspector, history_regeneration, storage
+from . import global_filters, storage
 from . import runs as runs_mod
 from .diagnostics import Diagnostics
+from .meta import CURRENT_COLS, MOVEMENT_METHOD, MOVEMENT_SCOPE, NOT_ACTIONABLE_COLS
 from .runs import ROOT, SLOTS, RunError, Store
 from .updater import AppControl, UpdateError
 
@@ -71,19 +66,41 @@ ROUTE = re.compile(r"^/api/runs/(?P<id>RUN-\d{4,})(?:/(?P<rest>.*))?$")
 EVOLUTION = re.compile(r"^(?P<lens>[a-z]+)$")
 EVOLUTION_ASSETS = ROOT / "ui" / "evolution"
 ASSET_TYPES = {".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".txt": "text/plain; charset=utf-8"}
+_PROXY_HEADERS = ("X-Forwarded-For", "Forwarded", "Tailscale-User-Login", "Tailscale-User-Name")
+
+
+def read_raw_reports(history_dir: Path):
+    """Lazy wrapper so server.app stays free of polars at boot and tests can patch this boundary."""
+    from src.movement import read_raw_reports as _read_raw_reports
+
+    return _read_raw_reports(history_dir)
+
+
+def not_actionables_payload(history):
+    """Lazy wrapper so server.app stays free of polars at boot and tests can patch this boundary."""
+    from ui.not_actionables_data import build_payload
+
+    return build_payload(history)
 
 
 _GZIP_CACHE: dict[tuple[int, int], bytes] = {}
 
 
 def _gzipped(body: bytes) -> bytes:
-    """The dashboard page is tens of MB of inlined data and compresses about 6x; keep the last few results."""
+    """Fast gzip (level 1) for remote/proxied responses; keep the last few results."""
     key = (len(body), zlib.crc32(body))
     if key not in _GZIP_CACHE:
-        if len(_GZIP_CACHE) >= 3:
+        if len(_GZIP_CACHE) >= 8:
             _GZIP_CACHE.pop(next(iter(_GZIP_CACHE)))
-        _GZIP_CACHE[key] = gzip.compress(body, compresslevel=6, mtime=0)
+        _GZIP_CACHE[key] = gzip.compress(body, compresslevel=1, mtime=0)
     return _GZIP_CACHE[key]
+
+
+def _is_direct_loopback(client_ip: str, headers) -> bool:
+    """True when the request arrived directly from localhost without a reverse proxy."""
+    if client_ip not in {"127.0.0.1", "::1"}:
+        return False
+    return not any(headers.get(name) for name in _PROXY_HEADERS)
 
 
 def _accepts_gzip(header: str) -> bool:
@@ -140,9 +157,14 @@ class AppServer(ThreadingHTTPServer):
     def __init__(self, *args, diagnostics=None, **kwargs):
         self.diagnostics = diagnostics or Diagnostics()
         self.app_control: AppControl | None = None
+        self.serving = threading.Event()
         self._connections = set()
         self._connections_lock = threading.Lock()
         super().__init__(*args, **kwargs)
+
+    def serve_forever(self, poll_interval: float = 0.5) -> None:
+        self.serving.set()
+        super().serve_forever(poll_interval=poll_interval)
 
     def process_request(self, request, client_address):
         with self._connections_lock:
@@ -168,9 +190,10 @@ class AppServer(ThreadingHTTPServer):
 
 
 
-def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770, *, listener=None,
-                boot: BootState | None = None) -> AppServer:
-    diagnostics = Diagnostics()
+def make_handler(store: Store, *, diagnostics: Diagnostics | None = None,
+                 boot: BootState | None = None) -> tuple[type[BaseHTTPRequestHandler], Diagnostics]:
+    diag = diagnostics or Diagnostics()
+    diagnostics = diag
     boot_state = boot if boot is not None else BootState(ready=True)
 
     class Handler(BaseHTTPRequestHandler):
@@ -196,7 +219,7 @@ def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770, *, list
         def send_response(self, code, message=None):
             # Parsing can reject a malformed request before path/headers exist.
             headers = getattr(self, "headers", {})
-            diagnostics.record(
+            diag.record(
                 "http", method=self.command, path=urlsplit(getattr(self, "path", "")).path, status=code,
                 elapsed_ms=round((time.monotonic() - getattr(self, "_diagnostic_started", time.monotonic())) * 1000, 2),
                 request_bytes=_length(headers.get("Content-Length")), request_id=getattr(self, "_diagnostic_id", None),
@@ -208,9 +231,15 @@ def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770, *, list
 
         # ---- helpers ---------------------------------------------------
         def _send(self, status: int, body: bytes, ctype: str, extra: dict | None = None) -> None:
-            # Large dashboards embed report data. Compress at the app boundary so
-            # mounted previews and normal runs use the same host and API.
-            if ctype.startswith('text/html') and len(body) > 1 << 20:
+            # Skip gzip on direct loopback (raw localhost transfer is >10x faster than gzip).
+            # Compress large HTML/JSON responses for proxied or remote clients (e.g. Tailscale).
+            client_ip = getattr(self, "client_address", ("", 0))[0]
+            if (
+                not _is_direct_loopback(client_ip, self.headers)
+                and ctype.startswith(("text/html", "application/json"))
+                and len(body) > 65536
+                and "Content-Encoding" not in (extra or {})
+            ):
                 extra = {**(extra or {}), 'Vary': 'Accept-Encoding'}
                 if _accepts_gzip(self.headers.get('Accept-Encoding', '')):
                     body = _gzipped(body)
@@ -265,6 +294,8 @@ def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770, *, list
 
         def _evolution(self, run_id: str | None, rest: str, query: str) -> None:
             """Inventory graphs and replayable selected histories, with lazy trace details."""
+            from src import evolution
+
             lens, _, part = rest.partition("/")
             if (lens != "filters" and not EVOLUTION.match(lens)) or part not in {"", "detail", "rsl", "rsl/detail", "selection", "selection/detail", "facts"} or (lens == "filters" and part):
                 return self._error(404, "Not found")
@@ -371,7 +402,7 @@ def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770, *, list
                     return self._unexpected_error(method, path, exc)
             if path == "/api/app" or path.startswith("/api/app/"):
                 return self._app_control(method, path)
-            if path in {"/__boot", "/__boot/painted"}:
+            if path in {"/__boot", "/__boot/wait", "/__boot/painted"}:
                 return self._boot(method, path)
             try:
                 with store.lifecycle.write_request(method in {"POST", "PUT"}), store.operation(f"HTTP {method}"):
@@ -385,6 +416,11 @@ def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770, *, list
             # Same contract as the boot server, so the loading page keeps working after handoff.
             if method in {"GET", "HEAD"} and path == "/__boot":
                 return self._send(200, json.dumps(boot_state.snapshot()).encode(), "application/json",
+                                  {"Cache-Control": "no-store"})
+            if method in {"GET", "HEAD"} and path == "/__boot/wait":
+                since, window, timeout = parse_boot_wait(self.path)
+                payload = boot_state.wait_change(since=since, window=window or None, timeout=timeout)
+                return self._send(200, json.dumps(payload).encode(), "application/json",
                                   {"Cache-Control": "no-store"})
             if method != "POST" or path != "/__boot/painted":
                 return self._error(404, "Not found")
@@ -471,6 +507,8 @@ def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770, *, list
             with suppress(FileNotFoundError):
                 frames.extend(read_raw_reports(history))
             if current.is_file():
+                import polars as pl
+
                 frames.append(pl.read_parquet(current))
             return self._json({'filters': storage.load_global_filters(),
                                'options': global_filters.catalog(frames)})
@@ -499,6 +537,7 @@ def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770, *, list
                         "sample": meta is None,
                         "user": self._user(),
                         "storage": {"runs_dir": str(store.dir), "history_dir": str(store.history_dir)},
+                        "custom_storage": storage.has_custom_storage(),
                     })
                 if url == '/api/global-filters':
                     return self._global_filters(method, query)
@@ -519,11 +558,17 @@ def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770, *, list
                             ),
                             201,
                         )
+                if method in {"GET", "HEAD"} and url.startswith("/assets/ui/"):
+                    return self._ui_asset(unquote(url[len("/assets/ui/"):]))
                 if method in {"GET", "HEAD"} and url.startswith("/assets/evolution/"):
                     name = unquote(url.rsplit("/", 1)[-1])
                     if name != Path(name).name:
                         return self._error(404, "Not found")
                     return self._cached(EVOLUTION_ASSETS / name, ASSET_TYPES.get(Path(name).suffix, "application/octet-stream"))
+                if method in {"GET", "HEAD"} and url.startswith("/api/samples/"):
+                    return self._sample_download(unquote(url[len("/api/samples/"):]))
+                if method in {"GET", "HEAD"} and url.startswith("/api/data/"):
+                    return self._sample_slice(unquote(url[len("/api/data/"):]))
                 if method in {"GET", "HEAD"} and url.startswith("/api/evolution/"):
                     return self._evolution(None, url[len("/api/evolution/"):], query)
                 m = ROUTE.match(url)
@@ -590,6 +635,8 @@ def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770, *, list
             return self._error(500, f"Server error: {exc.__class__.__name__}")
 
         def _history_inspection(self, action: str, query: str) -> None:
+            from . import history_inspector
+
             params = parse_qs(query)
             run_id = params.get("run", [""])[0]
             if run_id:
@@ -627,6 +674,8 @@ def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770, *, list
             if not isinstance(name, str) or not isinstance(excel, str) or not (parquet is None or isinstance(parquet, str)):
                 raise RunError("file, excel_sha256 and parquet_sha256 are required")
             try:
+                from . import history_regeneration
+
                 return self._json(history_regeneration.regenerate(store, name, excel_sha256=excel, parquet_sha256=parquet, run_id=run_id))
             except OSError as exc:
                 raise RunError(f"Could not write history: {exc.strerror or type(exc).__name__}") from exc
@@ -665,45 +714,86 @@ def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770, *, list
                               save=lambda: storage.save_settings(saved_runs, saved_history))
             return storage.storage_status(store)
 
-        def _page(self, query: str) -> None:
-            run_id = parse_qs(query).get("run", [None])[0]
-            if run_id:
+        def _ui_asset(self, name: str) -> None:
+            if not name or name != Path(name).name:
+                return self._error(404, "Not found")
+            resolved = ui_asset(name)
+            if resolved is None:
+                return self._error(404, "Not found")
+            path, body, ctype, etag = resolved
+            if path is not None:
+                return self._cached(path, ctype)
+            assert body is not None
+            headers = {"ETag": etag, "Cache-Control": "no-cache"}
+            if self.headers.get("If-None-Match") == etag:
+                self.send_response(304)
+                for k, v in headers.items():
+                    self.send_header(k, v)
+                self.end_headers()
+                return None
+            return self._send(200, body, ctype, headers)
+
+        def _sample_download(self, slot: str) -> None:
+            if slot not in SLOTS:
+                return self._error(404, "Not found")
+            from ui.samples import files
+
+            name, content, mime = files()[slot]
+            return self._send(200, content, mime, {"Content-Disposition": f'attachment; filename="{name}"'})
+
+        def _ensure_sample_wire(self, rules: dict) -> Path | None:
+            if not FALLBACK_HTML.is_file():
+                return None
+            base_wire = store.cache_dir / "sample-wire"
+            cache_dir = cache_dir_for(base_wire, rules)
+            if is_valid(cache_dir, FALLBACK_HTML, rules):
+                return cache_dir
+            with store.lock:
+                if is_valid(cache_dir, FALLBACK_HTML, rules):
+                    return cache_dir
+                data = extract_legacy(FALLBACK_HTML.read_text(encoding="utf-8"))
+                if rules:
+                    import polars as pl
+
+                    from ui.filter_data import enrich_payload
+                    from ui.global_filter_data import project as project_global_filters
+                    from ui.status_data import with_categories
+
+                    current = pl.read_parquet(ROOT / "output/inferred_report.parquet")
+                    if data["SERIES"].get("global_filter_version") != 1:
+                        data = enrich_payload(data, read_raw_reports(store.history_dir), current)
+                        data["STATUS"] = with_categories(data["STATUS"], read_raw_reports(store.history_dir), current=current)
+                    data = project_global_filters(data, rules, current)
+                return write_wire_cache(data, FALLBACK_HTML, base_wire, rules=rules, publish=store.publication)
+
+        def _ensure_run_wire(self, run_id: str, rules: dict) -> tuple[dict, Path | None]:
+            run = store.path(run_id)
+            meta = store.get(run_id)
+            if meta["status"] != "ok":
+                raise RunError("That run has no results")
+            payload_path = run / "data.json"
+            legacy = run / "index.html"
+            base_wire = run / "wire"
+            cache_dir = cache_dir_for(base_wire, rules)
+            if is_valid(cache_dir, payload_path, rules):
+                return meta, cache_dir
+            with store.lock:
                 meta = store.get(run_id)
                 if meta["status"] != "ok":
                     raise RunError("That run has no results")
-            else:
-                run_id = store.latest_ok()
-            if not run_id:
-                rules = storage.load_global_filters()
-                if FALLBACK_HTML.is_file():
-                    if not rules:
-                        return self._file(FALLBACK_HTML, "text/html; charset=utf-8")
-                    data = extract_legacy(FALLBACK_HTML.read_text())
-                    if rules:
-                        current = pl.read_parquet(ROOT / 'output/inferred_report.parquet')
-                        if data['SERIES'].get('global_filter_version') != 1:
-                            data = enrich_payload(data, read_raw_reports(store.history_dir), current)
-                            data['STATUS'] = with_categories(data['STATUS'], read_raw_reports(store.history_dir), current=current)
-                        data = project_global_filters(data, rules, current)
-                    return self._send(200, render(data, global_filters=rules).encode(), 'text/html; charset=utf-8')
-                return self._send(200, render(global_filters=rules).encode("utf-8"), "text/html; charset=utf-8")
-            run = store.path(run_id)
-            meta = store.get(run_id)
-            payload = run / "data.json"
-            legacy = run / "index.html"
-            with store.lock:
-                meta = store.get(run_id)
-                converting = not payload.exists() and legacy.exists()
+                if is_valid(cache_dir, payload_path, rules):
+                    return meta, cache_dir
+                converting = not payload_path.exists() and legacy.exists()
                 if converting:
                     try:
-                        data = extract_legacy(legacy.read_text())
+                        data = extract_legacy(legacy.read_text(encoding="utf-8"))
                     except (ValueError, KeyError) as exc:
                         raise RunError("Could not read this older run's dashboard data") from exc
                 else:
-                    if not payload.exists():
-                        return self._error(404, "Results data not found")
+                    if not payload_path.exists():
+                        return meta, None
                     try:
-                        data = json.loads(payload.read_text())
+                        data = json.loads(payload_path.read_text(encoding="utf-8"))
                     except (OSError, ValueError) as exc:
                         raise RunError("Could not read this run's dashboard data") from exc
                 changed = converting
@@ -716,6 +806,10 @@ def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770, *, list
                     or any(not {'filter_trend', 'filter_outcomes'} <= page.keys()
                            for page in data.get('ACTIONPLANS', {}).values())
                 ):
+                    import polars as pl
+
+                    from ui.filter_data import enrich_payload
+
                     # Derive filters from this run's private facts; never rebuild its report.
                     data = enrich_payload(
                         data, read_raw_reports(run / 'history'),
@@ -726,6 +820,9 @@ def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770, *, list
                 if not pages and 'RESCUE' in data:
                     pages = {'rescue': data['RESCUE']}
                 if any(not set(CURRENT_COLS) <= set(page.get('cols', [])) for page in pages.values()):
+                    from src.saved_reports import read_saved_report
+                    from ui.rescue_data import with_current_plans
+
                     # Read accepted entries from this run's private snapshot, never shared history.
                     data['ACTIONPLANS'] = with_current_plans(pages, read_saved_report(run / 'history/snapshot.xlsx'))
                     data.pop('RESCUE', None)
@@ -736,6 +833,10 @@ def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770, *, list
                     changed = True
                 if data.get('STATUS', {}).get('total') and ('facets' not in data['STATUS']
                         or any('material' not in row for row in data['STATUS'].get('facets', []))):
+                    import polars as pl
+
+                    from ui.status_data import with_categories
+
                     data['STATUS'] = with_categories(
                         data['STATUS'], read_raw_reports(run / 'history'),
                         current=pl.read_parquet(run / 'output' / 'inferred_report.parquet'),
@@ -745,20 +846,82 @@ def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770, *, list
                     encoded = json.dumps(data, separators=(',', ':'), allow_nan=False)
                     store._request.operation.enter_publication()
                     tmp = run / 'data.json.tmp'
-                    tmp.write_text(encoded)
-                    tmp.replace(payload)
+                    tmp.write_text(encoded, encoding="utf-8")
+                    tmp.replace(payload_path)
                     if converting:
                         legacy.unlink()
+                target_payload = data
+                if rules:
+                    import polars as pl
+
+                    from ui.global_filter_data import project as project_global_filters
+
+                    target_payload = project_global_filters(
+                        data, rules, pl.read_parquet(run / 'output/inferred_report.parquet'),
+                    )
+                cache_dir = write_wire_cache(
+                    target_payload, payload_path, base_wire, rules=rules, publish=store.publication,
+                )
+            return meta, cache_dir
+
+        def _sample_slice(self, name: str) -> None:
+            if name not in VALID_SLICE_ENDPOINTS:
+                return self._error(404, "Not found")
             rules = storage.load_global_filters()
-            if rules:
-                data = project_global_filters(data, rules, pl.read_parquet(run / 'output/inferred_report.parquet'))
-            return self._send(200, render(data, meta, global_filters=rules).encode(), "text/html; charset=utf-8")
+            cache_dir = self._ensure_sample_wire(rules)
+            if cache_dir is None:
+                return self._error(404, "Not found")
+            return self._cached(cache_dir / f"{name}.json", "application/json")
+
+        def _run_slice(self, run_id: str, name: str) -> None:
+            if name not in VALID_SLICE_ENDPOINTS:
+                return self._error(404, "Not found")
+            rules = storage.load_global_filters()
+            _, cache_dir = self._ensure_run_wire(run_id, rules)
+            if cache_dir is None:
+                return self._error(404, "Results data not found")
+            return self._cached(cache_dir / f"{name}.json", "application/json")
+
+        def _page(self, query: str) -> None:
+            run_id = parse_qs(query).get("run", [None])[0]
+            if run_id:
+                meta = store.get(run_id)
+                if meta["status"] != "ok":
+                    raise RunError("That run has no results")
+            else:
+                run_id = store.latest_ok()
+            rules = storage.load_global_filters()
+            if not run_id:
+                cache_dir = self._ensure_sample_wire(rules)
+                if cache_dir is not None:
+                    overview = read_overview(cache_dir)
+                    return self._send(
+                        200,
+                        render(None, None, global_filters=rules, inline=False, overview=overview).encode("utf-8"),
+                        "text/html; charset=utf-8",
+                    )
+                return self._send(
+                    200,
+                    render(None, None, global_filters=rules, inline=False).encode("utf-8"),
+                    "text/html; charset=utf-8",
+                )
+            meta, cache_dir = self._ensure_run_wire(run_id, rules)
+            if cache_dir is None:
+                return self._error(404, "Results data not found")
+            overview = read_overview(cache_dir)
+            return self._send(
+                200,
+                render(None, meta, global_filters=rules, inline=False, overview=overview).encode("utf-8"),
+                "text/html; charset=utf-8",
+            )
 
         def _run_route(self, method: str, run_id: str, rest: str, query: str = "") -> None:
             body = self._body_json() if method == "POST" else {}
             store.get(run_id)
             if method == "POST" and rest not in {"start", "action-plan/accept", "settle", "reopen"}:
                 store._request.operation.enter_publication()
+            if rest.startswith("data/") and method in {"GET", "HEAD"}:
+                return self._run_slice(run_id, unquote(rest[len("data/"):]))
             if rest.startswith("evolution/") and method in {"GET", "HEAD"}:
                 return self._evolution(run_id, rest[len("evolution/"):], query)
             if not rest and method == "GET":
@@ -834,9 +997,15 @@ def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770, *, list
         def log_message(self, format: str, *args: object) -> None:  # Base-class signature; keep request logs quiet.
             return None
 
+    return Handler, diag
+
+
+def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770, *, listener=None,
+                boot: BootState | None = None) -> AppServer:
+    handler_cls, diagnostics = make_handler(store, boot=boot)
     if listener is None:
-        return AppServer((host, port), Handler, diagnostics=diagnostics)
-    server = AppServer((host, port), Handler, bind_and_activate=False, diagnostics=diagnostics)
+        return AppServer((host, port), handler_cls, diagnostics=diagnostics)
+    server = AppServer((host, port), handler_cls, bind_and_activate=False, diagnostics=diagnostics)
     server.socket.close()
     server.socket = listener
     server.server_address = listener.getsockname()

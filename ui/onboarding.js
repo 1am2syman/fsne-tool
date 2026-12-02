@@ -1,5 +1,6 @@
 /* Real onboarding. All requests stay relative to the app's mounted path. */
 (() => {
+  const {$, $$, esc, f, HAS_REPORT, SAMPLES, STATUS} = window.__FSNE_UI__;
   const selected = new Map();
   const slots = [
     ['config', 'Run configuration', '.xlsx,.xlsm'],
@@ -733,6 +734,7 @@
     try {
       const context = await api('context' + location.search);
       loadedRun = context.run;
+      $('#storageNavDot')?.classList.toggle('on', Boolean(context.custom_storage));
       $('#reportIdentity').textContent = loadedRun ? loadedRun.id + ' · ' + loadedRun.label : HAS_REPORT ? 'Sample' : 'No report yet';
       $('#repRun').textContent = HAS_REPORT ? STATUS.labels.at(-1) + ' snapshot' : '';
       $('.who b').textContent = context.user || 'local';
@@ -742,7 +744,7 @@
       showDraft(runs.find(r => r.status === 'draft' && !r.archived) || null);
       if (draft) $('#appNotice').textContent = 'Draft ' + draft.id + ' resumed. Continue uploading files or start the run.';
       if (location.hash === '#results' && loadedRun) $('.item[data-r="overview"]').click();
-      poll();
+      if (!reloadingReport && !document.hidden) pollTimer = setTimeout(poll, pollDelay());
     } catch {
       online = false;
       $('#appNotice').textContent = 'This is a saved report. Open the live app to upload files and run calculations.';

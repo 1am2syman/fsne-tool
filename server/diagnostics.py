@@ -7,11 +7,9 @@ fails independently so a broken component is itself evidence in the report.
 from __future__ import annotations
 
 import ctypes
-import importlib.metadata
 import json
 import logging
 import os
-import platform
 import re
 import shutil
 import sys
@@ -22,12 +20,8 @@ from collections import deque
 from contextlib import suppress
 from dataclasses import asdict
 from datetime import UTC, datetime
-from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import overload
-from uuid import uuid4
-
-from desktop.clipboard import copy_file
 
 LIMITS = {"events": 1000, "runs": 30, "log_bytes": 96 * 1024, "log_files": 24, "files_per_folder": 150}
 _SECRET = re.compile(r"(?i)([\"']?(?:password|passwd|token|secret|authorization|api[_-]?key|cookie|instance_nonce|x-fsne-control)[\"']?\s*[:=]\s*)(?:Bearer\s+)?(?:[\"'][^\"'\r\n]*[\"']|[^\s,;}]+)")
@@ -74,8 +68,21 @@ class _LogFormatter(logging.Formatter):
                                   "message": super().format(record)}), ensure_ascii=True)
 
 
+def _platform_summary() -> str:
+    """Fast OS version summary without importing platform (saves ~48 ms on Windows)."""
+    if sys.platform == "win32":
+        v = sys.getwindowsversion()
+        return f"Windows-{v.major}.{v.minor}.{v.build}"
+    if hasattr(os, "uname"):
+        u = os.uname()
+        return f"{u.sysname}-{u.release}-{u.machine}"
+    return sys.platform
+
+
 def start_logging(state_dir: Path):
     """Attach one rotating app log; caller removes/closes it on server exit."""
+    from logging.handlers import RotatingFileHandler
+
     handler = RotatingFileHandler(state_dir / "diagnostics.jsonl", maxBytes=2 * 1024 * 1024,
                                   backupCount=3, encoding="utf-8")
     handler.setFormatter(_LogFormatter("%(message)s"))
@@ -83,7 +90,7 @@ def start_logging(state_dir: Path):
     # Set only FSNE namespaces; unrelated libraries keep their existing levels.
     for namespace in ("server", "desktop", "fsne"):
         logging.getLogger(namespace).setLevel(logging.INFO)
-    logging.getLogger(__name__).info("Backend starting: pid=%s Python=%s platform=%s", os.getpid(), sys.version, platform.platform())
+    logging.getLogger(__name__).info("Backend starting: pid=%s Python=%s platform=%s", os.getpid(), sys.version, _platform_summary())
     return handler
 
 
@@ -169,6 +176,10 @@ class Diagnostics:
 
     def copy_report(self, store, control, browser: dict) -> str:
         """Keep the file alive after copying; retain the ten newest exports."""
+        from uuid import uuid4
+
+        from desktop.clipboard import copy_file
+
         report = redact({"app": "FSNE", "schema_version": 1, "generated_at": now(), "server_available": True,
                          "server_error": None, "browser": browser, "server": self.report(store, control)})
         with self.export_lock:
@@ -194,6 +205,9 @@ class Diagnostics:
         return path.name
 
     def report(self, store, control=None) -> dict:
+        import importlib.metadata
+        import platform
+
         result = {"schema_version": 1, "generated_at": now(), "started_at": self.started_at,
                   "uptime_seconds": round(time.monotonic() - self.started, 2), "limits": LIMITS,
                   "collection_errors": {}, "scope": "FSNE and its host; no workbook contents, cookies, request bodies or arbitrary environment values"}

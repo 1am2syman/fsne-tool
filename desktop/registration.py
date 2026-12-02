@@ -530,6 +530,7 @@ def register_shortcuts(
         (quit_link, "quit", quit_arg_str, "Quit FSNE", ""),
     ]
     # Refuse before mutating anything if any path is occupied by a foreign link.
+    existing_by_path: dict[Path, LinkInfo] = {}
     for path, kind, _, _, _ in targets:
         if path.exists():
             if not path.is_file():
@@ -537,30 +538,40 @@ def register_shortcuts(
             existing = adapter.read(path)
             if not is_owned_link(existing, config, kind=kind):
                 raise ContractError("invalid_request", f"Refusing to overwrite foreign shortcut: {path}")
+            existing_by_path[path] = existing
 
     written: list[dict[str, str]] = []
     for path, kind, args_str, desc, link_app_id in targets:
+        prior = existing_by_path.get(path)
         # Preserve an already-observed AUMID during repeat registration if none was passed.
         effective_id = link_app_id
-        if kind == "open" and not effective_id and path.is_file():
-            prior = adapter.read(path)
-            if prior.app_id:
-                try:
-                    effective_id = validate_observed_app_id(config, prior.app_id)
-                except ContractError:
-                    effective_id = ""
-        adapter.write(
-            path,
-            target=config.pythonw,
-            arguments=args_str,
-            working_dir=config.checkout,
-            icon=ico,
-            description=desc,
-            app_id=effective_id,
-        )
-        readback = adapter.read(path)
-        if not is_owned_link(readback, config, kind=kind) or readback.app_id != effective_id:
-            raise ContractError("internal_error", f"Shortcut readback verification failed: {path}")
+        if kind == "open" and not effective_id and prior is not None and prior.app_id:
+            try:
+                effective_id = validate_observed_app_id(config, prior.app_id)
+            except ContractError:
+                effective_id = ""
+        if (
+            prior is not None
+            and _norm_path(prior.target) == _norm_path(config.pythonw)
+            and _norm_path(prior.working_dir) == _norm_path(config.checkout)
+            and _norm_path(prior.icon) == _norm_path(ico)
+            and prior.arguments == args_str
+            and prior.app_id == effective_id
+        ):
+            readback = prior
+        else:
+            adapter.write(
+                path,
+                target=config.pythonw,
+                arguments=args_str,
+                working_dir=config.checkout,
+                icon=ico,
+                description=desc,
+                app_id=effective_id,
+            )
+            readback = adapter.read(path)
+            if not is_owned_link(readback, config, kind=kind) or readback.app_id != effective_id:
+                raise ContractError("internal_error", f"Shortcut readback verification failed: {path}")
         written.append({
             "kind": kind,
             "path": str(readback.path),

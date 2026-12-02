@@ -12,7 +12,8 @@ import polars as pl
 
 from server.app import make_server
 from server.runs import Store
-from ui.render import extract_legacy, render
+from ui.payload_codec import unpack_payload
+from ui.render import render
 from ui.rescue_data import build_pages
 
 
@@ -137,7 +138,14 @@ class ExistingRunTests(unittest.TestCase):
         response = conn.getresponse()
         html = response.read().decode()
         self.assertEqual(response.status, 200)
-        data = extract_legacy(html)
+        self.assertIn('const WIRE_SLICES = true;', html)
+        slices = {}
+        for slice_name, key in (('actionplans', 'ACTIONPLANS'), ('series', 'SERIES')):
+            conn.request('GET', f'/api/runs/{self.run_dir_id}/data/{slice_name}')
+            sr = conn.getresponse()
+            self.assertEqual(sr.status, 200)
+            slices[key] = json.loads(sr.read().decode())
+        data = unpack_payload(slices)
         rows = page_rows(data['ACTIONPLANS']['rescue'])
         self.assertEqual([r['current_plan'] for r in rows], ['October push', None])
         self.assertEqual([r['current_has_plan'] for r in rows], [True, False])

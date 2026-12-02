@@ -340,7 +340,7 @@ class WindowSizingTests(unittest.TestCase):
                 api.IsZoomed.return_value = zoomed
                 api.ShowWindowAsync.return_value = True
                 with patch.object(windows_shell.sys, "platform", "win32"), \
-                     patch.object(windows_shell, "edge_windows", return_value=[window]), \
+                     patch.object(windows_shell, "_edge_window", return_value=window), \
                      patch.object(windows_shell, "_window_api", return_value=api):
                     self.assertTrue(windows_shell.maximize_window(window))
                 api.ShowWindowAsync.assert_called_once_with(window.hwnd, 3)  # SW_MAXIMIZE
@@ -351,7 +351,7 @@ class WindowSizingTests(unittest.TestCase):
         api.IsZoomed.return_value = True
         api.IsIconic.return_value = False
         with patch.object(windows_shell.sys, "platform", "win32"), \
-             patch.object(windows_shell, "edge_windows", return_value=[window]), \
+             patch.object(windows_shell, "_edge_window", return_value=window), \
              patch.object(windows_shell, "_window_api", return_value=api):
             self.assertFalse(windows_shell.maximize_window(window))
         api.ShowWindowAsync.assert_not_called()
@@ -361,7 +361,7 @@ class WindowSizingTests(unittest.TestCase):
         window = windows_shell.Window(7, 42, "old", Path("msedge.exe"))
         replacement = windows_shell.Window(7, 42, "new", Path("msedge.exe"))
         with patch.object(windows_shell.sys, "platform", "win32"), \
-             patch.object(windows_shell, "edge_windows", return_value=[replacement]), \
+             patch.object(windows_shell, "_edge_window", return_value=replacement), \
              patch.object(windows_shell, "_window_api") as api:
             self.assertFalse(windows_shell.maximize_window(window))
         api.assert_not_called()
@@ -390,6 +390,7 @@ class ConcealedOpenTests(unittest.TestCase):
         edge.config = cast(Any, SimpleNamespace(host="127.0.0.1", port=8770, app_path="/fsne/", state_dir=Path("/nonexistent")))
         edge.edge = Path("msedge.exe")
         process = Mock()
+        process.poll.return_value = None
         process.wait.return_value = 0
         with patch.object(desktop_browser.subprocess, "Popen", return_value=process) as popen:
             edge.open_unbound("http://127.0.0.1:8770/fsne/#fsne-window=0123456789abcdef")
@@ -408,6 +409,7 @@ class ConcealedOpenTests(unittest.TestCase):
         edge.config = cast(Any, SimpleNamespace(host="127.0.0.1", port=8770, app_path="/fsne/", state_dir=Path("/nonexistent")))
         edge.edge = Path("msedge.exe")
         process = Mock()
+        process.poll.return_value = None
         process.wait.return_value = 0
         startup = SimpleNamespace(dwFlags=0, wShowWindow=0)
         with patch.object(desktop_browser.sys, "platform", "win32"), \
@@ -480,7 +482,10 @@ class AppPageTests(unittest.TestCase):
         self.assertEqual(page.count('id="fsne-boot"'), 1)
         self.assertNotIn("<!--BOOT_ANIMATION-->", page)
         self.assertLess(page.index('id="fsne-boot"'), page.index('id="appControlDialog"'))
-        self.assertIn("media=\"print\" onload=", page)
+        head = page[:page.index("</head>")]
+        self.assertNotIn("fonts.googleapis.com", head)
+        self.assertIn("fonts.googleapis.com", page)
+        self.assertIn("DOMContentLoaded", page)
 
     def test_both_pages_report_a_presented_paint_to_the_launcher(self):
         from server.boot import splash_html

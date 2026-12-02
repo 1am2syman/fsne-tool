@@ -12,6 +12,7 @@ from src.movement import TOTAL, normalise, transform, transform_series
 from tests.test_filter_data import running_server
 from ui.movement_data import payload
 from ui.not_actionables_data import COLS
+from ui.payload_codec import unpack_payload
 from ui.render import extract_legacy
 
 
@@ -117,7 +118,15 @@ def test_existing_run_upgrades_once_from_private_snapshots_without_changing_froz
         response = connection.getresponse()
         html = response.read().decode()
         assert response.status == 200, html
-        upgraded = extract_legacy(html)
+        assert 'const WIRE_SLICES = true;' in html
+        embedded = extract_legacy(html)
+        slices = {}
+        for slice_name, key in (('series', 'SERIES'), ('status', 'STATUS')):
+            connection.request('GET', f'/api/runs/{run["id"]}/data/{slice_name}')
+            sr = connection.getresponse()
+            assert sr.status == 200
+            slices[key] = json.loads(sr.read().decode())
+        upgraded = {**embedded, **unpack_payload(slices)}
         assert upgraded['SERIES']['scope'] == 'all-stock'
         assert upgraded['SERIES']['total'][0][0]['o'] == 2100
         assert upgraded['SERIES']['doh'] == data['SERIES']['doh']

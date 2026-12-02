@@ -19,7 +19,6 @@ from server.app import make_server
 from server.runs import Store
 from src.not_actionables import cohort, monthly
 from ui.not_actionables_data import COLS, build_payload
-from ui.render import extract_legacy
 
 
 def saved(snapshot, statuses, *, legacy=False):
@@ -138,7 +137,11 @@ class RunLifecycleTests(unittest.TestCase):
         response = conn.getresponse()
         html = response.read().decode()
         self.assertEqual(response.status, 200)
-        actual = extract_legacy(html)['NOTACTIONABLES']
+        self.assertIn('const WIRE_SLICES = true;', html)
+        conn.request('GET', f'/api/runs/{self.run_id}/data/notactionables')
+        slice_response = conn.getresponse()
+        self.assertEqual(slice_response.status, 200)
+        actual = json.loads(slice_response.read().decode())
         self.assertEqual([r['batch'] for r in rows(actual)], ['Batch 0'])
         self.assertEqual(json.loads((self.run_dir / 'data.json').read_text())['NOTACTIONABLES'], actual)
         self.assertEqual((self.run_dir / 'history/snapshot.parquet').read_bytes(), before)

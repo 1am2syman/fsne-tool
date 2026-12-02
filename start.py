@@ -19,7 +19,7 @@ STAMP_NAME = ".deps-stamp"
 def _deps_fingerprint(lock_file: Path, python_version: str) -> str:
     digest = hashlib.sha256()
     digest.update(python_version.encode("utf-8"))
-    digest.update(b"\0")
+    digest.update(b"\0pyc=1\0")
     digest.update(lock_file.read_bytes())
     return digest.hexdigest()
 
@@ -88,6 +88,7 @@ def ensure_packages(
                 "--no-python-downloads",
                 "--require-hashes",
                 "--only-binary", ":all:",
+                "--compile-bytecode",
                 "-r", str(req_file),
             ]
         )
@@ -126,6 +127,29 @@ def _using_bundled_runtime() -> bool:
         return False
 
 
+def _configure_early_bytecode_cache(argv: list[str]) -> None:
+    """Enable external pycache_prefix before importing server modules so -B runs still reuse .pyc."""
+    state_dir: Path | None = None
+    for idx, arg in enumerate(argv):
+        if arg == "--state-dir" and idx + 1 < len(argv):
+            candidate = Path(argv[idx + 1])
+            if candidate.is_absolute():
+                state_dir = candidate
+            break
+        if arg.startswith("--state-dir="):
+            candidate = Path(arg.split("=", 1)[1])
+            if candidate.is_absolute():
+                state_dir = candidate
+            break
+    from contextlib import suppress
+
+    with suppress(Exception):
+        from desktop.instance import enable_bytecode_cache, runtime_config
+
+        config = runtime_config(ROOT, "server", state_dir=state_dir)
+        enable_bytecode_cache(config.state_dir)
+
+
 def main() -> None:
     bundled = _using_bundled_runtime()
     backend = RUNTIME_DIR / "windows-x64/fsne.exe"
@@ -137,6 +161,8 @@ def main() -> None:
     root_str = str(ROOT)
     if root_str not in sys.path:
         sys.path.insert(0, root_str)
+
+    _configure_early_bytecode_cache(sys.argv[1:])
 
     from server.__main__ import main as server_main
 

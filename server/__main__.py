@@ -14,21 +14,44 @@ import sys
 import tempfile
 import threading
 import time
-import webbrowser
 from dataclasses import replace
 from pathlib import Path
 from typing import cast
 
+from desktop import windows_shell
 from desktop.contracts import ContractError, ErrorCode, Failure, LiveInstance
 from desktop.control import connect, current_process_created, locate_force_target, serve
-from desktop.instance import create_locks, runtime_config
+from desktop.instance import create_locks, enable_bytecode_cache, runtime_config
 from desktop.processes import create_child_owner
-from server.boot import BootServer, BootState
+from server.boot import BootState, UnifiedServer
 from server.diagnostics import start_logging
 from server.lifecycle import create_lifecycle
 from server.updater import AppControl
 
 ROOT = Path(__file__).resolve().parent.parent
+
+
+def _prune_stale_caches(state_dir: Path, active_cache: Path | None, started_at: float) -> None:
+    """Best-effort cleanup of orphaned backend-cache-* dirs left by crashed runs."""
+    try:
+        active_resolved = active_cache.resolve() if active_cache is not None else None
+    except OSError:
+        active_resolved = active_cache
+    try:
+        entries = list(state_dir.glob("backend-cache-*"))
+    except OSError:
+        return
+    for entry in entries:
+        try:
+            if not entry.is_dir():
+                continue
+            if active_resolved is not None and entry.resolve() == active_resolved:
+                continue
+            if entry.stat().st_mtime >= started_at:
+                continue
+            shutil.rmtree(entry, ignore_errors=True)
+        except OSError:
+            continue
 
 
 def _listener(host: str, port: int) -> socket.socket:
@@ -68,14 +91,21 @@ def main(*, provision: bool = False) -> None:
         parser.error("--state-dir must be absolute")
     config = runtime_config(ROOT, "desktop" if args.desktop else "server", state_dir=args.state_dir,
                             host=args.host, port=args.port)
+    enable_bytecode_cache(config.state_dir)
     locks = create_locks(config)
     lifecycle = create_lifecycle()
     owner = create_child_owner()
-    maintenance = startup = control = listener = store = httpd = thread = boot = None
+    maintenance = startup = control = listener = store = httpd = thread = None
     boot_state = BootState()
-    serving = threading.Event()
+    boot_event = windows_shell.open_named_event(windows_shell.boot_event_name(config.install_id))
+    ready_event = windows_shell.open_named_event(windows_shell.ready_event_name(config.install_id))
+    if boot_event is not None:
+        boot_event.reset()
+    if ready_event is not None:
+        ready_event.reset()
     cache_dir = None
     diagnostic_handler = None
+    started_at = time.time()
     try:
         maintenance = locks.maintenance_shared(30)
         startup = locks.startup(30)
@@ -99,11 +129,17 @@ def main(*, provision: bool = False) -> None:
         instance = LiveInstance(os.getpid(), current_process_created(), secrets.token_hex(32), None)
         control = serve(config, lifecycle, instance)
         control.start()
-        # Bind first and answer immediately, so the window opens on the loading
-        # animation at the real URL while the slow startup work below runs.
+        # Bind first and start the single unified HTTP server immediately, so the window
+        # opens on the loading animation at the real URL without a later stop/restart gap.
         listener = _listener(config.host, config.port)
-        boot = BootServer(listener, boot_state)
-        boot.start()
+        httpd = UnifiedServer(listener, boot_state, host=config.host)
+        listener = None
+        thread = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.05}, name="fsne-http")
+        thread.start()
+        if not httpd.serving.wait(5) or not thread.is_alive():
+            raise RuntimeError("HTTP serving loop failed to start")
+        if boot_event is not None:
+            boot_event.signal()
         control.set_progress("Preparing dependencies")
         boot_state.set_progress("Preparing")
         if provision:
@@ -118,7 +154,7 @@ def main(*, provision: bool = False) -> None:
             raise InterruptedError("Startup cancelled")
         control.set_progress("Opening listener and storage")
         boot_state.set_progress("Opening your data")
-        from server.app import make_server
+        from server.app import make_handler
         from server.runs import Store, default_history_dir, default_runs_dir
 
         if lifecycle.cancel_event.is_set():
@@ -133,31 +169,28 @@ def main(*, provision: bool = False) -> None:
                 f"history folder: {default_history_dir()}. Quit the other FSNE instance using these folders, "
                 "or choose different storage folders.", config.log_path,
             ) from exc
-        boot.stop()  # The listener stays open; queued requests wait for the real server.
-        boot = None
-        httpd = make_server(store, config.host, config.port, listener=listener, boot=boot_state)
-        httpd.app_control = AppControl(replace(config, port=httpd.server_port), lifecycle, instance.nonce,
-                                       store.dir, store.history_dir)
-        listener = None
-        original_actions = httpd.service_actions
-        def service_actions():
-            serving.set()
-            httpd.diagnostics.sample_health(store)
-            original_actions()
-        httpd.service_actions = service_actions
-        thread = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.05}, name="fsne-http")
-        thread.start()
-        if not serving.wait(5) or not thread.is_alive():
-            raise RuntimeError("HTTP serving loop failed to start")
         port = httpd.server_port
+        handler_cls, diagnostics = make_handler(store, boot=boot_state)
+        app_control = AppControl(replace(config, port=port), lifecycle, instance.nonce, store.dir, store.history_dir)
+        httpd.attach_app(handler_cls, diagnostics=diagnostics, app_control=app_control, store=store)
         control.set_endpoint(f"http://{config.host}:{port}/fsne/")
         lifecycle.ready()
         boot_state.set_ready()
+        if ready_event is not None:
+            ready_event.signal()
         control.set_progress("Ready")
         startup.close()
         startup = None
+        threading.Thread(
+            target=_prune_stale_caches,
+            args=(config.state_dir, cache_dir, started_at),
+            name="fsne-prune-cache",
+            daemon=True,
+        ).start()
         print(f"FSNE app on http://{config.host}:{port}/  (runs in {store.dir}, history in {store.history_dir})", flush=True)
         if args.open_browser:
+            import webbrowser
+
             webbrowser.open(f"http://{config.host}:{port}/")
         while not lifecycle.cancel_event.wait(0.2):
             if not thread.is_alive():
@@ -174,7 +207,7 @@ def main(*, provision: bool = False) -> None:
         if lifecycle.state() == "starting":
             lifecycle.fail_startup(failure)
         logging.getLogger(__name__).exception("FSNE startup failed")
-        if boot is not None:
+        if httpd is not None and httpd.store is None:
             # Let an open loading page read the reason before the port closes.
             boot_state.fail(failure.message)
             time.sleep(1.0)
@@ -188,14 +221,19 @@ def main(*, provision: bool = False) -> None:
     finally:
         if lifecycle.state() in ("starting", "ready"):
             lifecycle.request_stop(confirm_active=True)
+        boot_state.close()
+        if ready_event is not None:
+            ready_event.reset()
+            ready_event.close()
+        if boot_event is not None:
+            boot_event.reset()
+            boot_event.close()
         if httpd is not None:
-            if thread is not None and thread.is_alive() and serving.is_set():
+            if thread is not None and thread.is_alive() and httpd.serving.is_set():
                 httpd.shutdown()
                 thread.join()
             httpd.interrupt_connections()
             httpd.server_close()
-        if boot is not None:
-            boot.stop()
         if listener is not None:
             listener.close()
         if store is not None:

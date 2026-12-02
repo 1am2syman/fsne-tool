@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -18,6 +19,89 @@ import time
 from pathlib import Path
 
 from desktop.contracts import RuntimeConfig
+
+_SHA_HEX = re.compile(r"^[0-9a-f]{40}$")
+
+
+def _resolve_git_dir(repo: Path) -> Path | None:
+    dot_git = repo / ".git"
+    if dot_git.is_dir():
+        return dot_git
+    if not dot_git.is_file():
+        return None
+    try:
+        line = dot_git.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    if not line.startswith("gitdir:"):
+        return None
+    raw = line.split(":", 1)[1].strip()
+    if not raw:
+        return None
+    candidate = Path(raw)
+    if not candidate.is_absolute():
+        candidate = (repo / candidate).resolve()
+    return candidate if candidate.is_dir() else None
+
+
+def _read_git_head(repo: Path) -> str | None:
+    """Resolve HEAD commit SHA purely from .git files without spawning git.exe."""
+    git_dir = _resolve_git_dir(repo)
+    if git_dir is None:
+        return None
+    try:
+        head_text = (git_dir / "HEAD").read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    lower = head_text.lower()
+    if _SHA_HEX.match(lower):
+        return lower
+    if not head_text.startswith("ref:"):
+        return None
+    ref_name = head_text.split(":", 1)[1].strip()
+    if not ref_name or ".." in Path(ref_name).parts:
+        return None
+
+    search_dirs = [git_dir]
+    commondir_file = git_dir / "commondir"
+    if commondir_file.is_file():
+        try:
+            raw_common = commondir_file.read_text(encoding="utf-8").strip()
+        except OSError:
+            raw_common = ""
+        if raw_common:
+            common = Path(raw_common)
+            if not common.is_absolute():
+                common = (git_dir / common).resolve()
+            if common.is_dir() and common != git_dir:
+                search_dirs.append(common)
+
+    for base in search_dirs:
+        ref_file = base / ref_name
+        if ref_file.is_file():
+            try:
+                sha = ref_file.read_text(encoding="utf-8").strip().lower()
+            except OSError:
+                continue
+            if _SHA_HEX.match(sha):
+                return sha
+
+    for base in search_dirs:
+        packed = base / "packed-refs"
+        if not packed.is_file():
+            continue
+        try:
+            for line in packed.read_text(encoding="utf-8").splitlines():
+                if not line or line[0] in ("#", "^"):
+                    continue
+                parts = line.split(" ", 1)
+                if len(parts) == 2 and parts[1].strip() == ref_name:
+                    sha = parts[0].strip().lower()
+                    if _SHA_HEX.match(sha):
+                        return sha
+        except OSError:
+            continue
+    return None
 
 
 class UpdateError(Exception):
@@ -81,29 +165,34 @@ class AppControl:
         self.page_ready = False
         self.window = None
         self.enabled = os.name == "nt"
-        try:
-            self.build = git(config.checkout, "rev-parse", "HEAD").decode("ascii").strip()
-        except UpdateError:
-            self.build = "unknown"
+        head = _read_git_head(config.checkout)
+        if head is not None:
+            self.build = head
+        else:
+            try:
+                self.build = git(config.checkout, "rev-parse", "HEAD").decode("ascii").strip()
+            except UpdateError:
+                self.build = "unknown"
 
     def set_window(self, body: dict) -> None:
         """Accept only an observed, still-live Edge window from the local launcher."""
         from desktop.browser import _edge_path
-        from desktop.windows_shell import edge_windows
+        from desktop.windows_shell import _edge_window
 
-        window = next((w for w in edge_windows(_edge_path())
-                       if w.hwnd == body.get("hwnd") and w.pid == body.get("pid")
-                       and w.created == body.get("created")), None)
-        if window is None:
+        hwnd = body.get("hwnd")
+        if not isinstance(hwnd, int):
+            raise UpdateError("The desktop window is no longer available.")
+        window = _edge_window(hwnd, _edge_path())
+        if window is None or window.pid != body.get("pid") or window.created != body.get("created"):
             raise UpdateError("The desktop window is no longer available.")
         self.window = window
 
     def desktop_ready(self) -> bool:
         if self.config.mode != "desktop" or not self.page_ready or self.window is None:
             return False
-        from desktop.windows_shell import edge_windows
+        from desktop.windows_shell import _matches_edge_window
 
-        return self.window in edge_windows(self.window.executable)
+        return _matches_edge_window(self.window, self.window.executable, include_hidden=False)
 
     def close_window(self) -> None:
         if self.window is not None:

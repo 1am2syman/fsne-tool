@@ -1,13 +1,10 @@
 """Short-lived launcher; private control is the only backend authority."""
 from __future__ import annotations
 
-import http.client
-import importlib
-import importlib.util
 import json
-import logging
 import os
 import secrets
+import socket
 import subprocess
 import threading
 import time
@@ -27,6 +24,7 @@ from desktop.contracts import (
 from desktop.instance import create_locks
 
 _PIPE_TIMEOUT = 5.0
+_READY_BACKOFF = (0.02, 0.05, 0.1, 0.2)
 
 
 def _request(config: RuntimeConfig, action: str = "status", nonce: str = "", *, confirm: bool = False) -> ControlResponse:
@@ -131,21 +129,72 @@ def _candidate_exit_error(config: RuntimeConfig, code: int) -> ContractError:
     return ContractError("startup_failed", message, config.log_path)
 
 
+def _loopback_http(
+    host: str,
+    port: int,
+    method: str,
+    path: str,
+    *,
+    body: bytes | None = None,
+    headers: dict[str, str] | None = None,
+    timeout: float = 2.0,
+) -> tuple[int, bytes] | None:
+    """Minimal raw-socket HTTP/1.0 client for loopback launcher probes (avoids importing http.client/email/ssl)."""
+    req_headers = {"Host": f"{host}:{port}", "Connection": "close"}
+    if headers:
+        req_headers.update(headers)
+    if body is not None:
+        req_headers.setdefault("Content-Length", str(len(body)))
+    head = f"{method} {path} HTTP/1.0\r\n" + "".join(f"{k}: {v}\r\n" for k, v in req_headers.items()) + "\r\n"
+    payload = head.encode("ascii") + (body or b"")
+    try:
+        with socket.create_connection((host, port), timeout=timeout) as sock:
+            sock.settimeout(timeout)
+            sock.sendall(payload)
+            chunks: list[bytes] = []
+            while True:
+                chunk = sock.recv(8192)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+    except OSError:
+        return None
+    raw = b"".join(chunks)
+    header_block, sep, resp_body = raw.partition(b"\r\n\r\n")
+    if not sep:
+        return None
+    status_line = header_block.split(b"\r\n", 1)[0].split(b" ", 2)
+    if len(status_line) < 2:
+        return None
+    try:
+        status = int(status_line[1])
+    except ValueError:
+        return None
+    return status, resp_body
+
+
+def _parse_boot_payload(response: tuple[int, bytes] | None) -> dict | None:
+    if response is None or response[0] != 200:
+        return None
+    try:
+        status = json.loads(response[1])
+    except ValueError:
+        return None
+    return status if isinstance(status, dict) and isinstance(status.get("painted"), list) else None
+
+
 def _boot_status(config: RuntimeConfig) -> dict | None:
     """Read the loading page status from the app port; None while nothing answers."""
-    connection = http.client.HTTPConnection(config.host, config.port, timeout=2)
-    try:
-        connection.request("GET", config.app_path + "__boot")
-        result = connection.getresponse()
-        body = result.read()
-        if result.status != 200:
-            return None
-        status = json.loads(body)
-        return status if isinstance(status, dict) and isinstance(status.get("painted"), list) else None
-    except (OSError, ValueError, http.client.HTTPException):
-        return None
-    finally:
-        connection.close()
+    return _parse_boot_payload(_loopback_http(config.host, config.port, "GET", config.app_path + "__boot", timeout=2.0))
+
+
+_DEFAULT_BOOT_STATUS = _boot_status
+
+
+def _boot_wait(config: RuntimeConfig, window: str, *, timeout: float = 10.0) -> dict | None:
+    """Long-poll /__boot/wait until ``window`` reports paint or timeout expires."""
+    path = f"{config.app_path}__boot/wait?window={window}&timeout={timeout:.1f}"
+    return _parse_boot_payload(_loopback_http(config.host, config.port, "GET", path, timeout=timeout + 2.0))
 
 
 class _LoadingWindow:
@@ -176,12 +225,14 @@ class _LoadingWindow:
         threading.Thread(target=self._watch, name="fsne-show-window", daemon=True).start()
 
     def _watch(self) -> None:
+        use_long_poll = _boot_status is _DEFAULT_BOOT_STATUS
         while not self._stop.is_set():
-            status = _boot_status(self._config)
+            status = _boot_wait(self._config, self.name, timeout=10.0) if use_long_poll else _boot_status(self._config)
             if status is not None and self.name in status["painted"]:
                 self._reveal()
                 return
-            self._stop.wait(0.05)
+            if not use_long_poll or status is None:
+                self._stop.wait(0.05)
 
     def _reveal(self) -> None:
         with self._lock:
@@ -214,6 +265,17 @@ def _open_loading(config: RuntimeConfig, candidate: subprocess.Popen | None) -> 
     """
     status = None
     deadline = time.monotonic() + 30
+    install_id = getattr(config, "install_id", "")
+    if candidate is not None and install_id and os.name == "nt":
+        boot_event = windows_shell.open_named_event(windows_shell.boot_event_name(install_id))
+        if boot_event is not None:
+            try:
+                proc_handle = getattr(candidate, "_handle", None)
+                outcome = boot_event.wait(30.0, process_handle=int(proc_handle) if proc_handle else None)
+                if outcome == "process_exited":
+                    return None
+            finally:
+                boot_event.close()
     while status is None and time.monotonic() < deadline:
         status = _boot_status(config)
         if status is None:
@@ -234,49 +296,66 @@ def _ready(config: RuntimeConfig, candidate: subprocess.Popen | None, initial: C
     # With the loading page on screen, only ask after a long wait.
     notice = time.monotonic() + (120 if patient else 30)
     pipe_gap_error: ContractError | None = None
-    while True:
-        if pipe_gap_error is not None and time.monotonic() >= retry_deadline:
-            raise pipe_gap_error
-        if response is not None:
-            if tracked is not None and response["pid"] == tracked.process.pid and response["process_created"] == tracked.created:
-                tracked.authenticated = True
-            if response["state"] == "ready" and response["endpoint"]:
-                return response
-            if response["state"] in ("failed", "stopped"):
-                _raise_failure(config, response)
-            if response["state"] == "stopping":
-                raise ContractError("stopping", f"FSNE is still stopping: {_describe(response)}. Try again after it exits.")
-        if candidate is not None:
-            code = candidate.poll()
-            if code is not None:
-                if code == 75:
-                    candidate = None  # Another candidate won; authenticate it below.
-                else:
-                    raise _candidate_exit_error(config, code)
-        if time.monotonic() >= notice:
-            if not windows_shell.message("FSNE is still starting. Continue waiting?\n\nLog: " + str(config.log_path), question=True):
-                raise ContractError("timeout", "Stopped waiting for FSNE startup; the backend may still be running.", config.log_path)
-            notice = time.monotonic() + 30
-        time.sleep(0.2)
-        if spawned:
-            try:
-                response = _request(config)
-                pipe_gap_error = None
-            except ContractError as exc:
-                # During our own handoff the record may precede the pipe.
-                # Stale is not absence and never causes another spawn.
-                pipe_gap = (exc.code == "foreign_instance" and
-                            str(exc).startswith("Control pipe is unavailable while the instance lock is held;"))
-                code = candidate.poll() if candidate is not None else None
-                if (exc.code == "stale_instance" or pipe_gap) and code is not None and code != 75:
-                    raise _candidate_exit_error(config, code) from exc
-                alive = candidate is not None and code is None
-                if not (alive and time.monotonic() < retry_deadline and (exc.code == "stale_instance" or pipe_gap)):
-                    raise
-                pipe_gap_error = exc if pipe_gap else None
-                response = None
-        else:
-            response = _status(config)
+    install_id = getattr(config, "install_id", "")
+    ready_event = (
+        windows_shell.open_named_event(windows_shell.ready_event_name(install_id))
+        if spawned and install_id and os.name == "nt"
+        else None
+    )
+    attempt = 0
+    try:
+        while True:
+            if pipe_gap_error is not None and time.monotonic() >= retry_deadline:
+                raise pipe_gap_error
+            if response is not None:
+                if tracked is not None and response["pid"] == tracked.process.pid and response["process_created"] == tracked.created:
+                    tracked.authenticated = True
+                if response["state"] == "ready" and response["endpoint"]:
+                    return response
+                if response["state"] in ("failed", "stopped"):
+                    _raise_failure(config, response)
+                if response["state"] == "stopping":
+                    raise ContractError("stopping", f"FSNE is still stopping: {_describe(response)}. Try again after it exits.")
+            if candidate is not None:
+                code = candidate.poll()
+                if code is not None:
+                    if code == 75:
+                        candidate = None  # Another candidate won; authenticate it below.
+                    else:
+                        raise _candidate_exit_error(config, code)
+            if time.monotonic() >= notice:
+                if not windows_shell.message("FSNE is still starting. Continue waiting?\n\nLog: " + str(config.log_path), question=True):
+                    raise ContractError("timeout", "Stopped waiting for FSNE startup; the backend may still be running.", config.log_path)
+                notice = time.monotonic() + 30
+            step = _READY_BACKOFF[min(attempt, len(_READY_BACKOFF) - 1)]
+            attempt += 1
+            if ready_event is not None:
+                proc_handle = getattr(candidate, "_handle", None) if candidate is not None else None
+                ready_event.wait(step, process_handle=int(proc_handle) if proc_handle else None)
+            else:
+                time.sleep(step)
+            if spawned:
+                try:
+                    response = _request(config)
+                    pipe_gap_error = None
+                except ContractError as exc:
+                    # During our own handoff the record may precede the pipe.
+                    # Stale is not absence and never causes another spawn.
+                    pipe_gap = (exc.code == "foreign_instance" and
+                                str(exc).startswith("Control pipe is unavailable while the instance lock is held;"))
+                    code = candidate.poll() if candidate is not None else None
+                    if (exc.code == "stale_instance" or pipe_gap) and code is not None and code != 75:
+                        raise _candidate_exit_error(config, code) from exc
+                    alive = candidate is not None and code is None
+                    if not (alive and time.monotonic() < retry_deadline and (exc.code == "stale_instance" or pipe_gap)):
+                        raise
+                    pipe_gap_error = exc if pipe_gap else None
+                    response = None
+            else:
+                response = _status(config)
+    finally:
+        if ready_event is not None:
+            ready_event.close()
 
 
 def launcher_log_path(config: RuntimeConfig) -> Path:
@@ -290,13 +369,71 @@ def _log(config: RuntimeConfig, text: str) -> None:
         with path.open("a", encoding="utf-8") as log:
             log.write(text + "\n")
     except OSError:
+        import logging
+
         logging.getLogger(__name__).exception("Could not write launcher log")
+
+
+def _shortcut_identity_cache_path(config: RuntimeConfig) -> Path:
+    return config.state_dir / "runtime" / "shortcut-identity.json"
+
+
+def _shortcut_identity_record(config: RuntimeConfig, identity: BrowserIdentity) -> dict[str, object]:
+    return {
+        "edge": os.path.normcase(str(identity.executable)),
+        "app_id": identity.app_id,
+        "checkout": os.path.normcase(str(config.checkout)),
+        "pythonw": os.path.normcase(str(config.pythonw)),
+        "port": config.port,
+    }
+
+
+def _known_shortcuts_present() -> bool:
+    """Fast check without COM that standard Desktop and Start Menu FSNE shortcuts exist."""
+    if os.name != "nt":
+        return True
+    userprofile = os.environ.get("USERPROFILE")
+    appdata = os.environ.get("APPDATA")
+    if not userprofile or not appdata:
+        return False
+    desk = Path(userprofile) / "Desktop" / "FSNE.lnk"
+    start = Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "FSNE.lnk"
+    return desk.is_file() and start.is_file()
+
+
+def _identity_cache_matches(config: RuntimeConfig, record: dict[str, object]) -> bool:
+    cache_path = _shortcut_identity_cache_path(config)
+    if not cache_path.is_file():
+        return False
+    try:
+        cached = json.loads(cache_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return cached == record and _known_shortcuts_present()
+
+
+def _save_identity_cache(config: RuntimeConfig, record: dict[str, object]) -> None:
+    cache_path = _shortcut_identity_cache_path(config)
+    try:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = cache_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+        tmp.replace(cache_path)
+    except OSError:
+        return
 
 
 def repair_observed_identity(config: RuntimeConfig, browser: EdgeBrowser, identity: BrowserIdentity) -> None:
     """Pass a verified observed identity to the C7 sole writer after startup."""
     spec = browser.shortcut_spec(config, identity)
     _log(config, f"Observed Edge shortcut identity: {spec.app_id}")
+    record = _shortcut_identity_record(config, identity)
+    if _identity_cache_matches(config, record):
+        _log(config, "Shortcut identity unchanged; skipping shortcut scan.")
+        return
+    import importlib
+    import importlib.util
+
     if importlib.util.find_spec("desktop.registration") is None:
         _log(config, "Shortcut registration helper is not installed; no shortcut was changed.")
         return
@@ -306,6 +443,8 @@ def repair_observed_identity(config: RuntimeConfig, browser: EdgeBrowser, identi
     except Exception as exc:  # noqa: BLE001 - optional C7 failures must not close an open app.
         _log(config, f"Shortcut identity repair failed: {exc}")
         windows_shell.message(f"FSNE opened, but shortcut identity could not be updated. See {launcher_log_path(config)}.")
+    else:
+        _save_identity_cache(config, record)
 
 
 def _settle_candidate(config: RuntimeConfig, candidate: _Candidate | None) -> str | None:
@@ -381,6 +520,23 @@ def open_app(config: RuntimeConfig) -> None:
         )
 
 
+def _report_window_ready(config: RuntimeConfig, nonce: str, window: windows_shell.Window) -> None:
+    payload = json.dumps({"hwnd": window.hwnd, "pid": window.pid, "created": window.created}).encode("utf-8")
+    result = _loopback_http(
+        config.host,
+        config.port,
+        "POST",
+        config.app_path + "api/app/window-ready",
+        body=payload,
+        headers={"X-FSNE-Control": nonce, "Content-Type": "application/json"},
+        timeout=5.0,
+    )
+    if result is None:
+        _log(config, "Desktop readiness notification failed: connection error")
+    elif result[0] != 200:
+        _log(config, "Desktop readiness could not be confirmed by the backend.")
+
+
 def _open_ready(config: RuntimeConfig, response: ControlResponse, loading: _LoadingWindow | None = None) -> None:
     instance = _instance(response)
     if not instance.endpoint:
@@ -390,9 +546,15 @@ def _open_ready(config: RuntimeConfig, response: ControlResponse, loading: _Load
         # A running app page reports its first paint too, so a reopened window is held the same way.
         loading = _open_loading(config, None)
     browser = loading.browser if loading is not None else EdgeBrowser(config)
+    reported = False
+    if loading is not None:
+        loading.show(15)
+        if loading.window is not None:
+            _log(config, f"Caught Edge HWND={loading.window.hwnd} PID={loading.window.pid} created={loading.window.created} image={loading.window.executable}")
+            _report_window_ready(config, instance.nonce, loading.window)
+            reported = True
     try:
         if loading is not None:
-            loading.show(15)
             identity = browser.open(instance.endpoint, launched_before=loading.before, launched=True)
         else:
             identity = browser.open(instance.endpoint)
@@ -401,21 +563,8 @@ def _open_ready(config: RuntimeConfig, response: ControlResponse, loading: _Load
         return
     for window in browser.observed_windows:
         _log(config, f"Observed Edge HWND={window.hwnd} PID={window.pid} created={window.created} image={window.executable}")
-    if browser.observed_windows:
-        window = browser.observed_windows[-1]
-        connection = http.client.HTTPConnection(config.host, config.port, timeout=5)
-        try:
-            connection.request("POST", config.app_path + "api/app/window-ready",
-                               json.dumps({"hwnd": window.hwnd, "pid": window.pid, "created": window.created}),
-                               {"X-FSNE-Control": instance.nonce, "Content-Type": "application/json"})
-            result = connection.getresponse()
-            result.read()
-            if result.status != 200:
-                _log(config, "Desktop readiness could not be confirmed by the backend.")
-        except OSError as exc:
-            _log(config, f"Desktop readiness notification failed: {exc}")
-        finally:
-            connection.close()
+    if not reported and browser.observed_windows:
+        _report_window_ready(config, instance.nonce, browser.observed_windows[-1])
     repair_observed_identity(config, browser, identity)
 
 

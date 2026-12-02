@@ -39,7 +39,7 @@ function harness(facets=fixture()){
   ctx.statusFacts=null;
   ctx.statusData=()=>ctx.statusFacts||ctx.STATUS;
   function load(start,end){vm.runInContext(template.slice(template.indexOf(start),template.indexOf(end)),ctx)}
-  load('const cmp=','/*ONBOARDING*/');
+  load('const cmp=','// Uploads and run management');
   load('function dohSummary(','let B,TOT,TPTS;');
   load('const statusSortMetrics=','const statusFilters=');
   load('const statusCategoryLabel=','function statusCell(');

@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from ctypes import wintypes
 from dataclasses import dataclass
 from pathlib import Path
-from uuid import UUID
+from typing import Self
 
 from desktop.contracts import ContractError
 
@@ -40,6 +40,8 @@ class _Guid(ctypes.Structure):
 
     @classmethod
     def parse(cls, value: str):
+        from uuid import UUID
+
         return cls((ctypes.c_ubyte * 16).from_buffer_copy(UUID(value).bytes_le))
 
 
@@ -317,11 +319,118 @@ class AppWindowCatcher:
             user.UnhookWinEvent(hook)
 
 
+_WAIT_OBJECT_0 = 0x00000000
+_WAIT_TIMEOUT = 0x00000102
+
+
+def boot_event_name(install_id: str) -> str:
+    """Manual-reset Win32 named event signaled once the HTTP listener is accepting."""
+    return f"Local\\FSNE-boot-{install_id}"
+
+
+def ready_event_name(install_id: str) -> str:
+    """Manual-reset Win32 named event signaled once the backend reaches ready state."""
+    return f"Local\\FSNE-ready-{install_id}"
+
+
+class NamedEvent:
+    """Thin wrapper around a Windows manual-reset named Event handle."""
+
+    def __init__(self, handle: int, name: str) -> None:
+        self._handle: int | None = handle
+        self.name = name
+
+    def signal(self) -> bool:
+        if self._handle is None or sys.platform != "win32":
+            return False
+        _, kernel, _, _ = _libraries()
+        kernel.SetEvent.argtypes = [wintypes.HANDLE]
+        kernel.SetEvent.restype = wintypes.BOOL
+        return bool(kernel.SetEvent(self._handle))
+
+    def reset(self) -> bool:
+        if self._handle is None or sys.platform != "win32":
+            return False
+        _, kernel, _, _ = _libraries()
+        kernel.ResetEvent.argtypes = [wintypes.HANDLE]
+        kernel.ResetEvent.restype = wintypes.BOOL
+        return bool(kernel.ResetEvent(self._handle))
+
+    def wait(self, timeout: float, *, process_handle: int | None = None) -> str:
+        """Wait for the event (or optional process exit). Returns signaled/process_exited/timeout/error."""
+        if self._handle is None or sys.platform != "win32":
+            return "error"
+        _, kernel, _, _ = _libraries()
+        ms = max(0, int(timeout * 1000))
+        if process_handle:
+            handles = (wintypes.HANDLE * 2)(self._handle, process_handle)
+            kernel.WaitForMultipleObjects.argtypes = [
+                wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE), wintypes.BOOL, wintypes.DWORD,
+            ]
+            kernel.WaitForMultipleObjects.restype = wintypes.DWORD
+            result = kernel.WaitForMultipleObjects(2, handles, False, ms)
+            if result == _WAIT_OBJECT_0:
+                return "signaled"
+            if result == _WAIT_OBJECT_0 + 1:
+                return "process_exited"
+            if result == _WAIT_TIMEOUT:
+                return "timeout"
+            return "error"
+        kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        kernel.WaitForSingleObject.restype = wintypes.DWORD
+        result = kernel.WaitForSingleObject(self._handle, ms)
+        if result == _WAIT_OBJECT_0:
+            return "signaled"
+        if result == _WAIT_TIMEOUT:
+            return "timeout"
+        return "error"
+
+    def close(self) -> None:
+        handle, self._handle = self._handle, None
+        if handle is None or sys.platform != "win32":
+            return
+        _, kernel, _, _ = _libraries()
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel.CloseHandle(handle)
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        self.close()
+
+
+def open_named_event(name: str) -> NamedEvent | None:
+    """Create or open a Windows manual-reset named Event; None on non-Windows or failure."""
+    if sys.platform != "win32":
+        return None
+    try:
+        _, kernel, _, _ = _libraries()
+        kernel.CreateEventW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR]
+        kernel.CreateEventW.restype = wintypes.HANDLE
+        handle = kernel.CreateEventW(None, True, False, name)
+        return NamedEvent(int(handle), name) if handle else None
+    except OSError:
+        return None
+
+
+def _matches_edge_window(window: Window, edge: Path, *, include_hidden: bool = False) -> bool:
+    """O(1) revalidation of a single HWND's class, image, PID and creation time."""
+    if sys.platform != "win32":
+        return False
+    if not include_hidden:
+        user, _, _, _ = _libraries()
+        user.IsWindowVisible.argtypes = [wintypes.HWND]
+        if not user.IsWindowVisible(window.hwnd):
+            return False
+    return _edge_window(window.hwnd, edge) == window
+
+
 def unconceal_window(window: Window) -> bool:
     """Make a window concealed by ``AppWindowCatcher`` visible; True if it was changed."""
     if sys.platform != "win32":
         return False
-    if window not in edge_windows(window.executable, include_hidden=True):
+    if not _matches_edge_window(window, window.executable, include_hidden=True):
         return False
     user = _window_api()
     if not user.GetWindowLongPtrW(window.hwnd, _GWL_EXSTYLE) & _WS_EX_LAYERED:
@@ -341,7 +450,7 @@ def maximize_window(window: Window) -> bool:
     """
     if sys.platform != "win32":
         return False
-    if window not in edge_windows(window.executable, include_hidden=True):
+    if not _matches_edge_window(window, window.executable, include_hidden=True):
         return False
     user = _window_api()
     user.IsZoomed.argtypes = [wintypes.HWND]
@@ -362,7 +471,7 @@ def close_window(window: Window, *, include_hidden: bool = False) -> None:
     """Close only the retained HWND after checking its process creation identity."""
     if sys.platform != "win32":
         return
-    if window not in edge_windows(window.executable, include_hidden=include_hidden):
+    if not _matches_edge_window(window, window.executable, include_hidden=include_hidden):
         return
     user, _, _, _ = _libraries()
     user.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
@@ -375,7 +484,7 @@ def app_id(window: Window, edge: Path) -> str:
     """Read the observed AUMID after revalidating its window/process identity."""
     if sys.platform != "win32":
         raise RuntimeError("Windows shell properties are unavailable")
-    if window not in edge_windows(edge):
+    if not _matches_edge_window(window, edge):
         return ""
     _, _, shell, ole = _libraries()
     ole.CoInitializeEx.argtypes = [ctypes.c_void_p, wintypes.DWORD]
