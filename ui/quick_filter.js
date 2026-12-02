@@ -159,12 +159,37 @@ function vocabulary(defs,rows){
   }
   return {defs,dims,aliases,order:defs.map(d=>d.key),rowCount:n,_resolveCache:new Map(),_fuzzyCache:new Map()};
 }
+/* Independent server catalogs have labels and codes, but no joined rows or batch counts. */
+function catalogVocabulary(defs,catalog){
+  const V=vocabulary(defs,[]);V.rowCount=null;
+  for(const def of defs){
+    const dim=V.dims.get(def.key);
+    for(const option of catalog[def.key]||[]){
+      const value=String(typeof option==='string'?option:option.value??'');
+      if(dim.values.has(value))continue;
+      const label=(typeof option==='string'?option:option.label)||value||BLANK;
+      const name=(typeof option==='object'&&option.name)||label;
+      const raws=[...new Set([name,value,label].filter(Boolean))],texts=raws.map(text);
+      const entry={id:dim.values.size,value,name,label,raws,texts,weight:0,lowerLabel:norm(label)};
+      dim.values.set(value,entry);dim.list.push(entry);dim.allVals.push(value);
+      for(const lower of new Set([norm(label),...texts.map(t=>t.lower)])){
+        dim.lowerSet.add(lower);
+        const matches=dim.exactMap.get(lower)||[];matches.push(value);dim.exactMap.set(lower,matches);
+      }
+    }
+    dim.card=dim.values.size;
+    // Real dimension names take precedence over legacy report aliases (material → parent).
+    for(const alias of [def.key,norm(def.label),...(def.aliases||[])])V.aliases.set(norm(alias),def.key);
+  }
+  return V;
+}
 const dimLabel=(V,d)=>V.dims.get(d)?.label||d;
 const valueName=(V,d,v)=>V.dims.get(d)?.values.get(v)?.name??(v===''?BLANK:v);
 const valueLabel=(V,d,v)=>V.dims.get(d)?.values.get(v)?.label??(v===''?BLANK:v);
 const allValues=(V,d)=>V.dims.get(d)?.allVals||[];
 /* Fast row count using prebuilt columnar integer arrays; returns null if state references a dim outside V. */
 function countState(V,state){
+  if(V.rowCount==null)return null;
   if(!state)return V.rowCount;
   const active=[];
   for(const k in state){
@@ -356,7 +381,7 @@ function parsePartPrefix(V,raw){
   P.core=s;
   return P;
 }
-function pickBestDim(V,picks,dims,force,override,overrideKey){
+function pickBestDim(picks,dims,force,override,overrideKey){
   let best=null,bestScore=-1;
   for(const d of dims){
     if(picks[d]?.length){
@@ -415,7 +440,7 @@ function resolve(V,raw,override,groupForce,ovSig){
       testFn=compileGlob(pat.glob);display=pat.display;
     }
     const found=patternMatch(V,testFn,dims),key=norm(display);
-    const best=pickBestDim(V,found,dims,effectiveForce,override,key);
+    const best=pickBestDim(found,dims,effectiveForce,override,key);
     if(!best)return store({...P,kind:'none',label:'no match for '+display});
     const pick=found[best],vals=new Set(pick.map(x=>x.v));
     const others=Object.fromEntries(dims.filter(d=>d!==best&&found[d].length).map(d=>[d,found[d].length]));
@@ -425,7 +450,7 @@ function resolve(V,raw,override,groupForce,ovSig){
   const found=fuzzy(V,word,dims),picks={};
   for(const d of dims)picks[d]=tier(found[d]);
   const key=norm(word);
-  const best=pickBestDim(V,picks,dims,effectiveForce,override,key);
+  const best=pickBestDim(picks,dims,effectiveForce,override,key);
   if(!best)return store({...P,kind:'none',label:'no match for “'+word+'”'});
   const pick=picks[best],vals=new Set(pick.map(x=>x.v));
   const others=Object.fromEntries(dims.filter(d=>d!==best&&picks[d].length&&picks[d][0].s>=480).map(d=>[d,picks[d].length]));
@@ -540,7 +565,26 @@ function excludeState(V,base,items){
   return s;
 }
 
-const api={norm,score,globMatch,compileGlob,parseRegex,vocabulary,countState,fuzzy,patternMatch,scan,resolve,compile,mergeLayeredState,mergeFix,splitFix,token,serialize,serializeText,keepState,addState,excludeState,unionOf,valueName,valueLabel,dimLabel};
+/* The report and catalog panes use the same candidate search and field inheritance. */
+function querySuggestions(V,query,caret,override){
+  const compiled=compile(V,query,override);
+  const group=compiled.groups.find(g=>g.parts.some(p=>caret>=p.start&&caret<=p.end));
+  const part=group?.parts.find(p=>caret>=p.start&&caret<=p.end);
+  if(!part)return {part:null,groups:[]};
+  const P=parsePartPrefix(V,part.raw);
+  if(!P?.core)return {part,groups:[]};
+  let inherited=null;
+  for(const prior of group.parts){if(prior===part)break;if(prior.res.force)inherited=prior.res.force}
+  const force=P.force||inherited;
+  const dims=force?[force]:V.order,pat=buildPatternSpec(P.core,P.verb);
+  let found,mode='';
+  if(pat?.empty||pat?.parsed?.error||pat?.parsed?.empty)return {part,groups:[]};
+  if(pat?.mode==='regex'){found=patternMatch(V,v=>pat.parsed.rx.test(v),dims);mode='regex'}
+  else if(pat?.mode==='wildcard'){found=patternMatch(V,compileGlob(pat.glob),dims);mode='pattern'}
+  else found=fuzzy(V,pat?.exact??P.core.replace(/^"|"$/g,''),dims);
+  return {part,mode,groups:dims.filter(key=>found[key]?.length).map(key=>({key,values:found[key].map(x=>x.v)}))};
+}
+const api={querySuggestions,norm,score,globMatch,compileGlob,parseRegex,vocabulary,catalogVocabulary,countState,fuzzy,patternMatch,scan,resolve,compile,mergeLayeredState,mergeFix,splitFix,token,serialize,serializeText,keepState,addState,excludeState,unionOf,valueName,valueLabel,dimLabel};
 if(typeof module!=='undefined')module.exports=api;
 if(typeof document==='undefined'){root.FSNEQuick=api;return}
 
@@ -555,7 +599,8 @@ const setHTML=(el,markup)=>{
   const range=document.createRange();range.selectNodeContents(el);
   el.replaceChildren(range.createContextualFragment(markup));
 };
-const bindings=[];
+const bindings=[],guideContexts=[];
+const guideContext=()=>guideContexts.find(c=>c.visible())||null;
 let editing=null,toast=()=>{},fDown=null,sugg=null,sIdx=-1,items=[],suggEls=[],suggEnterHint=null,guide=null,guideTab='try',updateRaf=0,measureCtx=null;
 const rIC=typeof root.requestIdleCallback==='function'?fn=>root.requestIdleCallback(fn,{timeout:600}):fn=>setTimeout(fn,60);
 
@@ -1562,6 +1607,7 @@ function mountGuideReel(host,kind){
   reelCleanups.push(()=>{stop();io?.disconnect()});
 }
 function guideHTML(){
+  const context=guideContext();if(context)return context.html(guideTab);
   const b=bindings.find(visible);
   if(guideTab==='try')return `<p>${b?`Examples use this report’s data. Click any demo to pause or play, or click <b>Try</b> to run it on your table.`:'Open a report with a table to try these.'}</p>`+steps(b).map((s,i)=>`<section class="qf-step"><h4>${i+1}. ${s.t}</h4><p>${s.d}</p>${s.reel?`<div class="qf-reel" data-reel="${esc(s.reel)}" role="region" aria-label="Animated demo of ${esc(s.t)}"></div>`:''}${s.q&&b?`<p><code>${esc(s.q)}</code> <button type="button" class="btn sm" data-try="${i}">Try ▸</button></p>`:''}<p class="qf-expect">Expect: ${s.e}</p></section>`).join('');
   if(guideTab==='language')return `<table class="qf-gt"><tr><th>Type</th><th>Means</th></tr>
@@ -1607,12 +1653,17 @@ function openGuide(){
     $('[data-gclose]',guide).onclick=closeGuide;
     $$('[data-gtab]',guide).forEach(t=>t.onclick=()=>{guideTab=t.dataset.gtab;drawGuide()});
   }
+  const context=guideContext();
+  (modal()||document.body).append(guide);
+  if(context)context.load().then(()=>{if(guide.classList.contains('on'))drawGuide()}).catch(()=>{});
+  $('header p',guide).textContent=context?'Filter this view by typing or selecting values.':'Filter any table by typing or selecting.';
   drawGuide();guide.classList.add('on');document.body.classList.add('qf-guide-open');
   root.document.getElementById('qfGuideBtn')?.setAttribute('aria-expanded','true');
 }
 function closeGuide(){stopGuideReels();guide?.classList.remove('on');document.body.classList.remove('qf-guide-open');root.document.getElementById('qfGuideBtn')?.setAttribute('aria-expanded','false')}
 function toggleGuide(){if(guide?.classList.contains('on'))closeGuide();else openGuide()}
 function tryStep(i){
+  const context=guideContext();if(context){context.tryStep(i);return}
   const b=bindings.find(visible),s=b&&steps(b)[i];if(!s?.q)return;
   if(editing)closeBar(editing);
   b.sel.clear();b.sheet.scrollIntoView({block:'nearest'});openBar(b);
@@ -1650,5 +1701,5 @@ document.addEventListener('keyup',onKeyUp);
 addEventListener('resize',()=>{if(editing){editing.geom=null;if(sugg&&!sugg.hidden)suggest(editing)}});
 addEventListener('blur',()=>{if(fDown){const {b}=fDown;fDown=null;b.group.endPreview();drawIdle(b)}});
 document.addEventListener('scroll',e=>{if(sugg&&!sugg.hidden&&!sugg.contains(e.target))hideSuggest()},{capture:true,passive:true});
-root.FSNEQuick={...api,attach,init,openGuide,closeGuide,refreshVisible,bindings};
+root.FSNEQuick={...api,attach,init,openGuide,closeGuide,refreshVisible,bindings,registerGuide:context=>guideContexts.push(context)};
 })(typeof window!=='undefined'?window:globalThis);

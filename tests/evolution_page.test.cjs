@@ -43,7 +43,7 @@ function page() {
   const document = {body: new Element(), querySelector: $, querySelectorAll: () => [], createElement: () => new Element(),
     createTextNode: text => text, addEventListener() {}};
   const requests = [];
-  let host, data, locked, blob, intercept, lineage = [];
+  let host, data, locked, blob, intercept, quick, lineage = [];
   function payload(url) {
     const path = JSON.parse(url.searchParams.get('path') || '[]');
     const baseRsl = url.pathname.includes('/rsl');
@@ -72,6 +72,7 @@ function page() {
       if (url.pathname.endsWith('/detail')) result = {links: {}, transitions: {}, lineages: {brand: [], rsl: [], exp: []}, brands: []};
       return {ok: true, json: async () => result};
     },
+    FSNEQuickPane: {attach(options) { quick = options; return {refresh() {}}; }},
     FSNE: {refChart: {create(value, datasets) {
       host = value;
       const ctrl = {
@@ -92,6 +93,7 @@ function page() {
   };
   vm.runInContext(fs.readFileSync('ui/evolution/page.js', 'utf8'), context);
   return {evolution: context.FSNE.evolution, $, requests, dropdowns,
+    get quick() { return quick; },
     get host() { return host; }, get data() { return data; }, get blob() { return blob; },
     intercept(value) { intercept = value; },
     trace(value) { lineage = value; },
@@ -105,6 +107,14 @@ function page() {
 const node = (id, month = 'Aug') => ({id, kind: 'category', label: id.split(':').at(-1), month, month_key:id.split(':')[1]});
 const json = value => JSON.parse(JSON.stringify(value));
 const flush = () => new Promise(resolve => setImmediate(resolve));
+
+test('returning from a report modal before a main-page visit detaches the quick-filter scope safely',async()=>{
+  const p=page(),previous=p.evolution.captureView();
+  await p.open();assert.equal(p.quick.disabled(),false);
+  await p.evolution.restoreView(previous);
+  assert.equal(p.quick.scopeKey(),'detached');assert.equal(p.quick.disabled(),true);
+  await p.open();assert.notEqual(p.quick.scopeKey(),'detached');assert.equal(p.quick.disabled(),false);
+});
 
 test('opening evolution starts at the latest months for direct, scoped and repeated visits', async () => {
   const p = page();
@@ -530,4 +540,73 @@ test('RSL filter states per-month behavior and disables on >10M cohort while pre
   // Refreshing the dropdown after a commit retains the per-month hint.
   rsl.refresh();
   assert.match(rsl.button.title, /RSL: 3M–6M — applied to each monthly snapshot independently/i);
+});
+
+test('Evolution quick filter shares catalog context, exact material labels and dropdown selections', async () => {
+  const p=page();
+  p.intercept(url=>url.pathname.endsWith('/filters')?{ok:true,json:async()=>({
+    brand:['Brand A','Brand B'],parent:['101'],town:['Dhaka','Sylhet'],material:['1001','1002'],
+    rsl:['3M–6M','<3M'],material_labels:{1002:'Pack B · 1002'}})}:null);
+  await p.evolution.open({root:p.$('#root'),api:path=>`/api/${path}`,unit:'bdt'});
+  const catalog=await p.quick.catalog();
+  assert.equal(catalog.material[1].label,'Pack B · 1002');
+  assert.equal(p.quick.dimensions().find(d=>d.key==='material').aliases.includes('code'),true);
+  p.quick.apply({brand:{mode:'include',values:['Brand B']},town:{mode:'exclude',values:['Dhaka']},material:{mode:'include',values:['1002']}});
+  await flush();
+  const request=p.requests.filter(u=>u.pathname==='/api/evolution/exposure').at(-1);
+  assert.deepEqual(request.searchParams.getAll('brand'),['Brand B']);
+  assert.deepEqual(request.searchParams.getAll('town'),['Sylhet']);
+  assert.deepEqual(request.searchParams.getAll('material'),['1002']);
+  assert.deepEqual([...p.dropdowns.get('town').selection()],['Sylhet']);
+  assert.deepEqual(json(p.quick.rules().material),{mode:'include',values:['1002']});
+  assert.deepEqual(json(p.quick.rules().town),{mode:'exclude',values:['Dhaka']});
+  const prior=json(p.quick.rules());
+  p.dropdowns.get('town').apply(new Set(['Dhaka']));await flush();
+  assert.deepEqual(json(p.quick.rules().town),{mode:'include',values:['Dhaka']});
+  p.quick.apply(prior);await flush();
+  assert.deepEqual(json(p.quick.rules().town),{mode:'exclude',values:['Dhaka']});
+  p.quick.apply({});await flush();
+  assert.deepEqual(json(p.quick.rules()),{});
+  assert.equal(p.dropdowns.get('town').selection(),null);
+});
+
+test('Evolution quick filter preserves inherited category/as-of bounds and refuses empty or out-of-scope fields', async () => {
+  const p=page();
+  p.intercept(url=>url.pathname.endsWith('/filters')?{ok:true,json:async()=>({brand:['Brand A','Brand B'],
+    parent:['101'],town:['Dhaka','Sylhet'],material:['1001'],rsl:['3M–6M'],material_labels:{}})}:null);
+  await p.evolution.open({root:p.$('#root'),api:path=>`/api/${path}`,unit:'bdt',scope:{lens:'exposure',asOf:'2026-08-30',
+    filters:{brand:['Brand A'],town:['Dhaka','Sylhet'],category:['sales_push']}}});
+  await p.quick.catalog();
+  const catalogRequest=p.requests.filter(u=>u.pathname.endsWith('/filters')).at(-1);
+  assert.equal(catalogRequest.searchParams.get('as_of'),'2026-08-30');
+  assert.deepEqual(catalogRequest.searchParams.getAll('category'),['sales_push']);
+  assert.deepEqual(catalogRequest.searchParams.getAll('town'),['Dhaka','Sylhet']);
+  assert.throws(()=>p.quick.apply({brand:{mode:'include',values:['Brand B']}}),/Nothing is left/);
+  assert.throws(()=>p.quick.apply({brand:{mode:'exclude',values:['Brand A','Brand B']}}),/Nothing is left/);
+  p.quick.apply({town:{mode:'include',values:['Sylhet']}});await flush();
+  const selected=p.requests.filter(u=>u.pathname==='/api/evolution/exposure').at(-1);
+  assert.deepEqual(selected.searchParams.getAll('town'),['Sylhet']);
+  assert.deepEqual(selected.searchParams.getAll('brand'),['Brand A']);
+  assert.deepEqual(selected.searchParams.getAll('category'),['sales_push']);
+  assert.equal(selected.searchParams.get('as_of'),'2026-08-30');
+  p.quick.apply({});await flush();
+  assert.deepEqual([...p.dropdowns.get('town').selection()],['Dhaka','Sylhet']);
+  assert.deepEqual(json(p.quick.rules()),{});
+});
+
+test('quick-filter catalogs reject stale scopes, retry failures, and omit RSL only for cohort', async () => {
+  const p=page();await p.open();
+  let release;
+  p.intercept(url=>url.pathname.endsWith('/filters')?new Promise(resolve=>{release=resolve}):null);
+  const pending=p.quick.catalog();
+  const rejected=assert.rejects(pending,/scope changed/i);
+  await p.evolution.open({root:p.$('#root'),api:path=>`/api/${path}`,unit:'bdt',scope:{lens:'cohort',asOf:'2026-09-30',filters:{}}});
+  release({ok:true,json:async()=>({})});await rejected;
+  assert.equal(p.quick.dimensions().some(d=>d.key==='rsl'),false);
+  p.intercept(url=>url.pathname.endsWith('/filters')?{ok:false,json:async()=>({error:'Try catalog again'})}:null);
+  await assert.rejects(p.quick.catalog(),/Try catalog again/);
+  p.intercept(url=>url.pathname.endsWith('/filters')?{ok:true,json:async()=>({brand:['Brand A'],material_labels:{}})}:null);
+  await p.quick.catalog();
+  p.quick.apply({brand:{mode:'include',values:['Brand A']},rsl:{mode:'include',values:['<3M']}});await flush();
+  assert.equal(p.requests.filter(u=>u.pathname==='/api/evolution/cohort').at(-1).searchParams.get('rsl'),null);
 });

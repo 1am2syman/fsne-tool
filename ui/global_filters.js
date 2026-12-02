@@ -6,6 +6,7 @@
     {key:'material',label:'Materials',hint:'Exact material codes, including individual pack sizes.'}];
   let saved=structuredClone(GLOBAL_FILTERS),draft=structuredClone(saved),options={},loaded=false,loading=null,busy=false;
   const controls=new Map(),modes=new Map();
+  let quick=null;
   const signature=rules=>JSON.stringify(Object.entries(rules).sort().map(([k,r])=>[k,r.mode,[...r.values].sort()]));
   const dirty=()=>signature(saved)!==signature(draft);
   const summary=rules=>definitions.filter(d=>rules[d.key]).map(d=>{
@@ -22,11 +23,15 @@
     $('#globalFilterState').textContent=dirty()?'Unapplied changes':Object.keys(saved).length?'Scope applied':'All data included';
     $('#globalScopeBanner').hidden=!Object.keys(GLOBAL_FILTERS).length;
     $('#globalScopeSummary').textContent=summary(GLOBAL_FILTERS);
+    quick?.refresh();
   }
   function message(text,error=false){const el=$('#globalFilterMessage');el.textContent=text;el.dataset.error=String(error)}
   async function api(method,body){
     const url=new URL(location.pathname.replace(/\/index\.html$/,'').replace(/\/?$/,'/')+'api/global-filters',location.origin);
-    if(method==='GET'&&RUN_ID)url.searchParams.set('run',RUN_ID);
+    if(method==='GET'){
+      url.searchParams.set('quick','1');
+      if(RUN_ID)url.searchParams.set('run',RUN_ID);
+    }
     const response=await fetch(url,{method,headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined});
     const result=await response.json();if(!response.ok)throw Error(result.error||'Could not save global filters');return result;
   }
@@ -67,6 +72,16 @@
       message('Changes are ready. Apply global filters to update every view.');refresh();
     };
   }
+  quick=window.FSNEQuickPane.attach({
+    container:$('#globalQuickFilter'),box:'ALL',label:'All reports',commitLabel:'Stage choices',
+    dimensions:()=>definitions.map(({key,label})=>({key,label,aliases:key==='material'?['material','materials','code','codes']:[]})),
+    scopeKey:()=>String(RUN_ID||'')+'|'+signature(saved),
+    rules:()=>draft,disabled:()=>busy,allowEmpty:true,
+    catalog:async()=>{await load();if(!loaded)throw Error('Filter values unavailable. Close and try again.');return options},
+    apply:rules=>{draft=rules;message('Changes are ready. Apply global filters to update every view.');refresh()},
+    message:(text,error=false)=>{message(text,error);window.__FSNE_UI__.toast?.(text)},
+    control:key=>controls.get(key)?.button,
+  });
   async function save(reload=true){
     if(busy)return;busy=true;refresh();message('Applying global filters…');
     try{

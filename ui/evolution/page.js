@@ -21,6 +21,7 @@
   let reportScope = {}, filterSeq = 0, materialLabels = {};
   const filterCatalogs = new Map();
   const filterDropdowns = new Map();
+  let quick = null, quickCatalog = {}, quickRules = {};
   const DATASETS = { default_metric: LENSES[0].key, metric_options: LENSES.map((l) => ({ key: l.key, label: l.label, measure: l.measure, category_dimension: l.dimension, included_good_stock_policy: l.policy })), metrics: {} };
   let env = null, ctrl = null, mounted = false, seq = 0, lockSeq = 0, pendingLockId = null, current = null, observer = null, lastWidth = 0, drill = null;
 
@@ -171,6 +172,7 @@
       }
     });
     $('#evFilterClear').hidden = !Object.entries(filters).some(([key, values]) => !(cohort && key === 'rsl') && JSON.stringify(values) !== JSON.stringify(reportScope[key] || []));
+    quick?.refresh();
   }
 
   function mountFilters() {
@@ -205,13 +207,48 @@
       applyFilters();
     };
     container.append(clear);
+    const dock = document.createElement('div');
+    dock.id = 'evQuickFilter';container.append(dock);
+    quick = root.FSNEQuickPane?.attach({
+      container: dock, box: 'EV', label: 'This chart', commitLabel: 'Apply filter',
+      dimensions: () => dimensions.filter(d => state.lens !== 'cohort' || d.key !== 'rsl')
+        .map(d => ({ ...d, aliases: d.key === 'material' ? ['material', 'materials', 'code', 'codes'] : [] })),
+      scopeKey: () => env ? env.api('evolution/filters?' + filterQuery(effectiveFilters(reportScope)).slice(1)) + '|' + state.lens : 'detached',
+      disabled: () => !env,
+      rules: () => Object.fromEntries(dimensions.filter(d => !(state.lens === 'cohort' && d.key === 'rsl') && filters[d.key].length && JSON.stringify(filters[d.key]) !== JSON.stringify(reportScope[d.key] || []))
+        .map(({ key }) => {
+          const prior = quickRules[key], bounds = reportScope[key] || [];
+          const selected = prior && (prior.mode === 'include' ? prior.values : (quickCatalog[key] || []).filter(value => !prior.values.includes(value)))
+            .filter(value => !bounds.length || bounds.includes(value)).sort();
+          return [key, selected && JSON.stringify(selected) === JSON.stringify(filters[key])
+            ? { mode: prior.mode, values: [...prior.values] } : { mode: 'include', values: [...filters[key]] }];
+        })),
+      control: key => filterDropdowns.get(key)?.button,
+      catalog: async () => {
+        const catalog = await filterCatalog(effectiveFilters(reportScope), true);
+        quickCatalog = catalog;
+        return { ...Object.fromEntries(dimensions.map(({ key }) => [key, (catalog[key] || []).map(value => ({ value, label: filterLabel(key, value) }))])), quick: catalog.quick };
+      },
+      apply: rules => {
+        const next = {};
+        dimensions.forEach(({ key }) => {
+          if (state.lens === 'cohort' && key === 'rsl') return;
+          const rule = rules[key], bounds = reportScope[key] || [];
+          if (!rule) { next[key] = [...bounds]; return; }
+          const chosen = rule.mode === 'include' ? rule.values : (quickCatalog[key] || []).filter(value => !rule.values.includes(value));
+          next[key] = chosen.filter(value => !bounds.length || bounds.includes(value)).sort();
+          if (!next[key].length) throw new Error('Nothing is left for ' + FILTER_LABELS[key] + ' within this report scope — change the query');
+        });
+        quickRules = Object.fromEntries(Object.entries(rules).map(([key, rule]) => [key, { mode: rule.mode, values: [...rule.values] }]));
+        Object.assign(filters, next);applyFilters();
+      },
+      message: text => root.__FSNE_UI__?.toast(text),
+    });
   }
 
-  async function filterOptions(key) {
+  async function filterCatalog(context, includeFacts = false) {
     const request = filterSeq;
-    // Keep the clicked report bounds while letting each dropdown expand its own selection.
-    const context = { ...effectiveFilters(), [key]: reportScope[key] || [] };
-    const path = 'evolution/filters?' + filterQuery(context).slice(1);
+    const path = 'evolution/filters?' + filterQuery(context).slice(1) + (includeFacts ? '&quick=1' : '');
     const cacheKey = env.api(path);
     if (!filterCatalogs.has(cacheKey)) {
       const pending = getJson(path).catch(error => { filterCatalogs.delete(cacheKey); throw error; });
@@ -221,6 +258,12 @@
     const options = await filterCatalogs.get(cacheKey);
     if (request !== filterSeq) throw new Error('Filter scope changed');
     materialLabels = { ...materialLabels, ...options.material_labels };
+    return options;
+  }
+
+  async function filterOptions(key) {
+    // Keep the clicked report bounds while letting each dropdown expand its own selection.
+    const options = await filterCatalog({ ...effectiveFilters(), [key]: reportScope[key] || [] });
     return (options[key] || []).map(value => ({ value, label: filterLabel(key, value) }));
   }
 
@@ -380,7 +423,7 @@
     $('#evGap').addEventListener('input', (e) => setGap(e.target.value));
     $('#evGapReset').addEventListener('click', () => setGap(GAP.start));
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && !document.querySelector('#scopeDialog[open]') && !$('#r-evolution').hidden && ctrl && ctrl.current && ctrl.current.describe()) { ctrl.clear(); syncSelection(); }
+      if (!e.defaultPrevented && e.key === 'Escape' && !document.querySelector('#scopeDialog[open]') && !$('#r-evolution').hidden && ctrl && ctrl.current && ctrl.current.describe()) { ctrl.clear(); syncSelection(); }
     });
     let resizeTimer = 0;
     observer = new ResizeObserver(() => {

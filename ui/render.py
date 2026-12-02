@@ -18,6 +18,7 @@ UI_SCRIPTS: dict[str, str] = {
     "PAYLOAD_CODEC": "payload_codec.js",
     "REPORT_FILTERS": "report_filters.js",
     "QUICK_FILTER": "quick_filter.js",
+    "QUICK_FILTER_PANE": "quick_filter_pane.js",
     "SAVE_BARRIER": "save_barrier.js",
     "ONBOARDING": "onboarding.js",
     "STORAGE": "storage.js",

@@ -31,6 +31,7 @@ from pathlib import Path
 
 import polars as pl
 
+from .filter_facts import count_facts
 from .io import EXCEL_SUFFIXES, resolve_path
 from .io import date as parse_date
 from .movement import batch_key
@@ -1166,15 +1167,21 @@ def _report_cutoff(as_of: str | None) -> dt.date | None:
         raise InvalidFilter("Invalid report date; use YYYY-MM-DD") from exc
 
 
-def filter_options(history_dir: Path, data_dir: Path | None, out_dir: Path, filters: dict[str, list[str]] | None = None, *, as_of: str | None = None) -> dict:
-    """Catalogs for the matching report scope, including exact child material codes."""
+def filter_options(history_dir: Path, data_dir: Path | None, out_dir: Path, filters: dict[str, list[str]] | None = None, *, as_of: str | None = None, quick: bool = False) -> dict:
+    """Catalogs for the matching report scope, optionally with joint snapshot-row counts."""
     cutoff = _report_cutoff(as_of)
     signature = _signature(history_dir, data_dir)
     manifest = _read_manifest(out_dir / "cached" / signature / "manifest.json")
-    if not filters and not cutoff and manifest.get("signature") == signature and "filters" in manifest:
+    if not quick and not filters and not cutoff and manifest.get("signature") == signature and "filters" in manifest:
         return manifest["filters"]
     prep = _prepared(history_dir, data_dir, signature)
-    return _filter_catalog(prep.scoped(filters or {}, cutoff), scoped=bool(filters or cutoff))
+    scoped = prep.scoped(filters or {}, cutoff)
+    result = _filter_catalog(scoped, scoped=bool(filters or cutoff))
+    if quick:
+        result['quick'] = count_facts([scoped.frame],
+            {key: 'material_code' if key == 'material' else key for key in FILTER_KEYS},
+            noun='snapshot rows')
+    return result
 
 
 def _filter_catalog(prep: Prepared, *, scoped: bool = False) -> dict:

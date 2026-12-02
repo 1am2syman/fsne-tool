@@ -1,0 +1,11 @@
+[extend]
+useDefault = true
+
+# Public browser-window IDs used by boot tests, never authentication credentials.
+# Both the fixture path and the complete value must match; other secrets still fail.
+[[allowlists]]
+description = "Deterministic boot-window test identifiers"
+condition = "AND"
+paths = ['''(^|/)tests/test_(boot|startup_wave2)\.py$''']
+regexTarget = "secret"
+regexes = ['''^(0123456789abcdef|fedcba9876543210)$''']

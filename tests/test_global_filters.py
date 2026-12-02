@@ -158,6 +158,13 @@ def test_persistence_and_evolution_routes_cannot_broaden_global_scope(tmp_path, 
             status, data = request(port, 'GET', f'/api/global-filters?run={run["id"]}')
             assert status == 200 and data['filters'] == filters
             assert len(data['options']['town']) == 2  # Catalog remains available for editing.
+            assert 'quick' not in data['options']
+            status, counted = request(port, 'GET', f'/api/global-filters?run={run["id"]}&quick=1')
+            assert status == 200
+            facts = counted['options']['quick']
+            assert facts['noun'] == 'saved rows'
+            assert sum(row[-1] for row in facts['rows']) == history.height + 3
+            assert {row[0] for row in facts['rows']} == {'Dhaka', 'Sylhet'}
             base = f'/api/runs/{run["id"]}/evolution/'
             status, data = request(port, 'GET', base + 'exposure')
             assert status == 200 and opening(data, 3) == 600.
@@ -165,6 +172,10 @@ def test_persistence_and_evolution_routes_cannot_broaden_global_scope(tmp_path, 
             assert status == 200 and opening(data, 3) == 0
             status, data = request(port, 'GET', base + 'filters')
             assert status == 200 and data['town'] == ['Dhaka'] and data['brand'] == ['Brand A']
+            status, counted = request(port, 'GET', base + 'filters?quick=1&as_of=2026-07-28')
+            assert status == 200
+            facts = counted['quick']
+            assert facts['rows'] and all(row[0] == 'Dhaka' and row[3] == 'Brand A' for row in facts['rows'])
             status, _ = request(port, 'POST', '/api/global-filters', {'bad': {}})
             assert status == 400 and storage.load_global_filters() == filters
             assert request(port, 'POST', '/api/global-filters', {}) == (200, {'filters': {}})

@@ -45,6 +45,7 @@ from uuid import uuid4
 
 from desktop.contracts import ContractError
 from server.boot import BootState, painted_window, parse_boot_wait
+from src.filter_facts import count_facts
 from ui.render import extract_legacy, render, ui_asset
 from ui.wire_cache import (
     VALID_SLICE_ENDPOINTS,
@@ -315,7 +316,7 @@ def make_handler(store: Store, *, diagnostics: Diagnostics | None = None,
                     available = evolution.filter_options(history, data, out)
                     filters = global_filters.intersect(filters, rules, available)
                 if lens == "filters":
-                    return self._json(evolution.filter_options(history, data, out, filters, as_of=as_of))
+                    return self._json(evolution.filter_options(history, data, out, filters, as_of=as_of, quick=params.get('quick') == ['1']))
                 selection_path = None
                 if part.startswith("selection") or part == "facts":
                     try:
@@ -510,8 +511,10 @@ def make_handler(store: Store, *, diagnostics: Diagnostics | None = None,
                 import polars as pl
 
                 frames.append(pl.read_parquet(current))
-            return self._json({'filters': storage.load_global_filters(),
-                               'options': global_filters.catalog(frames)})
+            result = {'filters': storage.load_global_filters(), 'options': global_filters.catalog(frames)}
+            if parse_qs(query).get('quick') == ['1']:
+                result['options']['quick'] = count_facts(frames, global_filters.COLUMNS, noun='saved rows')
+            return self._json(result)
 
         def _dispatch_admitted(self, method: str) -> None:
             parsed = urlsplit(self.path)

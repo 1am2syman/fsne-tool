@@ -1370,7 +1370,8 @@ button.doh-value:focus-visible{outline:2px solid var(--accent);outline-offset:3p
 #r-evolution .evo-state p{max-width:420px;font-size:13px}
 #r-evolution .rc-canvas{overflow-x:auto;overflow-y:hidden}
 #r-evolution svg.rc{stroke-linecap:butt;stroke-linejoin:miter;stroke-width:1}
-#r-evolution .evo-filters{display:grid;grid-template-columns:1fr 1.15fr 1.5fr 1fr .85fr auto;gap:10px;margin-bottom:16px;position:relative;z-index:5;align-items:center}
+#r-evolution .evo-filters{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr) minmax(0,1.5fr) minmax(0,1fr) minmax(0,.85fr) auto minmax(260px,310px);gap:10px;margin-bottom:16px;position:relative;z-index:5;align-items:center}
+#r-evolution .evo-filters>.qf-pane-dock{grid-column:7}
 #r-evolution .evo-filter{position:relative;min-width:0;width:auto}
 #r-evolution .evo-filter summary{position:relative;display:flex;flex-direction:column;align-items:flex-start;gap:4px;list-style:none;cursor:pointer;background:var(--btn-sec-bg);border:1px solid var(--line2);border-radius:10px;padding:9px 30px 9px 12px;font-size:11px;line-height:1.2;font-weight:500;color:var(--ink3);box-shadow:var(--btn-sec-shadow);transition:border-color .14s,box-shadow .14s,background .14s}
 #r-evolution .evo-filter summary:hover{background:var(--surface);border-color:color-mix(in srgb,var(--ink) 28%,var(--line2));box-shadow:0 2px 6px -1px rgba(18,21,40,.12),inset 0 1px 0 rgba(255,255,255,.9)}
@@ -1716,6 +1717,30 @@ button.doh-value:focus-visible{outline:2px solid var(--accent);outline-offset:3p
 .global-actions{display:flex;align-items:center;gap:6px;margin-left:auto}.global-actions .btn{height:24px;padding:0 9px;font-size:11px}
 #globalFilterMessage{margin:0;min-width:0;flex:1;font-size:11px;color:var(--bad)}
 #globalFilterMessage:not([data-error=true]){position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+/* Catalog-backed ƒx panes borrow an existing row; the expanded editor never reflows it. */
+.qf-pane-dock{min-width:0;align-self:center}
+.qf-pane-dock>.fx{border:1px solid var(--line2);border-radius:5px;height:28px;width:100%}
+.qf-pane-dock .fx .nb{width:43px;flex:none;font-size:10px}
+.qf-pane-dock .fx .fi{width:29px;flex:none;font-size:15px}
+.qf-pane-dock .fx .qf{flex:1;max-width:none;border-left:0;padding:0 8px;gap:5px}
+.qf-pane-dock .qf-ph{font-size:10.5px}
+.qf-pane-dock .qf-pane-key{display:flex;align-items:center;gap:5px;padding-right:6px}
+.qf-pane-help{border:0;background:none;padding:0;color:var(--ink3);font:500 11px var(--mono);cursor:pointer}
+.qf-pane-help:hover{color:var(--accent)}
+.qf-pane-dock kbd{font:500 10px var(--mono);border:1px solid var(--line2);border-bottom-width:2px;border-radius:4px;padding:0 4px;background:var(--surface);color:var(--ink2)}
+.qf-pane-dock [aria-disabled=true]{opacity:.5;cursor:default}
+.qf-pane-dock.is-editing>.fx{position:absolute;left:0;right:0;top:3px;width:auto;height:auto;min-height:64px;align-items:stretch;border:2px solid var(--accent);border-radius:0 0 9px 9px;box-shadow:0 14px 32px -12px rgba(18,21,40,.28);z-index:30;overflow:visible}
+.qf-pane-dock .qf-edit{gap:4px;padding:5px 10px 7px}
+.qf-pane-dock .qf-readout{min-width:150px;font-size:11px}
+.qf-pane-dock .qf-readout b{font-size:11px}
+.qf-pane-dock .qf-readout button{border:0;background:none;padding:0;color:var(--accent);font-size:10.5px}
+.qf-pane-dock .qf-pane-close{align-self:flex-start;border:0;background:none;color:var(--ink3);padding:4px 7px;font-size:16px}
+.qf-pane-sugg .qf-sg-i[aria-selected=true]{background:var(--accent);color:var(--accent-ink)}
+.qf-pane-sugg .qf-sg-i[aria-selected=true] small{color:var(--accent-ink)}
+.global-settings header{position:relative}
+#globalQuickFilter{flex:1;margin:0 6px}
+#globalQuickFilter>.fx{height:24px}
+#globalQuickFilter.is-editing>.fx{height:auto;top:0}
 /* Server controls share the sidebar footer and use a modal above every view. */
 #appControlDialog{margin:auto;width:480px;max-width:calc(100vw - 48px);padding:26px;border:1px solid var(--line2);border-radius:16px;background:var(--surface);color:var(--ink);box-shadow:0 24px 80px rgba(18,21,40,.2)}
 #appControlDialog::backdrop{background:rgba(18,21,40,.35)}
@@ -1922,7 +1947,7 @@ button.doh-value:focus-visible{outline:2px solid var(--accent);outline-offset:3p
     </div>
   </div>
   <section class="global-settings" aria-labelledby="globalFiltersTitle">
-    <header><h2 id="globalFiltersTitle">Global filters</h2><span class="global-state" id="globalFilterState">All data included</span><span class="global-help" tabindex="0" aria-label="About global filters" title="Saved across all reports, runs, settled history and report CSV exports. Report filters narrow this scope further. Exact material codes include pack sizes. Calculations and settled records stay unchanged; action plan input files keep all batches for upload and settlement.">ⓘ</span><p id="globalFilterMessage" role="status" aria-live="polite"></p><div class="global-actions"><button class="btn ghost" type="button" id="globalFilterReset">Reset</button><button class="btn primary" type="button" id="globalFilterApply" disabled>Apply</button></div></header>
+    <header><h2 id="globalFiltersTitle">Global filters</h2><span class="global-state" id="globalFilterState">All data included</span><span class="global-help" tabindex="0" aria-label="About global filters" title="Saved across all reports, runs, settled history and report CSV exports. Report filters narrow this scope further. Exact material codes include pack sizes. Calculations and settled records stay unchanged; action plan input files keep all batches for upload and settlement.">ⓘ</span><p id="globalFilterMessage" role="status" aria-live="polite"></p><div id="globalQuickFilter"></div><div class="global-actions"><button class="btn ghost" type="button" id="globalFilterReset">Reset</button><button class="btn primary" type="button" id="globalFilterApply" disabled>Apply</button></div></header>
     <div class="global-fields" id="globalFilterFields"></div>
   </section>
   <h2 style="font:400 24px var(--serif);margin-bottom:14px">Storage folders</h2>
@@ -2316,6 +2341,7 @@ button.doh-value:focus-visible{outline:2px solid var(--accent);outline-offset:3p
 <!--SCRIPT:PAYLOAD_CODEC-->
 <!--SCRIPT:REPORT_FILTERS-->
 <!--SCRIPT:QUICK_FILTER-->
+<!--SCRIPT:QUICK_FILTER_PANE-->
 <!--SCRIPT:SAVE_BARRIER-->
 <script>
 (() => {
