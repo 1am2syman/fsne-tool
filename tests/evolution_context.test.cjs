@@ -56,3 +56,30 @@ test('locked tooltip mixtures preserve split rows and use their category context
   assert.deepEqual(rows('category:M1:good_stock','rsl'),[[0,'>10M',1000]]);
   assert.deepEqual(rows('category:M1:sales_push','exposure'),[[0,'Exposure',500],[0,'Non-exposure closing stock',500]]);
 });
+test('refchart legend and tooltip kind labels use domain measure names instead of raw internal kinds',()=>{
+  const chart=fs.readFileSync('ui/evolution/refchart.js','utf8');
+  const helpers=chart.slice(chart.indexOf('    function activeLensOption('),chart.indexOf('    function activeCategoryDimension('));
+  const ctx=vm.createContext({
+    lensOptions:[{key:'rsl_group_total_closing_stock_bdt',measure:'Closing stock'}],
+    activeLens:'rsl_group_total_closing_stock_bdt',
+    DATA:{metadata:{lens:{measure:'Closing stock'}}},
+    isRslGroupLens:()=>true,
+    RSL_DOWNGRADE_LABEL:'Transitioned from >10M',
+  });
+  vm.runInContext(helpers,ctx);
+  assert.equal(ctx.activeMeasureLabel(),'Closing stock');
+  assert.equal(ctx.nodeKindLabel({kind:'category'}),'RSL group');
+  assert.equal(ctx.nodeKindLabel({kind:'added'}),'Closing stock increase');
+  assert.equal(ctx.nodeKindLabel({kind:'scope_entry'}),'Entered selected scope');
+  assert.equal(ctx.nodeKindLabel({kind:'scope_exit'}),'Left selected scope');
+  assert.equal(ctx.nodeKindLabel({kind:'rotated_adjusted'}),'Other/unattributed reduction');
+  assert.equal(ctx.nodeKindLabel({kind:'sec_sales'}),'Sec Sales');
+  assert.equal(ctx.nodeKindLabel({kind:'sales_unavailable'}),'Sales unavailable');
+  assert.equal(ctx.nodeKindLabel({kind:'rsl_downgrade'}),'Transitioned from >10M');
+  assert.equal(ctx.nodeKindLabel({kind:'resolved'}),'Reduced/Exited');
+  ctx.DATA={metadata:{lens:{measure:'Exposure'}}};
+  ctx.isRslGroupLens=()=>false;
+  assert.equal(ctx.nodeKindLabel({kind:'category'}),'Mitigation category');
+  assert.equal(ctx.nodeKindLabel({kind:'added'}),'Exposure increase');
+  assert.equal(ctx.nodeKindLabel({kind:'resolved'}),'Resolved/Reduced');
+});

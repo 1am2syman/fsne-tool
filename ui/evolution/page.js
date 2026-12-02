@@ -8,19 +8,20 @@
   const RSL_ORDER = ['>10M', '6M–10M', '3M–6M', '<3M', 'Unknown'];
   const GAP = { min: 160, max: 420, start: 240 };
   const LENSES = [
-    { id: 'exposure', key: 'exposure_bdt', short: 'Exposure', label: 'Exposure — Mitigation Categories', dimension: 'mitigation_category', policy: 'excluded' },
-    { id: 'lnd', key: 'lnd_fc_bdt', short: 'L&D FC', label: 'L&D FC — Mitigation Categories', dimension: 'mitigation_category', policy: 'excluded' },
-    { id: 'stock', key: 'total_closing_stock_bdt', short: 'Closing stock', label: 'Total Closing Stock — Mitigation Categories', dimension: 'mitigation_category', policy: 'included' },
-    { id: 'rsl', key: 'rsl_group_total_closing_stock_bdt', short: 'RSL', label: 'RSL Group — Total Closing Stock', dimension: 'rsl_group', policy: 'included' },
-    { id: 'cohort', key: 'over_10m_exposure_cohort_bdt', short: '>10M cohort', label: 'Exposure Originating in >10M Cohort', dimension: 'mitigation_category', policy: 'excluded' },
+    { id: 'exposure', key: 'exposure_bdt', short: 'Exposure', measure: 'Exposure', label: 'Exposure — Mitigation Categories', dimension: 'mitigation_category', policy: 'excluded' },
+    { id: 'lnd', key: 'lnd_fc_bdt', short: 'L&D FC', measure: 'L&D FC', label: 'L&D FC — Mitigation Categories', dimension: 'mitigation_category', policy: 'excluded' },
+    { id: 'stock', key: 'total_closing_stock_bdt', short: 'Closing stock', measure: 'Closing stock', label: 'Total Closing Stock — Mitigation Categories', dimension: 'mitigation_category', policy: 'included' },
+    { id: 'rsl', key: 'rsl_group_total_closing_stock_bdt', short: 'RSL', measure: 'Closing stock', label: 'RSL Group — Total Closing Stock', dimension: 'rsl_group', policy: 'included' },
+    { id: 'cohort', key: 'over_10m_exposure_cohort_bdt', short: '>10M cohort', measure: 'Exposure', label: 'Exposure Originating in >10M Cohort', dimension: 'mitigation_category', policy: 'excluded' },
   ];
+  const FILTER_LABELS = { brand: 'Brand', parent: 'Parent SKU', town: 'Town', material: 'Material', rsl: 'RSL', category: 'Category' };
   const state = { lens: 'exposure', unit: 'bdt', hide10: false, gap: GAP.start, asOf: null, bdtScale: 'cr' };
   const cache = new Map();
   const filters = { town: [], parent: [], material: [], brand: [], rsl: [], category: [] };
   let reportScope = {}, filterSeq = 0, materialLabels = {};
   const filterCatalogs = new Map();
   const filterDropdowns = new Map();
-  const DATASETS = { default_metric: LENSES[0].key, metric_options: LENSES.map((l) => ({ key: l.key, label: l.label, category_dimension: l.dimension, included_good_stock_policy: l.policy })), metrics: {} };
+  const DATASETS = { default_metric: LENSES[0].key, metric_options: LENSES.map((l) => ({ key: l.key, label: l.label, measure: l.measure, category_dimension: l.dimension, included_good_stock_policy: l.policy })), metrics: {} };
   let env = null, ctrl = null, mounted = false, seq = 0, lockSeq = 0, pendingLockId = null, current = null, observer = null, lastWidth = 0, drill = null;
 
   const host = {
@@ -42,7 +43,7 @@
     if (!drill) return base;
     const rsl = drill.dimension === 'rsl_group';
     return { ...base, key: `selected_${rsl ? 'rsl' : 'category'}_${base.key}`, dimension: drill.dimension,
-      label: `${base.id === 'rsl' ? 'Closing stock' : base.short} — Selected ${rsl ? 'RSL' : 'category'} evolution` };
+      label: `${base.measure} — Selected ${rsl ? 'RSL' : 'category'} evolution` };
   };
   const displayUnit = payload => state.unit === 'kl' ? { div: payload.unit_div, label: payload.unit_label }
     : { div: state.bdtScale === 'lac' ? 1e5 : 1e7, label: state.bdtScale === 'lac' ? 'Lac BDT' : 'Cr BDT' };
@@ -308,7 +309,7 @@
     const unit = host.unit.label;
     const parts = [`Values in ${unit}`];
     if (state.asOf) parts.push(`snapshots through ${state.asOf}`);
-    Object.entries(filters).forEach(([key, values]) => { if (values.length && (!drill || key !== 'rsl')) parts.push(`${key}: ${values.join(', ')}`); });
+    Object.entries(filters).forEach(([key, values]) => { if (values.length && (!drill || key !== 'rsl')) parts.push(`${FILTER_LABELS[key] || key}: ${values.join(', ')}`); });
     if (drill && filters.rsl.length) parts.push(`selected in RSL ${filters.rsl.join(', ')}`);
     const last = payload.excluded[payload.excluded.length - 1] || {};
     const shown = v => formatAmount(v, host.unit.div);
@@ -317,7 +318,9 @@
     else if (lens.policy === 'excluded') parts.push(`left out: good stock ${shown(last.good || 0)} · unclassified ${shown(last.unclassified || 0)}`);
     else parts.push('All stock categories included within the selected report scope');
     if (!drill && lens.id === 'rsl' && state.hide10) parts.push('>10M hidden, shown only where it moved into a lower bucket');
-    if (state.unit === 'bdt') parts.push('Changes include snapshot price and forecast effects');
+    const hasForecast = lens.id === 'exposure' || lens.id === 'lnd' || lens.id === 'cohort';
+    if (state.unit === 'bdt') parts.push(hasForecast ? 'Changes include snapshot price and forecast effects' : 'Changes include snapshot price effects');
+    else if (hasForecast) parts.push('Changes include forecast effects');
     if (payload.sales_unavailable_months.length) parts.push(`no secondary sales for exits after ${payload.sales_unavailable_months.join(', ')}`);
     $('#evNote').textContent = parts.join(' · ');
   }

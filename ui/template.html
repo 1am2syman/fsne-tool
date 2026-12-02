@@ -2576,7 +2576,7 @@ function openEvolutionDialog(scope,{title='Inventory evolution',subtitle='',clos
 function showCellEvolution(){
   const scope=evolutionCells.get(evoMenuCell);if(!scope)return;
   const opener=evoMenuCell.closest('.tw');closeEvolutionMenu();
-  const measure=scope.lens==='rsl'?'Closing stock':scope.lens==='lnd'?'LND FC':'Exposure';
+  const measure=scope.lens==='rsl'||scope.lens==='stock'?'Closing stock':scope.lens==='lnd'?'LND FC':'Exposure';
   const subtitle=[measure,scope.label,scope.filters?.category?.join(' + '),scope.asOf,unitLabel(),scope.note].filter(Boolean).join(' · ');
   openEvolutionDialog(scope,{title:'Inventory evolution',subtitle,closeLabel:opener?.closest('dialog')?'Back to data':'Back to report',opener});
 }
@@ -3674,7 +3674,7 @@ function openOverviewPlanEvolution(spec,opener){
   openEvolutionDialog(scope,{
     title:initialTitle,subtitle:initialSub,closeLabel:'Back to overview',opener,
     onDrillChange:(activeDrill,activeLensObj)=>{
-      const lensName=OVERVIEW_PLAN_MEAS[activeLensObj?.id]||activeLensObj?.short||meas;
+      const lensName=OVERVIEW_PLAN_MEAS[activeLensObj?.id]||activeLensObj?.measure||activeLensObj?.short||meas;
       if(!activeDrill){
         $('#evoDialogTitle').textContent='Inventory evolution';
         $('#evoDialogScope').textContent=[lensName,unitLabel()].filter(Boolean).join(' · ');

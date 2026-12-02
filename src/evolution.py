@@ -70,16 +70,16 @@ ADDED_COLOR = "#eb5757"
 HUB_COLOR = "#23395d"
 
 LENSES = [
-    {"id": "exposure", "key": "exposure_bdt", "label": "Exposure — Mitigation Categories", "short": "Exposure", "hub": "exposure", "base": "exposure", "rsl": False, "split": False, "cohort": False},
-    {"id": "lnd", "key": "lnd_fc_bdt", "label": "L&D FC — Mitigation Categories", "short": "L&D FC", "hub": "L&D FC", "base": "lnd_fc", "rsl": False, "split": False, "cohort": False},
-    {"id": "stock", "key": "total_closing_stock_bdt", "label": "Total Closing Stock — Mitigation Categories", "short": "Closing stock", "hub": "stock", "base": "total_closing_stock", "rsl": False, "split": True, "cohort": False},
-    {"id": "rsl", "key": "rsl_group_total_closing_stock_bdt", "label": "RSL Group — Total Closing Stock", "short": "RSL", "hub": "stock", "base": "total_closing_stock", "rsl": True, "split": True, "cohort": False},
-    {"id": "cohort", "key": "over_10m_exposure_cohort_bdt", "label": "Exposure Originating in >10M Cohort", "short": ">10M cohort", "hub": "exposure", "base": "exposure", "rsl": False, "split": False, "cohort": True},
+    {"id": "exposure", "key": "exposure_bdt", "label": "Exposure — Mitigation Categories", "short": "Exposure", "measure": "Exposure", "hub": "exposure", "base": "exposure", "rsl": False, "split": False, "cohort": False},
+    {"id": "lnd", "key": "lnd_fc_bdt", "label": "L&D FC — Mitigation Categories", "short": "L&D FC", "measure": "L&D FC", "hub": "L&D FC", "base": "lnd_fc", "rsl": False, "split": False, "cohort": False},
+    {"id": "stock", "key": "total_closing_stock_bdt", "label": "Total Closing Stock — Mitigation Categories", "short": "Closing stock", "measure": "Closing stock", "hub": "stock", "base": "total_closing_stock", "rsl": False, "split": True, "cohort": False},
+    {"id": "rsl", "key": "rsl_group_total_closing_stock_bdt", "label": "RSL Group — Total Closing Stock", "short": "RSL", "measure": "Closing stock", "hub": "stock", "base": "total_closing_stock", "rsl": True, "split": True, "cohort": False},
+    {"id": "cohort", "key": "over_10m_exposure_cohort_bdt", "label": "Exposure Originating in >10M Cohort", "short": ">10M cohort", "measure": "Exposure", "hub": "exposure", "base": "exposure", "rsl": False, "split": False, "cohort": True},
 ]
 LENS_BY_ID = {lens["id"]: lens for lens in LENSES}
 UNITS = {"bdt": {"div": CR, "label": "Cr", "title": "Cr BDT", "scale": 1.0}, "kl": {"div": 1000.0, "label": "KL", "title": "KL", "scale": 1000.0}}
 
-SCHEMA = 21
+SCHEMA = 22
 MAX_SELECTION_DEPTH = 32
 FILTER_KEYS = ("town", "parent", "material", "brand", "rsl", "category")
 MIN_LINK = 0.5  # a link below half a BDT (or half a litre) is rounding noise; the cut is made after summing the link
@@ -581,7 +581,23 @@ def _selection_rows(prep: Prepared, lens: dict, unit: str, step: dict, long: pl.
     amounts = selected.join(attrs.select("lid", "b"), on="lid").group_by("b").agg((pl.col("val").sum() / UNITS[unit]["scale"]).alias("selected"))
     category_id = source if source.startswith("category:") else target or ""
     category = category_id.split(":", 2)[-1]
-    label = category[4:] if category.startswith("rsl:") else CATEGORY_INFO.get(category, ("Added/New" if mode == "added" else "Flow", ""))[0]
+    if category.startswith("rsl:"):
+        label = category[4:]
+    elif category in CATEGORY_INFO:
+        label = CATEGORY_INFO[category][0]
+    elif mode == "added":
+        label = f"{lens['measure']} increase"
+    elif mode == "scope_enter":
+        label = "Entered selected scope"
+    elif mode == "scope_left":
+        label = "Left selected scope"
+    elif source.startswith("outcome:"):
+        kind = source.split(":", 2)[2]
+        label = "Reduced/Exited" if kind == "resolved" and lens["rsl"] else EXITS.get(kind, ("Flow",))[0]
+    elif target is None and source.startswith("month:"):
+        label = f"Opening {lens['hub']}"
+    else:
+        label = "Flow"
     return amounts, anchor, mode, label
 
 
@@ -651,7 +667,7 @@ def _condition_history(history: pl.DataFrame, lens: dict, step: dict, anchor: in
 
 def _selected_lens(lens: dict, rsl: bool) -> dict:
     grouping = "rsl" if rsl else "category"
-    measure = "Closing stock" if lens["id"] == "rsl" else lens["short"]
+    measure = lens["measure"]
     return {**lens, "key": f"selected_{grouping}_" + lens["key"],
             "label": measure + (" — Selected RSL evolution" if rsl else " — Selected category evolution"),
             "rsl": rsl, "split": False, "cohort": False}
@@ -684,7 +700,7 @@ def _resolve_selection_path(prep: Prepared, lens: dict, unit: str, filters: dict
         selections.append({"id": identifier, "label": label, "kind": "category" if "node" in step else "band", "mode": mode,
                            "anchor": f"M{anchor + 1}", "month": month_labels(full.dates)[anchor], "date": full.dates[anchor].isoformat(),
                            "value": round(amounts["selected"].sum() * UNITS[unit]["scale"], 2),
-                           "measure": "Closing stock" if lens["id"] == "rsl" else lens["short"]})
+                           "measure": lens["measure"]})
         current_lens = _selected_lens(lens, not current_lens["rsl"])
         long = _group_history(history, current_lens["rsl"])
     return full, history, current_lens, selections
@@ -940,7 +956,7 @@ def _assemble(prep: Prepared, lens: dict, unit: str, links: pl.DataFrame, transi
         _, month_part, kind = identifier.split(":", 2)
         j = int(month_part[1:]) - 1
         if kind in {"added", "scope_entry"}:
-            label = ("Entered selected scope after " if kind == "scope_entry" else f"{lens['short']} increase after ") + labels[j]
+            label = ("Entered selected scope after " if kind == "scope_entry" else f"{lens['measure']} increase after ") + labels[j]
             return {"id": identifier, "label": label, "kind": kind, "column": 2 * j + 1, "color": ADDED_COLOR, "sort": 90, "category": kind, **month_info(j)}
         name, color, order = EXITS[kind]
         prefix = ("Reduced/Exited after " if rsl_lens else "Resolved/Reduced after ") if kind == "resolved" else f"{name} after "
@@ -1006,7 +1022,7 @@ def _assemble(prep: Prepared, lens: dict, unit: str, links: pl.DataFrame, transi
     lineage = attrs.sort("lid")
     snapshots = _snapshot_mixes(snapshot_attrs, rsl_index)
     lens_meta = {
-        "key": lens["key"], "lens_key": lens["key"], "label": lens["label"],
+        "key": lens["key"], "lens_key": lens["key"], "label": lens["label"], "measure": lens["measure"],
         "category_dimension": "rsl_group" if rsl_lens else "mitigation_category",
         "tooltip_mix_mode": "exposure_non_exposure" if rsl_lens else "rsl_mix",
         "included_good_stock_policy": "included" if rsl_lens or lens["id"] == "stock" or lens["key"].startswith("selected_") else "excluded",
@@ -1038,7 +1054,7 @@ def _assemble(prep: Prepared, lens: dict, unit: str, links: pl.DataFrame, transi
 def _empty_payload(prep: Prepared, lens: dict, unit: str) -> dict:
     return {
         "schema": SCHEMA, "lens": lens["id"], "unit": unit, "unit_div": UNITS[unit]["div"], "unit_label": UNITS[unit]["label"],
-        "metadata": {"lens": {"key": lens["key"], "lens_key": lens["key"], "label": lens["label"]}}, "months": [], "nodes": [], "links": [], "transitions": [],
+        "metadata": {"lens": {"key": lens["key"], "lens_key": lens["key"], "label": lens["label"], "measure": lens["measure"]}}, "months": [], "nodes": [], "links": [], "transitions": [],
         "lineages": {"brand": [], "town": [], "parent": [], "rsl": [], "exp": [], "entry": []}, "brands": [], "towns": [], "parents": [], "rsl_groups": RSL_ORDER, "excluded": [], "sales_unavailable_months": [],
     }
 
@@ -1278,7 +1294,7 @@ def build_all(history_dir: str | Path, data_dir: str | Path | None, out_dir: str
                 _write_payload(out, payload, lens["id"], unit)
         manifest = {
             "signature": signature, "schema": SCHEMA, "snapshots": [d.isoformat() for d in prep.dates],
-            "lenses": [{k: lens[k] for k in ("id", "key", "label", "short", "rsl", "split", "cohort")} for lens in LENSES],
+            "lenses": [{k: lens[k] for k in ("id", "key", "label", "short", "measure", "rsl", "split", "cohort")} for lens in LENSES],
             "filters": _filter_catalog(prep),
             "has_sales": prep.sales is not None, "build_s": round(time.perf_counter() - started, 3), "timings": timings,
         }
