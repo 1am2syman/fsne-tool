@@ -489,3 +489,45 @@ test('evolution footnote, filter names and cohort drill-down labels match the ac
   assert.match(csv, /Exposure — Selected RSL evolution/);
   assert.doesNotMatch(csv, />10M cohort — Selected RSL evolution/);
 });
+
+test('RSL filter states per-month behavior and disables on >10M cohort while preserving selection across tab switches', async () => {
+  const p = page();
+  await p.open('exposure');
+  const rsl = p.dropdowns.get('rsl');
+  assert.equal(rsl.button.disabled, false);
+  assert.match(rsl.button.title, /each monthly snapshot independently/i);
+  assert.match(p.$('#evNote').textContent, /RSL: 3M–6M \(each month\)/);
+
+  const clickLens = lens => p.$('#evLens').listeners.click({ target: { closest: () => ({ dataset: { lens } }) } });
+  clickLens('cohort');
+  await flush();
+
+  assert.equal(rsl.button.disabled, true);
+  assert.equal(rsl.button.dataset.active, 'false');
+  assert.equal(rsl.summary.textContent, 'All (cohort)');
+  assert.match(rsl.button.title, /not used on >10M cohort/i);
+  assert.doesNotMatch(p.$('#evNote').textContent, /RSL: 3M–6M/);
+  const cohortCalls = p.requests.filter(u => u.pathname.endsWith('/evolution/cohort'));
+  assert.ok(cohortCalls.length > 0);
+  assert.equal(cohortCalls.at(-1).searchParams.get('rsl'), null);
+
+  // Clicking the disabled RSL button does not open a popup.
+  rsl.button.onclick();
+  assert.equal(rsl.popup ?? null, null);
+
+  assert.ok(p.evolution.exportCsv() > 0);
+  const cohortCsv = await p.blob.text();
+  assert.match(cohortCsv, /All \(>10M cohort\)/);
+
+  // Switching back to Exposure re-enables the RSL button with the prior selection intact.
+  clickLens('exposure');
+  await flush();
+  assert.equal(rsl.button.disabled, false);
+  assert.equal(rsl.button.dataset.active, 'true');
+  assert.equal(rsl.summary.textContent, '3M–6M');
+  assert.match(rsl.button.title, /each monthly snapshot independently/i);
+  assert.match(p.$('#evNote').textContent, /RSL: 3M–6M \(each month\)/);
+  // Refreshing the dropdown after a commit retains the per-month hint.
+  rsl.refresh();
+  assert.match(rsl.button.title, /RSL: 3M–6M — applied to each monthly snapshot independently/i);
+});
