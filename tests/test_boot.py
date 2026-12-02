@@ -425,7 +425,10 @@ class AppPageTests(unittest.TestCase):
         self.assertEqual(page.count('id="fsne-boot"'), 1)
         self.assertNotIn("<!--BOOT_ANIMATION-->", page)
         self.assertLess(page.index('id="fsne-boot"'), page.index('id="appControlDialog"'))
-        self.assertIn("media=\"print\" onload=", page)
+        head = page[:page.index("</head>")]
+        self.assertNotIn("fonts.googleapis.com", head)
+        self.assertIn("fonts.googleapis.com", page)
+        self.assertIn("DOMContentLoaded", page)
 
     def test_both_pages_report_a_presented_paint_to_the_launcher(self):
         from server.boot import splash_html

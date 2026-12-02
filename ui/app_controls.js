@@ -221,7 +221,8 @@
     const ready = () => requestAnimationFrame(() => {
       void request('/page-ready', {}).catch(() => { /* A failed handshake cannot certify desktop readiness. */ });
     });
-    if (document.readyState === 'complete') ready();
+    if (document.readyState !== 'loading') ready();
+    else if (typeof document.addEventListener === 'function') document.addEventListener('DOMContentLoaded', ready, {once: true});
     else window.addEventListener('load', ready, {once: true});
   }).catch(() => {
     quit.title = update.title = 'Open the live FSNE app to use server controls';

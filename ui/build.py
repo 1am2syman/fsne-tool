@@ -97,6 +97,9 @@ except (OSError, ValueError, pl.exceptions.PolarsError) as exc:
     print(f'evolution: skipped ({exc.__class__.__name__}: {exc})')
 if _args.payload:
     _args.payload.write_text(json.dumps(payload, separators=(',', ':'), allow_nan=False, default=str))
+    from ui.wire_cache import write_wire_cache
+
+    write_wire_cache(payload, _args.payload, _args.payload.parent / 'wire')
 else:
     HTML.write_text(render(payload))
 print(f'built: {len(series["brands"])} brands x {len(months)} months ({series["labels"][0]}-{series["labels"][-1]})')

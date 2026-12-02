@@ -8,16 +8,29 @@ import csv
 import io
 from functools import lru_cache
 
-from openpyxl import Workbook
-from openpyxl.comments import Comment
-from openpyxl.styles import Font, PatternFill
-from openpyxl.utils import get_column_letter
-from openpyxl.worksheet.table import Table
+SAMPLE_NAMES: dict[str, str] = {
+    "config": "config-sample.xlsx",
+    "secondary": "sec_sales-sample.xlsx",
+    "hierarchy": "PH_FG.xlsx",
+    "shelflife": "Product Shelflife Report-sample.csv",
+}
 
-from src.soh_db import COLUMNS
+
+def live_downloads() -> dict[str, dict[str, str]]:
+    """Lightweight server-relative download descriptors; never imports openpyxl or polars."""
+    return {
+        slot: {"name": name, "href": f"api/samples/{slot}"}
+        for slot, name in SAMPLE_NAMES.items()
+    }
 
 
 def _workbook(headers: list[str], rows: list[list], *, config: bool = False) -> bytes:
+    from openpyxl import Workbook
+    from openpyxl.comments import Comment
+    from openpyxl.styles import Font, PatternFill
+    from openpyxl.utils import get_column_letter
+    from openpyxl.worksheet.table import Table
+
     book = Workbook()
     sheet = book.active
     assert sheet is not None
@@ -42,6 +55,8 @@ def _workbook(headers: list[str], rows: list[list], *, config: bool = False) -> 
 @lru_cache(maxsize=1)
 def files() -> dict[str, tuple[str, bytes, str]]:
     """slot -> (download filename, contents, MIME type); never use business data."""
+    from src.soh_db import COLUMNS
+
     xlsx = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     config = _workbook(["variable", "value"], [["starting_date", "2026-09-30"]], config=True)
     hierarchy = _workbook(

@@ -1,14 +1,16 @@
 """Reuse frozen Parquet records and repair Excel-only history on first use."""
+from __future__ import annotations
+
 import contextlib
 import contextvars
 import shutil
 import tempfile
 import threading
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-import polars as pl
-
-from .io import date as parse_date
+if TYPE_CHECKING:
+    import polars as pl
 
 _REPAIR_LOCK = threading.Lock()
 _PUBLICATION = contextvars.ContextVar("saved_report_publication", default=None)
@@ -41,6 +43,8 @@ def _parquet_record(path: Path) -> Path:
         return parquet
     with _REPAIR_LOCK:
         if not parquet.is_file():
+            import polars as pl
+
             frame = pl.read_excel(path.read_bytes(), sheet_id=1, infer_schema_length=0)
             with tempfile.TemporaryDirectory(prefix=".history-parquet-", dir=path.parent) as directory:
                 staged = Path(directory) / "record.parquet"
@@ -55,6 +59,8 @@ def _parquet_record(path: Path) -> Path:
 
 def read_saved_report(path: Path, *, columns: list[str] | None = None) -> pl.DataFrame:
     """Read Parquet, persisting the full Excel fallback even for projected reads."""
+    import polars as pl
+
     return pl.read_parquet(_parquet_record(path), columns=columns)
 
 
@@ -65,6 +71,10 @@ def canonical_history_sources(paths: list[Path]) -> list[tuple[Path, list]]:
     files claim the same snapshot; row order and date storage types are immaterial.
     Duplicated rows inside one complete snapshot remain part of that snapshot.
     """
+    import polars as pl
+
+    from .io import date as parse_date
+
     owners: dict = {}
     result = []
 

@@ -12,8 +12,10 @@ from __future__ import annotations
 
 import json
 import re
+import socket
 import threading
 from collections import deque
+from contextlib import suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -27,6 +29,25 @@ def painted_window(target: str) -> str:
     """The launcher's window name from a ``/__boot/painted?window=...`` request target, or ''."""
     name = parse_qs(urlsplit(target).query).get("window", [""])[0]
     return name if WINDOW_NAME.fullmatch(name) else ""
+
+
+def parse_boot_wait(target: str) -> tuple[int | None, str, float]:
+    """Parse ``since``, ``window``, and clamped ``timeout`` from ``/__boot/wait?...``."""
+    params = parse_qs(urlsplit(target).query)
+    raw_since = params.get("since", [""])[0]
+    try:
+        since: int | None = int(raw_since) if raw_since != "" else None
+    except ValueError:
+        since = None
+    window = params.get("window", [""])[0]
+    window = window if WINDOW_NAME.fullmatch(window) else ""
+    raw_timeout = params.get("timeout", [""])[0]
+    try:
+        timeout = float(raw_timeout) if raw_timeout != "" else 10.0
+    except ValueError:
+        timeout = 10.0
+    timeout = max(0.05, min(15.0, timeout))
+    return since, window, timeout
 
 _SHELL = """<!doctype html>
 <html lang="en" data-theme="light"><head><meta charset="utf-8"><meta name="color-scheme" content="light">
@@ -64,18 +85,20 @@ _SHELL = """<!doctype html>
       }).observe({type: 'paint', buffered: true});
     } catch (e) { later(); }
   }
+  var seq = -1;
   function poll() {
-    fetch('__boot', {cache: 'no-store'}).then(function (r) { return r.json(); }).then(function (s) {
+    fetch('__boot/wait?since=' + seq, {cache: 'no-store'}).then(function (r) { return r.json(); }).then(function (s) {
       fails = 0;
+      if (typeof s.seq === 'number') seq = s.seq;
       // Reload rather than replacing the current URL: while #fsne-window=... is still
       // present, same-URL replacement is a same-document hash no-op in Chromium/Edge.
       if (s.ready) { location.reload(); return; }
       if (s.error) { say(s.error, true); return; }
       say(s.progress || 'Starting');
-      setTimeout(poll, 300);
+      poll();
     }, function () {
       if (++fails >= 8) say('FSNE stopped before it finished starting. Close this window and open FSNE again.', true);
-      setTimeout(poll, 400);
+      setTimeout(poll, 250);
     });
   }
   painted();
@@ -94,30 +117,48 @@ class BootState:
 
     def __init__(self, *, ready: bool = False) -> None:
         self._lock = threading.Lock()
+        self._cond = threading.Condition(self._lock)
         self._ready = ready
         self._progress = ""
         self._error: str | None = None
         self._painted: deque[str] = deque(maxlen=64)
+        self._seq = 0
+        self._closed = False
 
     def set_progress(self, text: str) -> None:
-        with self._lock:
+        with self._cond:
             self._progress = text
+            self._seq += 1
+            self._cond.notify_all()
 
     def fail(self, message: str) -> None:
-        with self._lock:
+        with self._cond:
             self._error = message
+            self._seq += 1
+            self._cond.notify_all()
 
     def set_ready(self) -> None:
-        with self._lock:
+        with self._cond:
             self._ready = True
             self._progress = "Ready"
+            self._seq += 1
+            self._cond.notify_all()
 
     def mark_painted(self, window: str) -> None:
         """Record that the page in the launcher's window ``window`` is on screen."""
         if not WINDOW_NAME.fullmatch(window):
             return
-        with self._lock:
+        with self._cond:
             self._painted.append(window)
+            self._seq += 1
+            self._cond.notify_all()
+
+    def close(self) -> None:
+        """Wake any waiting /__boot/wait listeners during server shutdown."""
+        with self._cond:
+            self._closed = True
+            self._seq += 1
+            self._cond.notify_all()
 
     @property
     def failed(self) -> bool:
@@ -127,6 +168,31 @@ class BootState:
     def snapshot(self) -> dict:
         with self._lock:
             return {"ready": self._ready, "progress": self._progress, "error": self._error, "painted": list(self._painted)}
+
+    def wait_change(self, *, since: int | None = None, window: str | None = None, timeout: float = 10.0) -> dict:
+        """Block until boot state changes (or the named window reports paint), returning snapshot + seq."""
+        clamped = max(0.0, min(15.0, timeout))
+        with self._cond:
+            def _done() -> bool:
+                if self._closed or self._error is not None:
+                    return True
+                if window:
+                    return window in self._painted
+                if self._ready:
+                    return True
+                if since is not None:
+                    return self._seq != since
+                return False
+
+            if not _done() and clamped > 0:
+                self._cond.wait_for(_done, timeout=clamped)
+            return {
+                "ready": self._ready,
+                "progress": self._progress,
+                "error": self._error,
+                "painted": list(self._painted),
+                "seq": self._seq,
+            }
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -161,6 +227,9 @@ class _Handler(BaseHTTPRequestHandler):
             return self._send(200, self.server.splash, "text/html; charset=utf-8")  # type: ignore[attr-defined]
         if self.command in {"GET", "HEAD"} and path == "/__boot":
             return self._json(200, state.snapshot())
+        if self.command in {"GET", "HEAD"} and path == "/__boot/wait":
+            since, window, timeout = parse_boot_wait(self.path)
+            return self._json(200, state.wait_change(since=since, window=window or None, timeout=timeout))
         if self.command == "POST" and path == "/__boot/painted":
             origin = self.headers.get("Origin")
             if origin and urlsplit(origin).netloc != self.headers.get("Host"):
@@ -191,11 +260,17 @@ class BootServer(ThreadingHTTPServer):
         self.server_port = self.server_address[1]
         self.state = state
         self.splash = splash_html()
+        self.serving = threading.Event()
         self._thread: threading.Thread | None = None
+
+    def serve_forever(self, poll_interval: float = 0.5) -> None:
+        self.serving.set()
+        super().serve_forever(poll_interval=poll_interval)
 
     def start(self) -> None:
         self._thread = threading.Thread(target=self.serve_forever, kwargs={"poll_interval": 0.05}, name="fsne-boot", daemon=True)
         self._thread.start()
+        self.serving.wait(timeout=2.0)
 
     def stop(self) -> None:
         """Stop serving without closing the lent listener."""
@@ -206,3 +281,74 @@ class BootServer(ThreadingHTTPServer):
 
     def server_close(self) -> None:  # The listener belongs to the caller.
         return None
+
+
+class UnifiedServer(ThreadingHTTPServer):
+    """Single HTTP server that serves the boot splash on tick 0 and atomically switches to the app handler.
+
+    Eliminates the two-server stop/restart handoff and signals ``serving`` immediately
+    upon entering ``serve_forever`` (no 50 ms select timeout stall).
+    """
+
+    allow_reuse_address = False
+    daemon_threads = True
+    block_on_close = True
+
+    def __init__(self, listener: socket.socket, state: BootState, *, host: str | None = None) -> None:
+        super().__init__(listener.getsockname(), _Handler, bind_and_activate=False)
+        self.socket.close()
+        self.socket = listener
+        self.server_address = listener.getsockname()
+        self.server_name = host or str(self.server_address[0])
+        self.server_port = self.server_address[1]
+        self.state = state
+        self.splash = splash_html()
+        self.serving = threading.Event()
+        self.diagnostics = None
+        self.app_control = None
+        self.store = None
+        self._connections = set()
+        self._connections_lock = threading.Lock()
+        self._attach_lock = threading.Lock()
+
+    def serve_forever(self, poll_interval: float = 0.5) -> None:
+        self.serving.set()
+        super().serve_forever(poll_interval=poll_interval)
+
+    def service_actions(self) -> None:
+        diagnostics = self.diagnostics
+        store = self.store
+        if diagnostics is not None and store is not None:
+            diagnostics.sample_health(store)
+        super().service_actions()
+
+    def attach_app(self, handler_cls, *, diagnostics, app_control, store) -> None:
+        """Atomically promote this running server from boot splash to full application handler."""
+        with self._attach_lock:
+            self.diagnostics = diagnostics
+            self.app_control = app_control
+            self.store = store
+            self.daemon_threads = False
+            self.RequestHandlerClass = handler_cls
+
+    def process_request(self, request, client_address) -> None:
+        with self._connections_lock:
+            self._connections.add(request)
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            with self._connections_lock:
+                self._connections.discard(request)
+            raise
+
+    def shutdown_request(self, request) -> None:
+        with self._connections_lock:
+            self._connections.discard(request)
+        super().shutdown_request(request)
+
+    def interrupt_connections(self) -> None:
+        with self._connections_lock:
+            connections = tuple(self._connections)
+        for connection in connections:
+            with suppress(OSError):
+                connection.shutdown(socket.SHUT_RDWR)

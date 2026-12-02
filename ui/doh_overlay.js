@@ -1,20 +1,33 @@
 /* Source-backed DOH explanation; never infer seasonal decisions from chart shape. */
-const DOH_AUDIT=SERIES.doh.audit;
+(() => {
+const ctx=window.__FSNE_UI__;
+if(!ctx||!ctx.HAS_REPORT)return;
+const {$,$$,esc,f,sum,SERIES}=ctx;
 const dohTraceKey=(t,p)=>JSON.stringify([t,String(p)]);
-const dohAuditTraces=new Map(DOH_AUDIT.traces.map(t=>[dohTraceKey(t.t,t.p),t]));
+let _dohAuditRef=null,_dohAuditTraces=null;
+function dohAudit(){return SERIES.doh?.audit||{months:[],fields:[],traces:[]}}
+function dohAuditTraces(){
+  const audit=dohAudit();
+  if(audit!==_dohAuditRef){
+    _dohAuditRef=audit;
+    _dohAuditTraces=new Map((audit.traces||[]).map(t=>[dohTraceKey(t.t,t.p),t]));
+  }
+  return _dohAuditTraces;
+}
 let dohView=null,dohOpener=null;
 function dohFixed(v,d=6){if(v==null)return '—';if(!Number.isFinite(v))return '∞';return f(v,d)}
 const dohMonthLabel=m=>new Date(m+'T00:00:00Z').toLocaleDateString('en-GB',{month:'short',year:'2-digit',timeZone:'UTC'});
 const dohCalendarIndex=m=>Number(m.slice(0,4))*12+Number(m.slice(5,7))-1;
 function dohTraceMonth(pair,i){
-  const trace=dohAuditTraces.get(dohTraceKey(pair.t,pair.p));
+  const audit=dohAudit();
+  const trace=dohAuditTraces().get(dohTraceKey(pair.t,pair.p));
   if(!trace)return {raw_kl:null,adjusted_kl:null,reason:'missing_rate',seasonal_supported:false};
   const row=trace.m[i];
   if(!row)return {raw_kl:0,adjusted_kl:0,reason:'missing_month_zero',seasonal_supported:false};
-  return Object.fromEntries(DOH_AUDIT.fields.map((name,j)=>[name,row[j]]));
+  return Object.fromEntries(audit.fields.map((name,j)=>[name,row[j]]));
 }
 function dohEvidence(pairs){
-  return DOH_AUDIT.months.map((month,i)=>{
+  return dohAudit().months.map((month,i)=>{
     const records=pairs.map(p=>({p,...dohTraceMonth(p,i)}));
     const known=records.filter(r=>r.raw_kl!=null),counts={};
     records.forEach(r=>{counts[r.reason]=(counts[r.reason]||0)+1;if(r.seasonal_supported)counts.seasonal_supported=(counts.seasonal_supported||0)+1});
@@ -99,11 +112,12 @@ function dohDrivers(view,selectedIndex){
   return `<details class="doh-drivers" open><summary>What drives this number · ${ranked.length>12?'top 12 of '+ranked.length:ranked.length} town–parents by stock <span class="muted">(click a row to inspect its sales)</span></summary><div class="doh-months"><table aria-label="Town–parent drivers"><thead><tr><th>Town · parent</th><th>Stock KL</th><th>Rate KL/mo</th><th>Rate share</th><th>DOH</th><th>Effect</th></tr></thead><tbody>${rows}</tbody></table></div></details>`;
 }
 function drawDohExplanation(){
+  const audit=dohAudit();
   const view=dohView,selectedIndex=+$('#dohTrace').value;
   const selected=selectedIndex<0?view.pairs:[view.pairs[selectedIndex]],months=dohEvidence(selected);
   const knownRatePairs=view.pairs.filter(p=>p.rate!=null);
   const cohortMonths=dohEvidence(knownRatePairs),rawTotal=sum(cohortMonths.map(m=>m.raw)),adjustedTotal=sum(cohortMonths.map(m=>m.adjusted));
-  const rawRate=rawTotal/DOH_AUDIT.months.length,c=view.cover;
+  const rawRate=rawTotal/audit.months.length,c=view.cover;
   let result='Unavailable';
   if(c.value!=null)result=Number.isFinite(c.value)?dohFixed(c.value,1)+' days':'∞ · no demand';
   let warning='';
@@ -116,11 +130,11 @@ function drawDohExplanation(){
   $('#dohScope').textContent='Showing: '+inspectLabel;
   const removal=rawTotal-adjustedTotal,hasKnown=knownRatePairs.length>0;
   const derivedRateText=hasKnown?dohFixed(c.rate)+' KL/month':'— · no rate source';
-  const rateFormulaText=hasKnown?`${dohFixed(rawTotal)} original − ${dohFixed(removal)} capped = ${dohFixed(adjustedTotal)} KL ÷ ${DOH_AUDIT.months.length} months`:'A rate cannot be derived without matching secondary-sales history.';
+  const rateFormulaText=hasKnown?`${dohFixed(rawTotal)} original − ${dohFixed(removal)} capped = ${dohFixed(adjustedTotal)} KL ÷ ${audit.months.length} months`:'A rate cannot be derived without matching secondary-sales history.';
   const tags=months.reduce((s,m)=>({clipped:s.clipped+(m.counts.winsorized||0),seasonal:s.seasonal+(m.counts.seasonal_supported||0)}),{clipped:0,seasonal:0});
   const scopedTotal=sum(months.map(m=>m.adjusted)),scopedRaw=sum(months.map(m=>m.raw));
   const hasScopedData=months.some(m=>m.raw!=null);
-  const scopedFormula=hasScopedData?`${dohFixed(scopedRaw)} KL original → ${dohFixed(scopedTotal)} KL adjusted ÷ ${DOH_AUDIT.months.length} = ${dohFixed(scopedTotal/DOH_AUDIT.months.length)} KL/month`:'Rate unavailable: no matching source history';
+  const scopedFormula=hasScopedData?`${dohFixed(scopedRaw)} KL original → ${dohFixed(scopedTotal)} KL adjusted ÷ ${audit.months.length} = ${dohFixed(scopedTotal/audit.months.length)} KL/month`:'Rate unavailable: no matching source history';
   const isEvent=m=>!!(m.counts.winsorized||m.counts.seasonal_supported||m.counts.ambiguous_peak_preserved);
   const hasEvents=months.some(isEvent),filtered=hasEvents&&!dohShowAll;
   const rows=months.map(m=>`<tr data-doh-month="${esc(m.month)}" ${isEvent(m)?'data-doh-event':''}><td>${esc(dohMonthLabel(m.month))}</td><td class="num">${dohFixed(m.raw)}</td><td class="num">${dohFixed(m.adjusted)}</td><td class="num">${dohFixed(m.raw==null?null:m.raw-m.adjusted)}</td><td>${dohDecision(m,selected.length===1)}</td></tr>`).join('');
@@ -136,28 +150,37 @@ function drawDohExplanation(){
     ${dohDrivers(view,selectedIndex)}
     <div class="doh-months-head"><h3>Month by month</h3>${hasEvents?`<label class="doh-switch"><input type="checkbox" id="dohAll" ${dohShowAll?'checked':''}> Show all ${months.length} months</label>`:''}</div>
     <div class="doh-months ${filtered?'events-only':''}"><table aria-label="Monthly winsorization decisions"><thead><tr><th>Month</th><th>Original KL</th><th>Adjusted KL</th><th>Capped KL</th><th>Action & evidence</th></tr></thead><tbody>${rows}</tbody></table></div>
-    <details class="doh-policy"><summary>How these numbers are produced</summary><p>Figures shown rounded; all calculations use full precision. Stock and sales always use KL, independent of the display unit. Original means monthly secondary sales before winsorization, after the pipeline’s negative-sales clamp.</p><p>${DOH_AUDIT.months.length} supplied months span ${dohCalendarIndex(DOH_AUDIT.months.at(-1))-dohCalendarIndex(DOH_AUDIT.months[0])+1} calendar months. Global source gaps are breaks in the chart and are excluded from the denominator. Missing town–parent months contribute zero to the rate, but are labelled separately. Peer expectation is drawn only when every inspected pair has a supported estimate. RSL selects stock and relevant rates—not the sales history itself.</p><p>A seasonal tag means sales exceeded the bound without seasonality but stayed within the peer-season-adjusted bound, so the original value was allowed in full. It is not inferred from the chart’s shape.</p><p>At least ${SERIES.doh.bounds.min_window_months} source months; ${SERIES.doh.bounds.min_observed_months} observed and ${SERIES.doh.bounds.min_positive_months} positive local months; ${SERIES.doh.bounds.min_peer_towns} other eligible towns. Expected sales = local median × leave-one-town-out peer seasonal factor. Upper residual = max(median + ${SERIES.doh.bounds.robust_sigma} × 1.4826 × MAD, ${SERIES.doh.bounds.min_upper_ratio} × median). Only isolated upper spikes are capped.</p><p>Only one annual cycle is available. Cross-town patterns can reflect seasonality or campaigns, not prove recurrence. Ambiguous local peaks are kept without a seasonal tag. The result is a cleaned historical average, not a seasonal forecast.</p></details>`;
+    <details class="doh-policy"><summary>How these numbers are produced</summary><p>Figures shown rounded; all calculations use full precision. Stock and sales always use KL, independent of the display unit. Original means monthly secondary sales before winsorization, after the pipeline’s negative-sales clamp.</p><p>${audit.months.length} supplied months span ${dohCalendarIndex(audit.months.at(-1))-dohCalendarIndex(audit.months[0])+1} calendar months. Global source gaps are breaks in the chart and are excluded from the denominator. Missing town–parent months contribute zero to the rate, but are labelled separately. Peer expectation is drawn only when every inspected pair has a supported estimate. RSL selects stock and relevant rates—not the sales history itself.</p><p>A seasonal tag means sales exceeded the bound without seasonality but stayed within the peer-season-adjusted bound, so the original value was allowed in full. It is not inferred from the chart’s shape.</p><p>At least ${SERIES.doh.bounds.min_window_months} source months; ${SERIES.doh.bounds.min_observed_months} observed and ${SERIES.doh.bounds.min_positive_months} positive local months; ${SERIES.doh.bounds.min_peer_towns} other eligible towns. Expected sales = local median × leave-one-town-out peer seasonal factor. Upper residual = max(median + ${SERIES.doh.bounds.robust_sigma} × 1.4826 × MAD, ${SERIES.doh.bounds.min_upper_ratio} × median). Only isolated upper spikes are capped.</p><p>Only one annual cycle is available. Cross-town patterns can reflect seasonality or campaigns, not prove recurrence. Ambiguous local peaks are kept without a seasonal tag. The result is a cleaned historical average, not a seasonal forecast.</p></details>`;
 }
 function openDohExplanation(view,opener){
-  dohView=view;dohOpener=opener||null;$('#mv').hidden=true;$('#help').hidden=true;sel=null;
+  dohView=view;dohOpener=opener||null;$('#mv').hidden=true;$('#help').hidden=true;ctx.clearSel();
   $('#dohTitle').textContent='How DOH is calculated · '+view.title;
   $('#dohSub').textContent=view.scope+' · original demand, retained seasonal peaks, adjusted rate and days of cover';
   $('#dohTrace').html=`<option value="-1">All relevant town–parents (${view.pairs.length})</option>`+view.pairs.map((p,i)=>`<option value="${i}">${esc(p.t)} · parent ${esc(p.p)}${p.rate==null?' · missing source':''}</option>`).join('');
   $('#dohTrace').value='-1';drawDohExplanation();$('#dohBody').scrollTop=0;$('#doh').hidden=false;$('#dohClose').focus();
 }
+function withDohData(fn){
+  if(SERIES.doh?.audit)return fn();
+  if(ctx.ensureSlice)ctx.ensureSlice('series').then(fn).catch(e=>ctx.toast?.(e.message||'Could not load DOH data'));
+}
 function openStatusDoh(row,opener){
-  const selected=new Set(statusSelectedGroups()),pairs=statusDohPairs(row,statusView,statusPairs()).filter(p=>[...selected].some(g=>(p.stock[g]||0)>0));
-  const title=(row.path||[row.town,row.brand,row.name].filter(Boolean)).join(' · ');
-  openDohExplanation({title,scope:'Latest stock · '+statusCategoryLabel(),rslLabel:[...selected].join(', '),pairs,cover:dohSummary(pairs,selected)},opener);
+  withDohData(()=>{
+    const selected=new Set(ctx.statusSelectedGroups()),pairs=ctx.statusDohPairs(row,ctx.getStatusView(),ctx.statusPairs()).filter(p=>[...selected].some(g=>(p.stock[g]||0)>0));
+    const title=(row.path||[row.town,row.brand,row.name].filter(Boolean)).join(' · ');
+    openDohExplanation({title,scope:'Latest stock · '+ctx.statusCategoryLabel(),rslLabel:[...selected].join(', '),pairs,cover:ctx.dohSummary(pairs,selected)},opener);
+  });
 }
 function openBatchDoh(row,opener){
-  const pair={t:row.Town,p:String(row.parent_material_code),rate:row.avg_sec_m,stock:{[row.rsl_group]:row.total_closing_stock_kl}};
-  const selected=new Set([row.rsl_group]);
-  openDohExplanation({title:row['Brand Name']+' · '+row['Batch code'],scope:'This batch only · '+row.Town,rslLabel:row.rsl_group,pairs:[pair],cover:dohSummary([pair],selected)},opener);
+  withDohData(()=>{
+    const pair={t:row.Town,p:String(row.parent_material_code),rate:row.avg_sec_m,stock:{[row.rsl_group]:row.total_closing_stock_kl}};
+    const selected=new Set([row.rsl_group]);
+    openDohExplanation({title:row['Brand Name']+' · '+row['Batch code'],scope:'This batch only · '+row.Town,rslLabel:row.rsl_group,pairs:[pair],cover:ctx.dohSummary([pair],selected)},opener);
+  });
 }
 function closeDohExplanation(){
   $('#doh').hidden=true;dohView=null;if(dohOpener?.isConnected)dohOpener.focus({preventScroll:true});dohOpener=null;
 }
+ctx.doh={openBatchDoh,openStatusDoh,closeDohExplanation};
 $('#dohTrace').onchange=()=>{drawDohExplanation();$('#dohBody').scrollTop=0};
 const dohPick=i=>{$('#dohTrace').value=String(i);drawDohExplanation();$('#dohBody').scrollTop=0};
 $('#dohBody').addEventListener('change',e=>{if(e.target.id==='dohAll'){dohShowAll=e.target.checked;drawDohExplanation()}});
@@ -168,8 +191,8 @@ $('#dohBody').addEventListener('pointerleave',dohTipHide);
 $$('#doh [data-doh-close]').forEach(b=>b.onclick=closeDohExplanation);
 document.addEventListener('click',e=>{
   const button=e.target.closest('button.doh-value')||e.target.closest('td')?.querySelector('button.doh-value');if(!button)return;e.stopPropagation();
-  if(button.hasAttribute('data-doh-batch')){const row=BR.find(r=>r.batch_index===button.dataset.dohBatch);if(row)openBatchDoh(row,button);return}
-  if(button.hasAttribute('data-doh-status')){const row=statusNodes.get(button.dataset.dohStatus);if(row)openStatusDoh(row,button)}
+  if(button.hasAttribute('data-doh-batch')){const row=ctx.getBR().find(r=>r.batch_index===button.dataset.dohBatch);if(row)openBatchDoh(row,button);return}
+  if(button.hasAttribute('data-doh-status')){const row=ctx.getStatusNodes().get(button.dataset.dohStatus);if(row)openStatusDoh(row,button)}
 },true);
 addEventListener('keydown',e=>{
   if($('#doh').hidden)return;
@@ -178,3 +201,4 @@ addEventListener('keydown',e=>{
   const targets=$$('button,select,summary,[tabindex="0"]',$('#doh')).filter(el=>el.getClientRects().length),first=targets[0],last=targets.at(-1);
   if(e.shiftKey&&document.activeElement===first){e.preventDefault();last.focus()}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus()}
 });
+})();

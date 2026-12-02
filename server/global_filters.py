@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-
-import polars as pl
+from typing import TYPE_CHECKING
 
 from .errors import RunError
+
+if TYPE_CHECKING:
+    import polars as pl
 
 KEYS = ('town', 'brand', 'material')
 COLUMNS = {'town': 'Town', 'brand': 'Brand Name', 'material': 'Material Code'}
@@ -35,6 +37,8 @@ def matches(row: dict, rules: dict) -> bool:
 
 
 def frame_scope(frame: pl.DataFrame, rules: dict) -> pl.DataFrame:
+    import polars as pl
+
     for key, rule in rules.items():
         selected = pl.col(COLUMNS[key]).cast(pl.String).fill_null('').str.strip_chars().is_in(rule['values'])
         frame = frame.filter(selected if rule['mode'] == 'include' else ~selected)

@@ -13,7 +13,7 @@ import shutil
 import sys
 import tempfile
 import uuid
-from datetime import UTC, date, datetime, timedelta
+from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -23,34 +23,12 @@ from openpyxl.utils.datetime import from_excel
 from src.saved_reports import read_saved_report
 
 from .errors import RunError
+from .meta import ENTRIES, LABELS, STATUSES, decorate, now, previous_month
 
 if TYPE_CHECKING:
     from .runs import Store
 
-STATUSES = ("Actionable", "Not actionable", "Incorrect Stock", "RSL>10M_Good stock")
-LABELS = {"provisional": "Pre-action plan view", "plan_uploaded": "Action plan view (not settled)", "settled": "Final view"}
-ENTRIES = ("action_plan", "mitigation_status")
-
-
-def now() -> str:
-    return datetime.now(UTC).isoformat(timespec="seconds")
-
-
-def decorate(meta: dict) -> dict:
-    state = meta.setdefault("plan_state", "provisional")
-    meta["view_label"] = LABELS[state]
-    summary = meta.get("summary", {})
-    flag = LABELS[state]
-    if state == "provisional":
-        flag += (f": statuses carried over from the previous month "
-                 f"({summary.get('mitigation_carried_batches', 0):,} batches), "
-                 f"{summary.get('mitigation_unlabelled_batches', 0):,} new batches unlabelled")
-    meta["view_flag"] = flag
-    return meta
-
-
-def previous_month(report_date: str) -> str:
-    return (date.fromisoformat(report_date).replace(day=1) - timedelta(days=1)).isoformat()[:7]
+__all__ = ["ENTRIES", "LABELS", "STATUSES", "ActionPlanCycle", "check_plan", "commit_history", "decorate", "digest", "now", "previous_month", "report_frame"]
 
 
 def digest(path: Path) -> str:
@@ -233,6 +211,12 @@ class ActionPlanCycle:
                 for name in ("movement_series.parquet", "movement_parents.parquet"):
                     (out / name).replace(run / "output" / name)
                 (stage / "data.json").replace(run / "data.json")
+                old_wire = run / "wire"
+                if old_wire.exists():
+                    shutil.rmtree(old_wire, ignore_errors=True)
+                staged_wire = stage / "wire"
+                if staged_wire.is_dir():
+                    staged_wire.replace(old_wire)
                 (hist / "snapshot.xlsx").replace(run / "history/snapshot.xlsx")
                 (hist / "snapshot.parquet").replace(run / "history/snapshot.parquet")
                 (run / "pending-plan.xlsx").replace(run / "accepted-plan.xlsx")

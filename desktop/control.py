@@ -6,7 +6,6 @@ import dataclasses
 import errno
 import hashlib
 import json
-import logging
 import os
 import select
 import signal
@@ -275,6 +274,8 @@ class _Server:
                 worker.start()
 
     def _listener_failed(self, exc):
+        import logging
+
         logging.getLogger(__name__).error("Private control listener failed: %s", exc)
         self.lifecycle.request_stop(confirm_active=True)
         self._closed.set()

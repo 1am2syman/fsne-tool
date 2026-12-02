@@ -833,5 +833,4 @@
   $('#fbNative')?.addEventListener('click', () => openNativePicker(browserKind));
 
   $$('.item[data-view="storage"]').forEach(b => b.addEventListener('click', () => loadStorage(false)));
-  loadStorage(true);
 })();

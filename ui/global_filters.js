@@ -1,5 +1,6 @@
 /* Persistent global scope. Report data is projected by the server before rendering. */
 (() => {
+  const {$, $$, GLOBAL_FILTERS, RUN_ID} = window.__FSNE_UI__;
   const definitions=[{key:'town',label:'Towns',hint:'Use the same towns across every saved month.'},
     {key:'brand',label:'Brands',hint:'Focus on a brand portfolio or leave selected brands out.'},
     {key:'material',label:'Materials',hint:'Exact material codes, including individual pack sizes.'}];

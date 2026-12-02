@@ -4,13 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>FSNE</title>
-<script>/*DIAGNOSTICS*/</script>
-<script>/*DIAGNOSTIC_VIEWER*/</script>
+<!--SCRIPT:DIAGNOSTICS-->
+<!--SCRIPT:DIAGNOSTIC_VIEWER-->
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23121528'/%3E%3Crect x='7' y='7' width='18' height='4' rx='1.5' fill='%23ffffff'/%3E%3Cpath d='M7 14.5h13.5l-2.2 4H7z' fill='%23F0AE3C'/%3E%3Crect x='7' y='11' width='4.2' height='14' rx='1.5' fill='%23ffffff'/%3E%3Ccircle cx='22.5' cy='22.5' r='2.5' fill='%234cc27a'/%3E%3C/svg%3E">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Doto:wght@900&family=Geist:wght@400;450;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:opsz,wght@6..72,400;6..72,500&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
-<noscript><link href="https://fonts.googleapis.com/css2?family=Doto:wght@900&family=Geist:wght@400;450;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:opsz,wght@6..72,400;6..72,500&display=swap" rel="stylesheet"></noscript>
 <style>
 :root{
   --canvas:#f5f6f8; --surface:#fff; --sunken:#eff1f5; --hover:#f7f8fb;
@@ -2306,10 +2302,11 @@ button.doh-value:focus-visible{outline:2px solid var(--accent);outline-offset:3p
 </dialog>
 <div class="toast" id="toast" role="status"></div>
 
+<!--SCRIPT:PAYLOAD_CODEC-->
+<!--SCRIPT:REPORT_FILTERS-->
+<!--SCRIPT:QUICK_FILTER-->
+<!--SCRIPT:SAVE_BARRIER-->
 <script>
-/*PAYLOAD_CODEC*/
-/*REPORT_FILTERS*/
-/*QUICK_FILTER*/
 (() => {
 const HAS_REPORT = /*HAS_REPORT*/true;
 const SAMPLES = /*SAMPLES*/{};
@@ -2324,6 +2321,7 @@ const ACTIONPLANS = /*ACTIONPLANS*/{};
 const NOTACTIONABLES = /*NOTACTIONABLES*/{};
 const RUN_ID = /*RUN_ID*/null;
 const GLOBAL_FILTERS = /*GLOBAL_FILTERS*/{};
+const WIRE_SLICES = /*WIRE_SLICES*/null;
 
 const $=(s,r=document)=>r.querySelector(s), $$=(s,r=document)=>[...r.querySelectorAll(s)];
 
@@ -2333,8 +2331,8 @@ Object.defineProperty(Element.prototype,'html',{set(h){const r=document.createRa
   fr.querySelectorAll('*').forEach(n=>[...n.attributes].forEach(a=>/^on/i.test(a.name)&&n.removeAttribute(a.name)));this.replaceChildren(fr)}});
 /* Fast fragment writer for internal esc()-escaped templates (tables, charts) without walking every cell's attributes. */
 const setFragment=(el,h)=>{const r=document.createRange();r.selectNodeContents(el);el.replaceChildren(r.createContextualFragment(h))};
-$$('[data-sheet]').forEach(el=>{el.className='sheet';el.html=`<div class="fx"><span class="nb">A1</span><span class="fi">ƒx</span><span class="fv"></span></div><div class="tw" tabindex="0"><table id="${el.dataset.sheet}"><thead></thead><tbody></tbody><tfoot></tfoot></table></div>`});
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+$$('[data-sheet]').forEach(el=>{el.className='sheet';setFragment(el,`<div class="fx"><span class="nb">A1</span><span class="fi">ƒx</span><span class="fv"></span></div><div class="tw" tabindex="0"><table id="${esc(el.dataset.sheet)}"><thead></thead><tbody></tbody><tfoot></tfoot></table></div>`)});
 let reportUnit='bdt',bdtScale=localStorage.fsneBdtScale==='lac'?'lac':'cr';
 const bdtDivisor=()=>bdtScale==='lac'?1e5:1e7,bdtLabel=()=>bdtScale==='lac'?'Lac BDT':'Cr BDT';
 const unitLabel=()=>reportUnit==='bdt'?bdtLabel():'KL', unitDivisor=()=>reportUnit==='bdt'?bdtDivisor():1;
@@ -2367,6 +2365,79 @@ function syncUnitControls(){
 }
 syncUnitControls();
 let tt;const toast=m=>{const t=$('#toast');t.textContent=m;t.classList.add('on');clearTimeout(tt);tt=setTimeout(()=>t.classList.remove('on'),2200)};
+window.toast=toast;
+const uiCtx=window.__FSNE_UI__={$,$$,esc,f,toast,HAS_REPORT,SAMPLES,RUN_ID,GLOBAL_FILTERS,STATUS,SERIES};
+const rcApi=path=>location.origin+location.pathname.replace(/\/index\.html$/,'').replace(/\/?$/,'/')+'api/'+path;
+const _slicePromises=new Map();
+const _loadedSlices=new Set(WIRE_SLICES?[]:['status','series','batch','transfer','salespush','actionplans','notactionables']);
+const _onSliceLoaded=[];
+function ensureSlice(name){
+  if(!WIRE_SLICES||_loadedSlices.has(name))return Promise.resolve();
+  if(_slicePromises.has(name))return _slicePromises.get(name);
+  const url=rcApi((RUN_ID?'runs/'+RUN_ID+'/':'')+'data/'+name);
+  const p=fetch(url,{cache:'no-cache'}).then(r=>{
+    if(!r.ok)throw new Error('Could not load '+name+' data (HTTP '+r.status+')');
+    return r.json();
+  }).then(data=>{
+    if(name==='batch'){
+      BATCH.length=0;
+      if(Array.isArray(data))for(let i=0;i<data.length;i++)BATCH.push(data[i]);
+    }else if(name==='status'){
+      delete STATUS._overview_only;
+      Object.assign(STATUS,data);
+      if(typeof FSNECodec!=='undefined')FSNECodec.install(STATUS,null);
+    }else if(name==='series'){
+      delete SERIES._overview_only;
+      Object.assign(SERIES,data);
+      if(typeof FSNECodec!=='undefined')FSNECodec.install(null,SERIES);
+    }else if(name==='transfer')Object.assign(TRANSFER,data);
+    else if(name==='salespush')Object.assign(SALESPUSH,data);
+    else if(name==='actionplans')Object.assign(ACTIONPLANS,data);
+    else if(name==='notactionables')Object.assign(NOTACTIONABLES,data);
+    _loadedSlices.add(name);
+    for(const fn of _onSliceLoaded)fn(name);
+  }).catch(err=>{
+    _slicePromises.delete(name);
+    throw err;
+  });
+  _slicePromises.set(name,p);
+  return p;
+}
+const REPORT_SLICES={
+  overview:[],
+  batch:['batch','series'],
+  move:['series'],
+  status:['status','series'],
+  town:['status','series'],
+  transfer:['transfer','series'],
+  salespush:['salespush','series'],
+  rescue:['actionplans','series'],
+  rebalance:['actionplans','series'],
+  'loading-watch':['actionplans','series'],
+  'not-actionables':['notactionables'],
+  evolution:['series'],
+};
+function ensureReportData(k){
+  const needed=REPORT_SLICES[k]||[];
+  if(!WIRE_SLICES||needed.every(s=>_loadedSlices.has(s)))return null;
+  return Promise.all(needed.map(ensureSlice));
+}
+let repLoadSeq=0;
+function prefetchSlices(){
+  if(!WIRE_SLICES||!HAS_REPORT)return;
+  const order=['status','series','actionplans','batch','transfer','salespush','notactionables'];
+  let idx=0;
+  const step=()=>{
+    if(idx>=order.length)return;
+    const name=order[idx++];
+    ensureSlice(name).catch(()=>{}).finally(()=>{
+      if(typeof requestIdleCallback==='function')requestIdleCallback(step,{timeout:1500});
+      else setTimeout(step,50);
+    });
+  };
+  if(typeof requestIdleCallback==='function')requestIdleCallback(step,{timeout:1500});
+  else setTimeout(step,150);
+}
 
 /* shell */
 const app=$('#app');
@@ -2396,13 +2467,17 @@ function decoratePlanFlag(){
 }
 decoratePlanFlag();
 const repDirty={batch:true,transfer:true,salespush:true,move:true,status:true};
+const _quickConfigs=new Map(),_quickAttached=new Set();
+const deferQuick=(sel,cfg)=>_quickConfigs.set(sel,cfg);
+const ensureQuick=sel=>{if(_quickAttached.has(sel))return;const cfg=_quickConfigs.get(sel);if(cfg){_quickAttached.add(sel);FSNEQuick.attach(sel,cfg)}};
 function ensureRep(k){
-  if(k==='batch'){if(repDirty.batch){repDirty.batch=false;drawB()}}
-  else if(k==='transfer'){if(repDirty.transfer){repDirty.transfer=false;drawTransfer()}}
-  else if(k==='salespush'){if(repDirty.salespush){repDirty.salespush=false;drawSP()}}
-  else if(k==='move'){if(repDirty.move){repDirty.move=false;buildData();drawNote();drawScale();drawRsl();drawM()}}
+  if(k==='batch'){ensureQuick('#bT');if(repDirty.batch){repDirty.batch=false;drawB()}}
+  else if(k==='transfer'){ensureQuick('#tfT');if(repDirty.transfer){repDirty.transfer=false;drawTransfer()}}
+  else if(k==='salespush'){ensureQuick('#spT');if(repDirty.salespush){repDirty.salespush=false;drawSP()}}
+  else if(k==='move'){ensureQuick('#mT');if(repDirty.move){repDirty.move=false;buildData();drawNote();drawScale();drawRsl();drawM()}}
 }
-function showRep(k){$('#unitLabel').textContent=k==='transfer'?'Exposure':'Display';$('#reportUnit').setAttribute('aria-label',k==='transfer'?'Source exposure unit':'Report unit');const isStatus=k==='status'||k==='town',historical=isStatus||k==='overview'||k==='move'||k==='evolution'||k==='not-actionables';$('#repName').textContent={overview:'Overview',move:'total-stock-movement',batch:'total-batch-wise',town:'town-status',status:'brand-status',transfer:'transfer-candidates',salespush:'sales-push',evolution:'inventory-evolution','not-actionables':'not-actionables',rescue:'rescue',rebalance:'rebalance','loading-watch':'loading-watch'}[k];const ap=ACTION_PLANS.includes(k);['overview','batch','move','status','transfer','salespush','plan','evolution','not-actionables'].forEach(n=>$('#r-'+n).hidden=n!==(isStatus?'status':ap?'plan':k));$$('.movement-notes[open]').forEach(d=>d.open=false);$('#unitTools').hidden=k==='salespush';$('#repGroup').textContent=ap?'Action plans':'Reports';$('#repRange').hidden=!ap;if(ap)$('#repRange').textContent=$(`.item[data-r="${k}"] small`).textContent;$('#repRun').textContent=k==='evolution'?evoOpening()+' opening · '+STATUS.labels.at(-1)+' snapshot':historical?STATUS.labels.at(-1)+' snapshot':new Date(SERIES.doh.date+'T00:00:00Z').toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric',timeZone:'UTC'})+' · recalculated';$('#repDate').hidden=true;$('#repSep').hidden=false;if(k==='batch'||k==='transfer'||k==='salespush'||k==='move')ensureRep(k);if(isStatus){repDirty.status=false;setStatusView(k)}if(ap){rcSelect(k);drawRescue()}if(k==='overview')drawOverview();if(k==='not-actionables')drawNotActionables();if(k==='evolution')openEvolution();FSNEQuick.refreshVisible()}
+function renderRep(k){const isStatus=k==='status'||k==='town',ap=ACTION_PLANS.includes(k);if(k==='batch'||k==='transfer'||k==='salespush'||k==='move')ensureRep(k);if(isStatus){ensureQuick('#sT');repDirty.status=false;setStatusView(k)}if(ap){ensureQuick('#rT');rcSelect(k);drawRescue()}if(k==='overview')drawOverview();if(k==='not-actionables'){ensureQuick('#naT');drawNotActionables()}if(k==='evolution')openEvolution();FSNEQuick.refreshVisible()}
+function showRep(k){$('#unitLabel').textContent=k==='transfer'?'Exposure':'Display';$('#reportUnit').setAttribute('aria-label',k==='transfer'?'Source exposure unit':'Report unit');const isStatus=k==='status'||k==='town',historical=isStatus||k==='overview'||k==='move'||k==='evolution'||k==='not-actionables';$('#repName').textContent={overview:'Overview',move:'total-stock-movement',batch:'total-batch-wise',town:'town-status',status:'brand-status',transfer:'transfer-candidates',salespush:'sales-push',evolution:'inventory-evolution','not-actionables':'not-actionables',rescue:'rescue',rebalance:'rebalance','loading-watch':'loading-watch'}[k];const ap=ACTION_PLANS.includes(k);['overview','batch','move','status','transfer','salespush','plan','evolution','not-actionables'].forEach(n=>$('#r-'+n).hidden=n!==(isStatus?'status':ap?'plan':k));$$('.movement-notes[open]').forEach(d=>d.open=false);$('#unitTools').hidden=k==='salespush';$('#repGroup').textContent=ap?'Action plans':'Reports';$('#repRange').hidden=!ap;if(ap)$('#repRange').textContent=$(`.item[data-r="${k}"] small`).textContent;$('#repRun').textContent=k==='evolution'?evoOpening()+' opening · '+STATUS.labels.at(-1)+' snapshot':historical?STATUS.labels.at(-1)+' snapshot':(SERIES.doh?.date?new Date(SERIES.doh.date+'T00:00:00Z').toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric',timeZone:'UTC'})+' · recalculated':'');$('#repDate').hidden=true;$('#repSep').hidden=false;const pending=ensureReportData(k);if(pending){const seq=++repLoadSeq;pending.then(()=>{if(seq!==repLoadSeq||curRep!==k)return;renderRep(k)}).catch(e=>{if(seq===repLoadSeq)toast(e.message||'Could not load report data')});return}++repLoadSeq;renderRep(k)}
 let curRep='batch',lastRep='batch';
 /* inventory-evolution: scripts and chart styles load on first visit */
 let evoLoad=null;
@@ -2416,11 +2491,11 @@ function openEvolution(scope,onDrillChange){
     evoLoad=Promise.all(files.map(name=>new Promise((ok,bad)=>{const s=document.createElement('script');s.src=evoBase+name;s.async=false;s.onload=ok;s.onerror=()=>bad(new Error('Could not load '+name));document.head.append(s)})));
     evoLoad.catch(()=>{evoLoad=null});
   }
-  return evoLoad.then(()=>{
+  return Promise.all([evoLoad,ensureSlice('series')]).then(()=>{
     if(request!==evoRequest||(scope&&!$('#evoDialog').open))return;
     const evolution=window.FSNE.evolution;
     if(scope)evoPrevious=evolution.captureView();
-    return evolution.open({showData:showScopedData,onDrillChange:onDrillChange||null,root:$('#evPanel'),unit:reportUnit,bdtScale,scope,parents:Object.fromEntries(SERIES.brands.flatMap(b=>(b.p||[]).map(p=>[String(p.c),p.d+' · '+p.c]))),api:path=>rcApi(RUN_ID?'runs/'+RUN_ID+'/'+path:path)});
+    return evolution.open({showData:showScopedData,onDrillChange:onDrillChange||null,root:$('#evPanel'),unit:reportUnit,bdtScale,scope,parents:Object.fromEntries((SERIES.brands||[]).flatMap(b=>(b.p||[]).map(p=>[String(p.c),p.d+' · '+p.c]))),api:path=>rcApi(RUN_ID?'runs/'+RUN_ID+'/'+path:path)});
   }).catch(e=>{if(scope)$('#evoDialogScope').textContent='Could not load evolution: '+e.message;else toast(e.message)});
 }
 const ACTION_PLANS=['rescue','rebalance','loading-watch'];
@@ -2502,13 +2577,6 @@ function table({t,cols,rows,sort,onSort,foot,emptyMsg,onSelect,groups}){
   T.dispatchEvent(new CustomEvent('sheet:render'));
 }
 const cmp=(k,d)=>(a,b)=>{const x=a[k],y=b[k];if(x==null&&y==null)return 0;if(x==null)return 1;if(y==null)return -1;return (typeof x==='string'?x.localeCompare(y):x-y)*d};
-
-/*SAVE_BARRIER*/
-/*ONBOARDING*/
-/*STORAGE*/
-/*HISTORY_INSPECTOR*/
-/*GLOBAL_FILTER_UI*/
-/*APP_CONTROLS*/
 
 // Uploads and run management work before any report data exists.
 if(!HAS_REPORT)return;
@@ -2622,7 +2690,8 @@ const serial=n=>new Date(Date.UTC(1899,11,30)+n*864e5).toLocaleDateString('en-GB
 const RSL={'< 3M':[1,'var(--bad)'],'3M - 6M':[2,'var(--warn)'],'6M - 10M':[3,'var(--ink3)'],'> 10M':[4,'var(--ok)']};
 const pips=g=>{const [n,c]=RSL[g];return `<span class="pips" style="--c:${c}">${[1,2,3,4].map(i=>`<i class="${i<=n?'on':''}"></i>`).join('')}</span>${g}`};
 const materialScope=code=>SERIES.materials?.[String(code)]||{parent:String(code??''),pdesc:String(code??'')};
-const BR=BATCH.map(r=>({...r,...materialScope(r['Material Code']),brand:r['Brand Name'],town:r.Town,exp:+r['Expiry Date']}));
+let BR=[],brBuilt=false;
+function ensureBR(){if(brBuilt)return BR;BR=BATCH.map(r=>({...r,...materialScope(r['Material Code']),brand:r['Brand Name'],town:r.Town,exp:+r['Expiry Date']}));brBuilt=true;return BR}
 const bcols=[
  {k:'Town',h:'Town',r:r=>esc(r.Town),cls:'name'},
  {k:'Brand Name',h:'Brand',r:r=>esc(r['Brand Name'])},
@@ -2635,7 +2704,7 @@ const bcols=[
  {k:'exposure',h:'Exposure',num:1,r:r=>`<span class="${r['exposure_'+reportUnit]?'badc':'dim'}">${amount(r['exposure_'+reportUnit],3)}</span>`},
  {k:'lnd',h:'Liq. forecast',num:1,r:r=>amount(r['lnd_fc_'+reportUnit],3)}];
 let rsl='All',pg=0,bs={k:'stock',d:-1};const PS=30;
-const batchFilters=new FSNEFilters.Group({container:$('#bFilters'),rows:()=>BR.filter(r=>rsl==='All'||r.rsl_group===rsl),onChange:()=>{pg=0;drawB()}});
+const batchFilters=new FSNEFilters.Group({container:$('#bFilters'),rows:()=>ensureBR().filter(r=>rsl==='All'||r.rsl_group===rsl),onChange:()=>{pg=0;drawB()}});
 $('#rslSeg').html=['All','< 3M','3M - 6M','6M - 10M','> 10M'].map((x,i)=>`<button aria-pressed="${!i}">${x}</button>`).join('');
 $$('#rslSeg button').forEach(c=>c.onclick=()=>{rsl=c.textContent;pg=0;$$('#rslSeg button').forEach(x=>x.setAttribute('aria-pressed',x===c));drawB()});
 function drawB(){
@@ -2652,16 +2721,16 @@ $('#bPrev').onclick=()=>{pg--;drawB()};$('#bNext').onclick=()=>{pg++;drawB()};
 FSNEQuick.init({toast,guideButton:$('#qfGuideBtn')});
 const flatPath=r=>[['brand',r.brand],['parent',r.parent],['town',r.town]];
 const columnDim=(cols,map)=>c=>map[cols[c]?.k];
-FSNEQuick.attach('#bT',{group:batchFilters,sheetState:()=>SHEETS['#bT'],path:flatPath,colDim:columnDim(bcols,{Town:'town','Brand Name':'brand',material_desc:'parent'}),noun:'batches',vocabKey:()=>rsl+'|'+BR.length});
+deferQuick('#bT',{group:batchFilters,sheetState:()=>SHEETS['#bT'],path:flatPath,colDim:columnDim(bcols,{Town:'town','Brand Name':'brand',material_desc:'parent'}),noun:'batches',vocabKey:()=>rsl+'|'+ensureBR().length});
 
 
 
 /* transfer suggestions: precomputed by src/transfer_opportunities.py; no allocation logic here */
-const TS=TRANSFER.src.map((a,i)=>({i,...Object.fromEntries(TRANSFER.scols.map((c,j)=>[c,a[j]]))})).map(r=>({...r,...materialScope(r.code)}));
-const tfDest=s=>s.sug.map(d=>Object.fromEntries(TRANSFER.dcols.map((c,j)=>[c,d[j]])));
-TS.forEach(s=>{s.ok=s.sug.length;s.sent=s.sug.reduce((t,d)=>t+d[1],0);s.dn=s.checked});
+let TS=[],tsBuilt=false;
+function ensureTS(){if(tsBuilt)return TS;TS=(TRANSFER.src||[]).map((a,i)=>({i,...Object.fromEntries((TRANSFER.scols||[]).map((c,j)=>[c,a[j]]))})).map(r=>({...r,...materialScope(r.code)}));TS.forEach(s=>{s.ok=s.sug.length;s.sent=s.sug.reduce((t,d)=>t+d[1],0);s.dn=s.checked});tsBuilt=true;return TS}
+const tfDest=s=>s.sug.map(d=>Object.fromEntries((TRANSFER.dcols||[]).map((c,j)=>[c,d[j]])));
 let tfF='all',tfA='',tfPg=0,tfSel=null;const TFPS=30;
-const transferFilters=new FSNEFilters.Group({container:$('#tfFilters'),rows:()=>TS.filter(s=>(!tfA||s.assessment===tfA)&&(tfF==='all'||(tfF==='opt')===(s.ok>0))),onChange:()=>{tfPg=0;drawTransfer()}});
+const transferFilters=new FSNEFilters.Group({container:$('#tfFilters'),rows:()=>ensureTS().filter(s=>(!tfA||s.assessment===tfA)&&(tfF==='all'||(tfF==='opt')===(s.ok>0))),onChange:()=>{tfPg=0;drawTransfer()}});
 const tfRejText=s=>Object.entries(s.rej).map(([k,n])=>f(n)+' × '+(TRANSFER.reasons[k]||k)).join('; ');
 $$('#tfFilter button').forEach(b=>b.onclick=()=>{tfF=b.dataset.f;tfPg=0;$$('#tfFilter button').forEach(x=>x.setAttribute('aria-pressed',x===b));drawTransfer()});
 $('#tfAssessment').onchange=e=>{tfA=e.target.value;tfPg=0;tfSel=null;drawTransfer()};
@@ -2708,11 +2777,11 @@ function drawTransfer(){
   table({t:'#tfT',cols:tfSrcCols,rows:page,onSelect:s=>{if(s){tfSel=s;drawTransferDest()}}});
   $('#tfCount').textContent=rows.length?`${tfPg*TFPS+1}–${Math.min(rows.length,tfPg*TFPS+TFPS)} of ${f(rows.length)}`:'0 results';
   $('#tfPrev').disabled=!tfPg;$('#tfNext').disabled=(tfPg+1)*TFPS>=rows.length;
-  $('#tfFoot').textContent=`Snapshot ${TRANSFER.snapshot} · all ${f(TS.length)} exposed batches included · same-material towns with stock or sales history, including zero-stock towns · shared demand reserved once · policy ${TRANSFER.policy}. Modeled sales, not guaranteed; immediate transfer, no transit/cost/acceptance checks. Assessment dates differ: do not sum remaining-stock comparisons. CSV includes each filtered source, including rejected candidates.`;
+  $('#tfFoot').textContent=`Snapshot ${TRANSFER.snapshot} · all ${f(ensureTS().length)} exposed batches included · same-material towns with stock or sales history, including zero-stock towns · shared demand reserved once · policy ${TRANSFER.policy}. Modeled sales, not guaranteed; immediate transfer, no transit/cost/acceptance checks. Assessment dates differ: do not sum remaining-stock comparisons. CSV includes each filtered source, including rejected candidates.`;
   drawTransferDest();
 }
 $('#tfPrev').onclick=()=>{tfPg--;drawTransfer()};$('#tfNext').onclick=()=>{tfPg++;drawTransfer()};
-FSNEQuick.attach('#tfT',{group:transferFilters,sheetState:()=>SHEETS['#tfT'],path:flatPath,colDim:columnDim(tfSrcCols,{town:'town',brand:'brand',material:'parent'}),noun:'source batches',vocabKey:()=>tfF+'|'+tfA+'|'+TS.length});
+deferQuick('#tfT',{group:transferFilters,sheetState:()=>SHEETS['#tfT'],path:flatPath,colDim:columnDim(tfSrcCols,{town:'town',brand:'brand',material:'parent'}),noun:'source batches',vocabKey:()=>tfF+'|'+tfA+'|'+ensureTS().length});
 function exportTransfer(){
   const q=v=>v==null?'':/[",\n]/.test(v)?'"'+String(v).replace(/"/g,'""')+'"':v;
   const head=['snapshot_id','source_town','material_code','material','brand','source_batch','source_rsl_days','source_stock_kl','source_exposure_kl','source_exposure_bdt','assessment_kind','assessment_days','batch_remaining_keep_kl','batch_remaining_plan_kl','dest_town','proposed_kl','two_town_remaining_keep_kl','two_town_remaining_move_kl','net_improvement_kl','spare_sales_kl','existing_stock_kl','child_rate_kl_month','result','rejection_counts','policy_version'];
@@ -2722,12 +2791,13 @@ function exportTransfer(){
 }
 
 /* sales-push feasibility (Phase A): precomputed by src/sales_push_feasibility.py; no formulas here */
-const SPR=SALESPUSH.rows.map((a,i)=>({i,...Object.fromEntries(SALESPUSH.cols.map((c,j)=>[c,a[j]]))})).map(r=>({...r,...materialScope(r.code)}));
+let SPR=[],spBuilt=false;
+function ensureSPR(){if(spBuilt)return SPR;SPR=(SALESPUSH.rows||[]).map((a,i)=>({i,...Object.fromEntries((SALESPUSH.cols||[]).map((c,j)=>[c,a[j]]))})).map(r=>({...r,...materialScope(r.code)}));spBuilt=true;return SPR}
 let spPg=0,spSel=null,spS=0,spSt='';const SPPS=30;
-const salesFilters=new FSNEFilters.Group({container:$('#spFilters'),rows:()=>SPR.filter(r=>!spSt||r.review===spSt),onChange:()=>{spPg=0;spSel=null;drawSP()}});
+const salesFilters=new FSNEFilters.Group({container:$('#spFilters'),rows:()=>ensureSPR().filter(r=>!spSt||r.review===spSt),onChange:()=>{spPg=0;spSel=null;drawSP()}});
 const spStateLabel={supported_assumptions:'Supported assumptions',stretch_scenario:'Stretch scenario',incomplete_evidence:'Incomplete evidence',infeasible_under_stated_constraints:'Infeasible under constraints'};
 const spScLabel=c=>c.id.replace(/_/g,' ')+(c.mult!==1?` (${c.mult}× from day ${c.delay}${c.duration?' for '+c.duration+' d':' to deadline'})`:'');
-$('#spScen').html=SALESPUSH.scenarios.map((c,i)=>`<option value="${i}">${esc(spScLabel(c))}</option>`).join('');
+if(SALESPUSH.scenarios?.length)$('#spScen').html=SALESPUSH.scenarios.map((c,i)=>`<option value="${i}">${esc(spScLabel(c))}</option>`).join('');
 $('#spScen').onchange=e=>{spS=+e.target.value;spPg=0;drawSP()};
 $('#spState').onchange=e=>{spSt=e.target.value;spPg=0;drawSP()};
 const spRows=()=>salesFilters.rows();
@@ -2761,17 +2831,18 @@ function spExplain(){
   el.html=L.map(x=>`<span>${x}</span>`).join('');
 }
 function drawSP(){
+  if(!$('#spScen').options.length&&SALESPUSH.scenarios?.length){$('#spScen').html=SALESPUSH.scenarios.map((c,i)=>`<option value="${i}">${esc(spScLabel(c))}</option>`).join('');$('#spScen').value=String(spS)}
   const rows=spRows();
   if(spSel&&!rows.includes(spSel))spSel=null;
   const page=rows.slice(spPg*SPPS,spPg*SPPS+SPPS);
   table({t:'#spT',cols:spCols,rows:page,onSelect:r=>{if(r){spSel=r;spExplain()}}});
   $('#spCount').textContent=rows.length?`${spPg*SPPS+1}–${Math.min(rows.length,spPg*SPPS+SPPS)} of ${f(rows.length)}`:'0 results';
   $('#spPrev').disabled=!spPg;$('#spNext').disabled=(spPg+1)*SPPS>=rows.length;
-  $('#spFoot').textContent=`Snapshot ${SALESPUSH.snapshot} · all ${f(SPR.length)} pools are included (paging does not limit the population) · policy ${SALESPUSH.policy} · modeled quantities only: not cash, savings or contribution. Export CSV downloads every filtered pool with all declared scenarios.`;
+  $('#spFoot').textContent=`Snapshot ${SALESPUSH.snapshot} · all ${f(ensureSPR().length)} pools are included (paging does not limit the population) · policy ${SALESPUSH.policy} · modeled quantities only: not cash, savings or contribution. Export CSV downloads every filtered pool with all declared scenarios.`;
   spExplain();
 }
 $('#spPrev').onclick=()=>{spPg--;drawSP()};$('#spNext').onclick=()=>{spPg++;drawSP()};
-FSNEQuick.attach('#spT',{group:salesFilters,sheetState:()=>SHEETS['#spT'],path:flatPath,colDim:columnDim(spCols,{town:'town',brand:'brand',material:'parent'}),noun:'pools',vocabKey:()=>spSt+'|'+SPR.length});
+deferQuick('#spT',{group:salesFilters,sheetState:()=>SHEETS['#spT'],path:flatPath,colDim:columnDim(spCols,{town:'town',brand:'brand',material:'parent'}),noun:'pools',vocabKey:()=>spSt+'|'+ensureSPR().length});
 function exportSP(){
   const q=v=>v==null?'':/[",\n]/.test(v)?'"'+String(v).replace(/"/g,'""')+'"':v,S=SALESPUSH.scenarios;
   const head=['snapshot','town','material_code','material','brand','batches','stock_kl','baseline_kl_week','simple_required_kl_week','required_total_kl_week','required_incremental_kl_week','required_uplift','solver_status','review_state','reason_codes','required_vs_observed_peak','observed_peak_kl_week','observed_peak_month','recent_3m_kl_week','recent_months_observed','history_window_months','history_observed_months','calendar_gap_months','winsorized_months','ambiguous_peak_months',...S.flatMap(c=>[c.id+'_sales_kl',c.id+'_residual_kl']),'deadline_kind','deadline_days','deadline_date','rate_basis','max_uplift_searched','uplift_tolerance','history_caveats','assumption_note','policy_version'];
@@ -3237,7 +3308,7 @@ const togBrand=(b,btn)=>{
   T.dispatchEvent(new CustomEvent('sheet:render'));
 };
 $('#mT').closest('.tw').addEventListener('click',e=>{const g=e.target.closest('.tg');if(!g)return;e.stopPropagation();togBrand(g.dataset.tg,g)},true);
-FSNEQuick.attach('#mT',{group:moveFilters,sheetState:()=>SHEETS['#mT'],path:r=>r.parent?[['brand',r.brand],['parent',r.code]]:[['brand',r.brand]],tree:true,noun:'town–parents',vocabKey:()=>[...gsel].sort().join(',')});
+deferQuick('#mT',{group:moveFilters,sheetState:()=>SHEETS['#mT'],path:r=>r.parent?[['brand',r.brand],['parent',r.code]]:[['brand',r.brand]],tree:true,noun:'town–parents',vocabKey:()=>[...gsel].sort().join(',')});
 
 /* overview report: national stock first, then each RSL group, then Exposure, LND FC and the
    change since the previous saved month. Totals sum every RSL group in the selected unit, and
@@ -3974,6 +4045,7 @@ function filteredStatusTree(){
   return root;
 }
 function setStatusView(view){
+  if(typeof ensureQuick==='function')ensureQuick('#sT');
   statusStates.set(statusView,{metric:statusMetric,sort:statusSort,open:statusOpen});
   const order=$('#sOrder').value,key=view==='town'||order==='town-first'?'town':'brand-'+order;
   const brandSwitch=key.startsWith('brand-')&&statusView.startsWith('brand-');
@@ -4238,7 +4310,7 @@ function openStatusChart(n){
   $('#mv').hidden=false;$('#mvClose').focus();
 }
 const statusOrder=()=>statusView==='town'?['town','brand','parent']:statusView==='brand-town'?['brand','town','parent']:['brand','parent','town'];
-FSNEQuick.attach('#sT',{group:statusFilters,sheetState:()=>SHEETS['#sT'],tree:true,noun:'town–parent rows',
+deferQuick('#sT',{group:statusFilters,sheetState:()=>SHEETS['#sT'],tree:true,noun:'town–parent rows',
   vocabKey:()=>[statusData()===STATUS?0:1,statusScope?1:0,statusCategoryScope?statusCategoryScope.join(','):'',statusData().facets?.length||0].join('|'),
   vocabSource:()=>(!statusScope&&!statusCategoryScope&&statusData().facets)?statusData().facets:statusLeaves(statusData().total),
   path:n=>n.id==='total'?[]:statusOrder().slice(0,n.level+1).map(d=>[d,d==='parent'?n.parentCode:n[d]])});
@@ -4305,6 +4377,12 @@ function showScopedData(request){
   const dialog=$('#scopeDialog'),page=$('#r-status');
   if(!dialog.open&&(statusSaved||scopeHomes.length))closeScopedData();
   if(dialog.open)return;
+  if(typeof WIRE_SLICES!=='undefined'&&WIRE_SLICES&&typeof ensureSlice==='function'){
+    const need=[];
+    if(!request.facts&&!_loadedSlices.has('status'))need.push('status');
+    if(!_loadedSlices.has('series'))need.push('series');
+    if(need.length){Promise.all(need.map(ensureSlice)).then(()=>showScopedData(request)).catch(e=>toast(e.message||'Could not load data'));return}
+  }
   const data=request.facts||STATUS;
   let snapshot=request.snapshotIndex;
   if(snapshot==null){
@@ -4361,10 +4439,13 @@ function applyReportUnit(unit,keepWaterfall){
   const repView=$('#v-reports'),onReports=typeof repView?.classList?.contains!=='function'||repView.classList.contains('on');
   if(statusSaved){if(dirty)dirty.status=false;drawStatus()}
   else if(onReports){
-    if(curRep==='batch'||curRep==='transfer'||curRep==='salespush'||curRep==='move'){if(typeof ensureRep==='function')ensureRep(curRep)}
-    else if(curRep==='status'||curRep==='town'){if(dirty)dirty.status=false;setStatusView(curRep)}
-    else if(typeof ACTION_PLANS!=='undefined'&&ACTION_PLANS.includes(curRep))drawRescue();
-    else if(curRep==='not-actionables')drawNotActionables();
+    const waiting=typeof ensureReportData==='function'&&ensureReportData(curRep);
+    if(!waiting){
+      if(curRep==='batch'||curRep==='transfer'||curRep==='salespush'||curRep==='move'){if(typeof ensureRep==='function')ensureRep(curRep)}
+      else if(curRep==='status'||curRep==='town'){if(dirty)dirty.status=false;setStatusView(curRep)}
+      else if(typeof ACTION_PLANS!=='undefined'&&ACTION_PLANS.includes(curRep))drawRescue();
+      else if(curRep==='not-actionables')drawNotActionables();
+    }
   }
   if(curRep==='overview')drawOverview();
   if((curRep==='evolution'||$('#evoDialog')?.open)&&window.FSNE?.evolution)window.FSNE.evolution.setUnit(reportUnit,bdtScale);
@@ -4557,7 +4638,10 @@ addEventListener('keydown',e=>{
   }
   if(e.key==='Tab'){const focusable=$$('button,[tabindex="0"]',$('#mv')).filter(b=>b.getClientRects().length);const first=focusable[0],last=focusable.at(-1);if(e.shiftKey&&document.activeElement===first){e.preventDefault();last.focus()}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus()}}
 });
-/*DOH_OVERLAY*/
+function openBatchDoh(row,opener){window.__FSNE_UI__?.doh?.openBatchDoh(row,opener)}
+function openStatusDoh(row,opener){window.__FSNE_UI__?.doh?.openStatusDoh(row,opener)}
+function closeDohExplanation(){window.__FSNE_UI__?.doh?.closeDohExplanation()}
+Object.assign(uiCtx,{getBR:ensureBR,getStatusNodes:()=>statusNodes,statusSelectedGroups,getStatusView:()=>statusView,statusPairs,statusDohPairs,statusCategoryLabel,dohSummary,sum,clearSel:()=>{sel=null},ensureSlice});
 /* Action plans pages: rescue, rebalance, loading-watch. One view, parameterised by the page payload
    (ui/rescue_data.py ships one row per batch and the page's meta); this view only sums the rows,
    so every drill-down order, search and unit shows the same facts. */
@@ -4582,7 +4666,6 @@ function rcSelect(k){
 const rcMonth=d=>new Date(d+'T00:00:00Z').toLocaleDateString('en-GB',{month:'short',year:'numeric',timeZone:'UTC'});
 const rcPct=(v,d=1)=>v==null||!Number.isFinite(v)?f(null):f(v*100,d)+'%';
 const rcClamp=v=>v==null||!Number.isFinite(v)?0:Math.min(100,Math.max(0,v*100));
-const rcApi=path=>location.origin+location.pathname.replace(/\/index\.html$/,'').replace(/\/?$/,'/')+'api/'+path;
 const rcHasCurrent=()=>$('#planFlag').dataset.accepted==='true';
 const rcCoverageLabel=()=>rcHasCurrent()?rcMonth(RESCUE.date):RESCUE.lm_label;
 const rcPendingPlan=()=>$('#planFlag').dataset.state==='settled'?'No accepted plan':'Awaiting accepted plan';
@@ -4673,7 +4756,7 @@ function drawRescueTable(){
   $('#rCount').textContent=`${tops} ${RC_LEVEL[lv[0]].toLowerCase()}${tops===1?'':'s'} · ${flat.length} row${flat.length===1?'':'s'}`;
   rcCount();
 }
-FSNEQuick.attach('#rT',{group:planFilters,sheetState:()=>SHEETS['#rT'],tree:true,noun:'batches',vocabKey:()=>rcCur+'|'+RCR.length,path:n=>n.id==='all'?[]:n.id.split('\u0001').slice(1).map((v,i)=>[RC_ORDER[rcOrder][i],v])});
+deferQuick('#rT',{group:planFilters,sheetState:()=>SHEETS['#rT'],tree:true,noun:'batches',vocabKey:()=>rcCur+'|'+RCR.length,path:n=>n.id==='all'?[]:n.id.split('\u0001').slice(1).map((v,i)=>[RC_ORDER[rcOrder][i],v])});
 function drawRescue(){
   const has=RCR.length>0,pg=rcMeta();$('#rcEmpty').hidden=has;
   $('#rcEmpty').textContent=RESCUE.rows?`No ${pg.label} batches${pg.exposure_only?' with exposure':''} in this run.`:'This run was calculated before this report existed. Start a new run to see it.';
@@ -4838,7 +4921,7 @@ $('#rOrder').onchange=e=>{rcOrder=e.target.value;rcOpen=new Set();drawRescueTabl
 $('#rSort').onchange=e=>{const [k,d]=e.target.value.split(':');rcSort={k:k==='cov'?'covShare':k,d:+d};drawRescueTable()};
 
 /* Not-actionables: full snapshot rows, summed through the same hierarchy in either unit. */
-const naMonths=NOTACTIONABLES.months||[];
+let naMonths=NOTACTIONABLES.months||[];
 let naMonth=naMonths.length-1,naBand='',naSort={k:'stock',d:-1},naOpen=new Set();
 const notActionableFilters=new FSNEFilters.Group({container:$('#naFilters'),rows:()=>naRows().filter(r=>!naBand||r.rsl===naBand),onChange:()=>{naResetSelection();drawNotActionables()}});
 const naValue=(r,k)=>r[k+'_'+reportUnit]||0;
@@ -4910,7 +4993,7 @@ function drawNotActionables(){
     onSort:k=>{naSort=naSort.k===k?{k,d:-naSort.d}:{k,d:k==='name'?1:-1};$('#naSort').value='';drawNotActionables()}});
   $('#naCount').textContent=`${f(root.n)} batches · ${f(root.kids.length)} brands`;
 }
-FSNEQuick.attach('#naT',{group:notActionableFilters,sheetState:()=>SHEETS['#naT'],tree:true,noun:'batches',vocabKey:()=>naMonth+'|'+naBand,path:n=>JSON.parse(n.id).slice(0,3).map((v,i)=>[['brand','parent','town'][i],v])});
+deferQuick('#naT',{group:notActionableFilters,sheetState:()=>SHEETS['#naT'],tree:true,noun:'batches',vocabKey:()=>naMonth+'|'+naBand,path:n=>JSON.parse(n.id).slice(0,3).map((v,i)=>[['brand','parent','town'][i],v])});
 function naResetSelection(){if(SHEETS['#naT'])SHEETS['#naT'].on=false}
 $('#naMonth').onchange=e=>{naMonth=+e.target.value;naOpen.clear();naResetSelection();drawNotActionables()};
 $('#naRsl').onchange=e=>{naBand=e.target.value;naResetSelection();drawNotActionables()};
@@ -4950,21 +5033,62 @@ function exportNotActionables(){
   a.download=`not-actionables-${m.date}.csv`;a.click();URL.revokeObjectURL(a.href);toast(`Exported ${rows.length} batches`);
 }
 
+_onSliceLoaded.push(name=>{
+  if(name==='batch'){brBuilt=false;repDirty.batch=true}
+  else if(name==='status'){drawStatus._cache=null;repDirty.status=true}
+  else if(name==='series'){brBuilt=false;tsBuilt=false;spBuilt=false;drawStatus._cache=null;repDirty.batch=repDirty.transfer=repDirty.salespush=repDirty.move=repDirty.status=true}
+  else if(name==='transfer'){tsBuilt=false;repDirty.transfer=true}
+  else if(name==='salespush'){spBuilt=false;repDirty.salespush=true}
+  else if(name==='actionplans'){rcCur=null;_rcTreeCache=null}
+  else if(name==='notactionables'){naMonths=NOTACTIONABLES.months||[];naMonth=naMonths.length-1;_naRowsCache.clear();_naTreeCache=null}
+});
 syncReportUnitLabels();
-$('#exportBtn').onclick=()=>curRep==='evolution'?toast(window.FSNE&&window.FSNE.evolution&&window.FSNE.evolution.exportCsv()?'Exported flows':'Nothing to export'):curRep==='transfer'?exportTransfer():curRep==='salespush'?exportSP():curRep==='not-actionables'?exportNotActionables():curRep==='move'?exportMovement():ACTION_PLANS.includes(curRep)?exportRescue():toast('Export is not connected yet');
+$('#exportBtn').onclick=async()=>{
+  try{
+    const pending=ensureReportData(curRep);
+    if(pending)await pending;
+  }catch(e){toast(e.message||'Could not load report data');return}
+  curRep==='evolution'?toast(window.FSNE&&window.FSNE.evolution&&window.FSNE.evolution.exportCsv()?'Exported flows':'Nothing to export'):curRep==='transfer'?exportTransfer():curRep==='salespush'?exportSP():curRep==='not-actionables'?exportNotActionables():curRep==='move'?exportMovement():ACTION_PLANS.includes(curRep)?exportRescue():toast('Export is not connected yet');
+};
+if(WIRE_SLICES){
+  if(document.readyState!=='loading')prefetchSlices();
+  else document.addEventListener('DOMContentLoaded',prefetchSlices,{once:true});
+}
 })();
 </script>
+<!--SCRIPT:ONBOARDING-->
+<!--SCRIPT:STORAGE-->
+<!--SCRIPT:HISTORY_INSPECTOR-->
+<!--SCRIPT:GLOBAL_FILTER_UI-->
+<!--SCRIPT:APP_CONTROLS-->
+<!--SCRIPT:DOH_OVERLAY-->
 <script>
 (() => {
-  // Keep the loading animation up until the app has laid out, then fade it away.
+  // Dismiss the loading overlay as soon as the app DOM has laid out — never wait for external fonts.
   const boot = document.getElementById('fsne-boot');
-  if (!boot) return;
-  const dismiss = () => requestAnimationFrame(() => requestAnimationFrame(() => {
+  const loadFonts = () => {
+    if (location.protocol !== 'http:' && location.protocol !== 'https:') return;
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = 'https://fonts.googleapis.com/css2?family=Doto:wght@900&family=Geist:wght@400;450;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:opsz,wght@6..72,400;6..72,500&display=swap';
+    document.head.appendChild(link);
+  };
+  const cleanup = () => {
+    boot?.remove();
+    document.getElementById('fsne-boot-css')?.remove();
+    loadFonts();
+  };
+  const dismiss = () => requestAnimationFrame(() => {
+    if (!boot) { loadFonts(); return; }
+    if (typeof performance !== 'undefined' && performance.now() < 150) {
+      cleanup();
+      return;
+    }
     boot.classList.add('done');
-    setTimeout(() => { boot.remove(); document.getElementById('fsne-boot-css')?.remove(); }, 400);
-  }));
-  if (document.readyState === 'complete') dismiss();
-  else window.addEventListener('load', dismiss, {once: true});
+    setTimeout(cleanup, 150);
+  });
+  if (document.readyState !== 'loading') dismiss();
+  else document.addEventListener('DOMContentLoaded', dismiss, {once: true});
 })();
 </script>
 </body>

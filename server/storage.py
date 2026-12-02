@@ -71,6 +71,14 @@ def load_settings() -> dict[str, str]:
     return result
 
 
+def has_custom_storage() -> bool:
+    """Fast check for whether custom storage folders are active via settings.json."""
+    saved = load_settings()
+    runs_from_settings = not os.environ.get("FSNE_RUNS_DIR") and "runs_dir" in saved
+    hist_from_settings = not os.environ.get("FSNE_HISTORY_DIR") and "history_dir" in saved
+    return runs_from_settings or hist_from_settings
+
+
 def save_settings(runs_dir: str | None, history_dir: str | None) -> Path:
     """Atomically persist user-chosen storage overrides to settings.json."""
     payload = _read_settings()
