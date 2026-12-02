@@ -282,3 +282,50 @@ def test_selected_facts_api_validates_and_serves_exact_facts(tmp_path):
         server.server_close()
         thread.join()
         store.close()
+
+
+def test_unfiltered_exposure_and_lnd_do_not_emit_scope_nodes_for_good_stock_transitions():
+    rows=[
+        stock(6,batch='b1',status='Actionable',rsl='>10M',exposure_bdt=500,lnd_fc_bdt=250),
+        stock(7,batch='b1',status='Good stock',rsl='>10M',exposure_bdt=500,lnd_fc_bdt=250),
+        stock(8,batch='b1',status='Actionable',rsl='>10M',exposure_bdt=500,lnd_fc_bdt=250),
+    ]
+    prep=prepared(rows)
+    for lens_id, expected in [('exposure', 500), ('lnd', 250), ('cohort', 500)]:
+        graph=evo.build_lens(prep,evo.LENS_BY_ID[lens_id],'bdt')
+        assert not any(n['kind'] in ('scope_entry','scope_exit') for n in graph['nodes']),lens_id
+        assert sum(x['value'] for x in graph['links'] if x['target'].endswith(':resolved'))==expected
+        assert sum(x['value'] for x in graph['links'] if x['source'].endswith(':added'))==expected
+
+    # With an explicit RSL filter, Good stock transitions stay resolved/added while RSL aging goes to scope_exit.
+    mixed=prepared(rows+[
+        stock(6,batch='b2',status='Actionable',rsl='>10M',exposure_bdt=300),
+        stock(7,batch='b2',status='Actionable',rsl='6M–10M',exposure_bdt=300),
+    ])
+    graph=evo.build_lens(mixed.scoped({'rsl':['>10M']}),evo.LENS_BY_ID['exposure'],'bdt')
+    assert sum(x['value'] for x in graph['links'] if x['target'].endswith(':scope_exit'))==300
+    assert sum(x['value'] for x in graph['links'] if x['target'].endswith(':resolved'))==500
+    assert not any(n['kind']=='scope_entry' for n in graph['nodes'])
+
+
+def test_cohort_ignores_rsl_filter_in_cached_artifact_and_facts(tmp_path,monkeypatch):
+    import gzip
+
+    history=tmp_path/'history'
+    history.mkdir()
+    monkeypatch.setenv('FSNE_CACHE_DIR',str(tmp_path/'parsed'))
+    pl.DataFrame([
+        stock(6,batch='aged',rsl='>10M',exposure_bdt=400),
+        stock(7,batch='aged',rsl='6M–10M',exposure_bdt=400),
+        stock(6,batch='other',rsl='6M–10M',exposure_bdt=200),
+        stock(7,batch='other',rsl='6M–10M',exposure_bdt=200),
+    ]).write_excel(history/'saved.xlsx')
+    with evo.cached_artifact(history,None,tmp_path/'graphs','cohort','bdt',{'rsl':['>10M']}) as path:
+        payload=json.loads(gzip.decompress(path.read_bytes()))
+    assert total(payload,1)==400
+    assert total(payload,2)==400
+    assert payload['filters']=={}
+    assert not any(n['kind'] in ('scope_entry','scope_exit') for n in payload['nodes'])
+    facts=evo.query_selected_facts(history,None,'cohort','bdt',{'rsl':['>10M']},[{'node':'month:M2'}])
+    assert facts['snapshot']=='2026-07-28'
+    assert sum(r['exposure_bdt'] for r in facts['rows'] if r['j']==1)==400

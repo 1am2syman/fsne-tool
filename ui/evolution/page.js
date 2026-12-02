@@ -138,7 +138,11 @@
   }
 
   /* ---------- dropdown filters ---------- */
-  function filterQuery(values = filters) {
+  function effectiveFilters(values = filters) {
+    return state.lens === 'cohort' ? { ...values, rsl: [] } : values;
+  }
+
+  function filterQuery(values = effectiveFilters()) {
     const params = new URLSearchParams();
     Object.entries(values).forEach(([key, selected]) => selected.forEach(value => params.append(key, value)));
     if (state.asOf) params.set('as_of', state.asOf);
@@ -152,23 +156,34 @@
   }
 
   function updateFilterLabels() {
+    const cohort = state.lens === 'cohort';
     filterDropdowns.forEach((dropdown, key) => {
       dropdown.refresh();
-      dropdown.button.dataset.scoped = String(Boolean(reportScope[key]?.length));
+      const disabled = cohort && key === 'rsl';
+      if (disabled) dropdown.close();
+      dropdown.button.disabled = disabled;
+      dropdown.button.dataset.scoped = String(!disabled && Boolean(reportScope[key]?.length));
+      if (disabled) {
+        dropdown.button.dataset.active = 'false';
+        dropdown.summary.textContent = 'All (cohort)';
+        dropdown.button.title = 'RSL filter is not used on >10M cohort — this tab follows batches that originated in >10M as they age across RSL groups';
+        dropdown.button.setAttribute('aria-label', 'RSL: Not used on >10M cohort');
+      }
     });
-    $('#evFilterClear').hidden = !Object.entries(filters).some(([key, values]) => JSON.stringify(values) !== JSON.stringify(reportScope[key] || []));
+    $('#evFilterClear').hidden = !Object.entries(filters).some(([key, values]) => !(cohort && key === 'rsl') && JSON.stringify(values) !== JSON.stringify(reportScope[key] || []));
   }
 
   function mountFilters() {
     const container = $('#evFilters');
     const dimensions = [
       { key: 'brand', label: 'Brand' }, { key: 'parent', label: 'Parent SKU' },
-      { key: 'town', label: 'Town' }, { key: 'material', label: 'Material' }, { key: 'rsl', label: 'RSL' },
+      { key: 'town', label: 'Town' }, { key: 'material', label: 'Material' },
+      { key: 'rsl', label: 'RSL', hint: 'applied to each monthly snapshot independently (use >10M cohort or right-click a bar to follow stock as it ages)' },
     ];
     container.replaceChildren();
-    dimensions.forEach(({ key, label }) => {
+    dimensions.forEach(({ key, label, hint }) => {
       const dropdown = new root.FSNEFilters.Dropdown({
-        container, key, label,
+        container, key, label, hint,
         options: () => filterOptions(key),
         selection: () => filters[key].length ? new Set(filters[key]) : null,
         apply: selected => {
@@ -186,7 +201,7 @@
     clear.textContent = 'Clear filters';
     clear.hidden = true;
     clear.onclick = () => {
-      Object.keys(filters).forEach(key => { filters[key] = [...(reportScope[key] || [])]; });
+      Object.keys(filters).forEach(key => { if (state.lens === 'cohort' && key === 'rsl') return; filters[key] = [...(reportScope[key] || [])]; });
       applyFilters();
     };
     container.append(clear);
@@ -195,7 +210,7 @@
   async function filterOptions(key) {
     const request = filterSeq;
     // Keep the clicked report bounds while letting each dropdown expand its own selection.
-    const context = { ...filters, [key]: reportScope[key] || [] };
+    const context = { ...effectiveFilters(), [key]: reportScope[key] || [] };
     const path = 'evolution/filters?' + filterQuery(context).slice(1);
     const cacheKey = env.api(path);
     if (!filterCatalogs.has(cacheKey)) {
@@ -309,8 +324,13 @@
     const unit = host.unit.label;
     const parts = [`Values in ${unit}`];
     if (state.asOf) parts.push(`snapshots through ${state.asOf}`);
-    Object.entries(filters).forEach(([key, values]) => { if (values.length && (!drill || key !== 'rsl')) parts.push(`${FILTER_LABELS[key] || key}: ${values.join(', ')}`); });
-    if (drill && filters.rsl.length) parts.push(`selected in RSL ${filters.rsl.join(', ')}`);
+    const active = effectiveFilters();
+    Object.entries(active).forEach(([key, values]) => {
+      if (values.length && (!drill || key !== 'rsl')) {
+        parts.push(`${FILTER_LABELS[key] || key}: ${values.join(', ')}${key === 'rsl' ? ' (each month)' : ''}`);
+      }
+    });
+    if (drill && active.rsl.length) parts.push(`selected in RSL ${active.rsl.join(', ')}`);
     const last = payload.excluded[payload.excluded.length - 1] || {};
     const shown = v => formatAmount(v, host.unit.div);
     if (drill) parts.push('Selected stock only; later increases excluded');
@@ -355,7 +375,7 @@
     $('#evLens').html = LENSES.map((l) => `<button type="button" data-lens="${l.id}" aria-pressed="false" title="${escapeHtml(l.label)}">${escapeHtml(l.short)}</button>`).join('');
     $('#evBack').onclick = backToParent;
     $('#evGap').min = GAP.min; $('#evGap').max = GAP.max;
-    $('#evLens').addEventListener('click', (e) => { const b = e.target.closest('button[data-lens]'); if (b && b.dataset.lens !== state.lens) { state.lens = b.dataset.lens; clearLock(); draw(); } });
+    $('#evLens').addEventListener('click', (e) => { const b = e.target.closest('button[data-lens]'); if (b && b.dataset.lens !== state.lens) { state.lens = b.dataset.lens; clearLock(); loadFilters(); draw(); } });
     $('#evTen').addEventListener('click', () => { state.hide10 = !state.hide10; clearLock(); draw(); });
     $('#evGap').addEventListener('input', (e) => setGap(e.target.value));
     $('#evGapReset').addEventListener('click', () => setGap(GAP.start));
@@ -428,8 +448,9 @@
     const quote = (v) => (/[",\n]/.test(v) ? '"' + String(v).replace(/"/g, '""') + '"' : v);
     const months = new Map(data.nodes.map((n) => [n.id, n.month || '']));
     const header = ['lens', 'unit', ...Object.keys(filters).map(key => key + '_filter'), 'as_of', 'selection_id', 'selection_month', 'selection_path', 'month', 'source_id', 'source', 'target_id', 'target', state.unit === 'kl' ? 'amount_kl' : state.bdtScale === 'lac' ? 'amount_lac_bdt' : 'amount_cr_bdt'];
+    const active = effectiveFilters();
     const lines = [header.join(',')].concat(data.links.map((l) => [
-      activeLens().label, state.unit, ...Object.entries(filters).map(([key, values]) => drill && key === 'rsl' ? 'All (selection anchored in ' + (values.join('; ') || 'All') + ')' : values.join('; ') || 'All'), state.asOf || '', current.payload.selection?.id || '', current.payload.selection?.date || '', drill ? JSON.stringify(drill.path) : '', months.get(l.source) || months.get(l.target), l.source, labels.get(l.source), l.target, labels.get(l.target), (l.value / host.unit.div).toFixed(digits),
+      activeLens().label, state.unit, ...Object.entries(active).map(([key, values]) => state.lens === 'cohort' && key === 'rsl' ? 'All (>10M cohort)' : drill && key === 'rsl' ? 'All (selection anchored in ' + (values.join('; ') || 'All') + ')' : values.join('; ') || 'All'), state.asOf || '', current.payload.selection?.id || '', current.payload.selection?.date || '', drill ? JSON.stringify(drill.path) : '', months.get(l.source) || months.get(l.target), l.source, labels.get(l.source), l.target, labels.get(l.target), (l.value / host.unit.div).toFixed(digits),
     ].map(quote).join(',')));
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([lines.join('\n') + '\n'], { type: 'text/csv' }));
@@ -493,7 +514,7 @@
       env.showData({
         ...facts, lens: state.lens, title: info.label,
         categories: [...(entry.payload.filters?.category || [])],
-        evolutionFilters: Object.fromEntries(Object.entries(filters).map(([key, values]) => [key, [...values]]).filter(([, values]) => values.length)),
+        evolutionFilters: Object.fromEntries(Object.entries(filters).filter(([key, values]) => values.length && !(state.lens === 'cohort' && key === 'rsl')).map(([key, values]) => [key, [...values]])),
         scope: [lensById(state.lens).short, month, ...trail].filter(Boolean).join(' · '),
         leaves: null,
         note: `${lensById(state.lens).short} · ${facts.snapshot} snapshot · exact selected batches and shares · ${facts.facts.facets.length} category rows`,

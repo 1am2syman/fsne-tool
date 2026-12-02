@@ -138,19 +138,19 @@ function mergeMovement(rows,months,groups){
 function element(tag,cls,text){const el=document.createElement(tag);if(cls)el.className=cls;if(text!=null)el.textContent=text;return el}
 let active=null,nextId=0;
 class Dropdown{
-  constructor({container,key,label,options,selection,apply,allowEmpty=false,allIsNull=true}){
-    Object.assign(this,{key,label,options,selection,apply,allowEmpty,allIsNull});
+  constructor({container,key,label,options,selection,apply,allowEmpty=false,allIsNull=true,hint=''}){
+    Object.assign(this,{key,label,options,selection,apply,allowEmpty,allIsNull,hint});
     this.button=element('button','btn value-filter');this.button.type='button';
     this.button.setAttribute('aria-haspopup','dialog');this.button.setAttribute('aria-expanded','false');
     this.name=element('span','value-filter-name',label);this.summary=element('span','value-filter-summary');
     this.button.append(this.name,this.summary,element('span','value-filter-arrow'));
-    container.append(this.button);this.button.onclick=()=>active===this?this.close():this.open();this.refresh();
+    container.append(this.button);this.button.onclick=()=>{if(this.button.disabled)return;active===this?this.close():this.open()};this.refresh();
   }
   refresh(){
     const selected=this.selection(),n=selected?.size;
     const text=selected==null?'All':n===0?'None selected':n===1?optionLabel([...selected][0]):'Multiple items';
     this.summary.textContent=text;this.button.dataset.active=String(selected!=null);
-    this.button.title=this.label+': '+(selected==null?'All':[...selected].map(optionLabel).join(', '));
+    this.button.title=this.label+': '+(selected==null?'All':[...selected].map(optionLabel).join(', '))+(this.hint?' — '+this.hint:'');
     this.button.setAttribute('aria-label',this.label+': '+text);
   }
   close(focus=false){
