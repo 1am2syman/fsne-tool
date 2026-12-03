@@ -394,6 +394,15 @@ def pack_series(series: dict) -> dict:
     out = dict(series)
     if "doh" in out and isinstance(out["doh"], dict):
         out["doh"] = _pack_doh(out["doh"])
+    if isinstance(out.get("measures"), dict) and isinstance(out.get("labels"), list) and isinstance(out.get("groups"), list):
+        measures = {}
+        for name, measure in out["measures"].items():
+            if isinstance(measure, dict):
+                packed = pack_series({**measure, "labels": out["labels"], "groups": out["groups"]})
+                measures[name] = {k: v for k, v in packed.items() if k not in ("labels", "groups")}
+            else:
+                measures[name] = measure
+        out["measures"] = measures
     facets = out.get("facets")
     groups = out.get("groups")
     if not isinstance(facets, list) or not isinstance(groups, list) or len(groups) > 30:
@@ -503,6 +512,15 @@ def unpack_series(series: dict) -> dict:
     out = dict(series)
     if "doh" in out and isinstance(out["doh"], dict) and out["doh"].get("_pv") == 2:
         out["doh"] = _unpack_doh(out["doh"])
+    if isinstance(out.get("measures"), dict) and isinstance(out.get("labels"), list) and isinstance(out.get("groups"), list):
+        measures = {}
+        for name, measure in out["measures"].items():
+            if isinstance(measure, dict) and measure.get("_v") == 2:
+                unpacked = unpack_series({**measure, "labels": out["labels"], "groups": out["groups"]})
+                measures[name] = {k: v for k, v in unpacked.items() if k not in ("labels", "groups")}
+            else:
+                measures[name] = measure
+        out["measures"] = measures
     if out.get("_v") != 2:
         return out
     n_months = len(out["labels"])

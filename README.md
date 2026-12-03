@@ -156,9 +156,13 @@ Detailed reports use three connected value filters: **Brand**, **Parent SKU**, a
 
 Values within a field combine with OR; fields combine with AND. Each dropdown offers values matching the other two fields and the report’s month, RSL or review controls. Existing selections are retained when another filter excludes them, so incompatible selections show an empty result instead of silently broadening the report. Filters persist when changing units, sorting or hierarchy and remain separate between reports. Table totals, related charts, DOH explanations, evolution scopes and connected CSV exports follow the selected facts. The batch-wise report remains a top-400 preview; its filters and filtered cards apply to that preview population. The national Overview retains its national scope. Inventory evolution uses the same dropdown interaction for its additional Material and RSL fields.
 
-In **total-stock-movement**, **Mitigation category** is a searchable checkbox dropdown of saved mitigation statuses, including **(Blanks)** for unlabelled stock. It combines with Brand, Parent SKU, Town and RSL; totals, the waterfall, quick filter and CSV follow the selection in both units. Each comparison assigns surviving batches to their later-month status and exited batches to their opening status, so changing a status alone does not create a reduction or new inclusion. Existing completed runs acquire this filter from their private snapshots on first load after restarting the server.
+In **total-stock-movement**, choose **Brand → Parent → Town** or **Brand → Town → Parent** to expand the same filtered facts in either order. Each order retains its own expanded rows. Totals include the full selected scope even when rows are collapsed or hidden by the stock-size control; CSV includes every hierarchy level, Town and the selected measure in both BDT and KL.
 
-In **total-stock-movement**, **Total stock** replaces percentages in the earlier-month columns with saved closing stock amounts in the selected Cr/Lac BDT scale or KL. The table layout, latest-month breakdown, stock overview and reduction average stay the same. Amounts follow the existing filters and parent expansion.
+The measure dropdown offers **Good stock**, **Exposure** and **LND FC**, using the saved quantities and prices independently in each unit. First open selects **Exposure**, **Net change %**, Actionable mitigation statuses and all RSL groups except **>10M**. Switching to Good stock selects its Good-only population and all RSL groups; switching to Exposure or LND FC restores the Actionable/shorter-RSL preset while preserving Brand, Parent SKU and Town. Redraws and revisits retain subsequent edits. A missing saved measure column makes that measure unavailable with a reason.
+
+**Mitigation category** is a searchable checkbox dropdown of saved statuses, including **(Blanks)** for unlabelled stock. It combines with Brand, Parent SKU, Town and RSL; totals, the waterfall, quick filter and CSV follow the selection in both units. Exposure and LND FC comparisons assign surviving batches to their later-month status and exited batches to their opening status. Good stock membership is evaluated in each snapshot before comparison, so entering or leaving Good stock changes that measure; clearing its mitigation filter still retains the Good-only population. Existing completed runs acquire these derived projections from their private snapshots without recalculating frozen reports.
+
+**Total stock** replaces percentages in the earlier-month columns with closing amounts for the selected measure in Cr/Lac BDT or KL. The table layout, latest-month breakdown, overview amounts and reduction average stay the same. Clicking a numeric movement cell opens its waterfall; right-clicking an eligible monthly cell or using Shift+F10 opens the shared evolution menu for the row and selected filters. Evolution shows saved-snapshot context at that comparison’s closing date. Its chart does not trace the waterfall’s matched-batch cohort; the context note explains that distinction, including when the source cell is an opening balance.
 
 Town-level stock movement and action-plan cohort projections are derived from saved snapshots. Opening an older completed run adds these derived fields without changing its frozen report calculations or prices. After updating, restart the app server and refresh the browser to load both the filter data support and the new controls.
 
@@ -356,6 +360,13 @@ Regression checks cover status-only edits, monthly snapshot selection, units, fi
 ```bash
 POLARS_MAX_THREADS=2 uv run python -m pytest -q tests
 node --test tests/*.test.cjs
+```
+
+The focused total-stock-movement regressions cover hierarchy insertion/sorting/CSV, hydrated defaults and presets, both saved measures and units, sparse or unavailable snapshots, exact raw filters, contextual evolution, cache upgrades, and Python/JavaScript payload codecs:
+
+```bash
+POLARS_MAX_THREADS=2 uv run --with pytest python -m pytest -q tests/test_movement.py tests/test_movement_data.py tests/test_movement_measures.py tests/test_filter_data.py tests/test_global_filters.py tests/test_payload_codec.py tests/test_movement_evolution.py tests/test_evolution.py tests/test_evolution_review.py tests/test_evolution_fixes.py
+node --unhandled-rejections=strict --test tests/movement_*.test.cjs tests/payload_codec.test.cjs tests/bdt_units.test.cjs tests/evolution_*.test.cjs
 ```
 
 These commands exclude the separately invoked `tests/e2e_*` scripts. For status UI changes, also validate a completed run in light mode at a widescreen laptop size. Keep temporary runs, exports, logs and screenshots in a task-owned temporary directory and remove them after validation; retain the maintained regression tests.

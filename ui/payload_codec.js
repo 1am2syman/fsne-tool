@@ -117,6 +117,21 @@ function decodeDohPairs(doh){
   return pairs;
 }
 
+function installSeriesFacets(target,labels,groups){
+  const descriptor=Object.getOwnPropertyDescriptor(target,'facets');
+  if(target._v!==2||!target.frows||descriptor)return;
+  Object.defineProperty(target,'facets',{
+    configurable:true,
+    enumerable:true,
+    get(){
+      const facets=decodeSeriesFacets({fdict:target.fdict,frows:target.frows,fcells:target.fcells,labels,groups});
+      Object.defineProperty(target,'facets',{value:facets,writable:true,configurable:true,enumerable:true});
+      delete target.frows;delete target.fcells;delete target.fdict;
+      return facets;
+    },
+  });
+}
+
 function install(status,series){
   if(status&&status._v===2&&!Array.isArray(status.facets)){
     Object.defineProperty(status,'facets',{
@@ -130,17 +145,11 @@ function install(status,series){
       },
     });
   }
-  if(series&&series._v===2&&!Array.isArray(series.facets)&&series.frows){
-    Object.defineProperty(series,'facets',{
-      configurable:true,
-      enumerable:true,
-      get(){
-        const facets=decodeSeriesFacets(series);
-        Object.defineProperty(series,'facets',{value:facets,writable:true,configurable:true,enumerable:true});
-        delete series.frows;delete series.fcells;delete series.fdict;
-        return facets;
-      },
-    });
+  if(series){
+    installSeriesFacets(series,series.labels,series.groups);
+    for(const measure of Object.values(series.measures||{})){
+      if(measure&&typeof measure==='object')installSeriesFacets(measure,series.labels,series.groups);
+    }
   }
   const doh=series&&series.doh;
   if(doh&&doh._pv===2&&!Array.isArray(doh.pairs)&&doh.prows){

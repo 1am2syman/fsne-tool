@@ -63,8 +63,8 @@ function catalog(rows,selections,key){
   }
   return [...options.values()].sort(compare);
 }
-function mergeMovement(rows,months,groups){
-  const empty=()=>Array.from({length:months},()=>null),brands=new Map(),total=empty();
+function movementAccumulator(months,groups){
+  const empty=()=>Array.from({length:months},()=>null);
   function add(target,source){
     for(let i=0;i<source.length;i++){
       const month=source[i];if(!month)continue;
@@ -117,6 +117,10 @@ function mergeMovement(rows,months,groups){
       }
     }
   }
+  return {empty,add,finalize};
+}
+function mergeMovement(rows,months,groups){
+  const {empty,add,finalize}=movementAccumulator(months,groups),brands=new Map(),total=empty();
   for(let r=0;r<rows.length;r++){
     const row=rows[r];
     let brand=brands.get(row.brand);
@@ -134,6 +138,35 @@ function mergeMovement(rows,months,groups){
     outBrands.push({b:b.b,m:b.m,p:ps});
   }
   return {total,brands:outBrands};
+}
+/* The path contains raw dimension values, not display names; callers sort siblings. */
+function movementTree(rows,months,groups,order){
+  const keys=order==='bpt'?['brand','parent','town']:order==='btp'?['brand','town','parent']:null;
+  if(!keys)throw new Error('Unknown movement hierarchy: '+order);
+  const {empty,add,finalize}=movementAccumulator(months,groups);
+  const root={id:'total',name:'All stock',path:[],level:-1,m:empty(),kids:[]};
+  const childMaps=new WeakMap();
+  childMaps.set(root,new Map());
+  for(const row of rows){
+    add(root.m,row.m);
+    let node=root;
+    for(const dimension of keys){
+      const raw=row[dimension],children=childMaps.get(node);
+      let child=children.get(raw);
+      if(!child){
+        const path=[...node.path,[dimension,raw]];
+        child={id:JSON.stringify(path),name:dimension==='parent'?(row.pdesc||raw):raw,
+          dimension,path,level:path.length-1,brand:row.brand,m:empty(),kids:[]};
+        if(path.some(([key])=>key==='parent')){child.parentCode=row.parent;child.pdesc=row.pdesc}
+        if(path.some(([key])=>key==='town'))child.town=row.town;
+        children.set(raw,child);childMaps.set(child,new Map());node.kids.push(child);
+      }
+      add(child.m,row.m);node=child;
+    }
+  }
+  function finish(node){finalize(node.m);node.kids.forEach(finish)}
+  finish(root);
+  return root;
 }
 function element(tag,cls,text){const el=document.createElement(tag);if(cls)el.className=cls;if(text!=null)el.textContent=text;return el}
 let active=null,nextId=0;
@@ -285,6 +318,6 @@ if(typeof document!=='undefined'){
   addEventListener('resize',()=>active?.close());
   document.addEventListener('scroll',e=>{if(active&&!active.popup?.contains(e.target))active.close()},true);
 }
-const api={Dropdown,Group,matches,countMatches,activeChecks,matchesChecks,catalog,searchMatches,mergeMovement,dimensions};
+const api={Dropdown,Group,matches,countMatches,activeChecks,matchesChecks,catalog,searchMatches,mergeMovement,movementTree,dimensions};
 root.FSNEFilters=api;if(typeof module!=='undefined')module.exports=api;
 })(typeof window!=='undefined'?window:globalThis);

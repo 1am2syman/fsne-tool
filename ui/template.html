@@ -836,7 +836,8 @@ tbody td.hmc:hover .hm{filter:brightness(.95)}
 .tools>.search{flex:0 1 200px;width:auto;min-width:110px;height:var(--h);padding:0 10px;gap:7px;border-radius:8px}
 #mTools{gap:6px}
 #mTools>.search{flex:0 1 112px;min-width:88px}
-#mTools select.btn{max-width:176px}
+#mTools select.btn{max-width:176px;padding-right:26px}
+#mTools #mOrder{max-width:none}
 #mTools .btn{padding:0 9px}
 #mTools summary.btn{padding-right:24px}
 #mTools .seg button{padding:0 9px}
@@ -904,6 +905,7 @@ tbody td.hmc:hover .hm{filter:brightness(.95)}
 :is(#rcBody,#naBody):not([hidden]){flex:1;min-height:0;display:flex;flex-direction:column}
 :is(#r-batch,#r-move,#r-status,#rcBody,#naBody,#r-salespush)>:not(.sheet){flex:none}
 :is(#r-move,#r-status)>.sheet{flex:1;min-height:0;display:flex;flex-direction:column}
+#r-move>.sheet[hidden]{display:none}
 :is(#r-batch,#rcBody,#naBody,#r-salespush)>.sheet{flex:0 1 auto;min-height:0;display:flex;flex-direction:column}
 :is(#r-batch,#r-move,#r-status,#r-plan,#r-not-actionables,#r-salespush) .fx{flex:none}
 :is(#r-move,#r-status) .tw{flex:1;height:auto;max-height:none;min-height:220px;contain:strict}
@@ -2212,23 +2214,26 @@ button.doh-value:focus-visible{outline:2px solid var(--accent);outline-offset:3p
   <div id="r-move" hidden>
     <div class="tools" id="mTools">
       <div id="mFilters" aria-label="Report filters"></div>
+      <select id="mMeasure" class="btn" aria-label="Movement measure"><option value="good_stock">Good stock</option><option value="exposure" selected>Exposure</option><option value="lnd">LND FC</option></select>
       <i class="vr" aria-hidden="true"></i>
       <div class="seg" id="mMetric" aria-label="Metric">
-        <div class="mb"><button aria-pressed="true" data-m="red">Net reduction %</button><button class="help" data-help="red" aria-label="How Net reduction % is calculated" title="How Net reduction % is calculated">?</button></div>
-        <div class="mb"><button aria-pressed="false" data-m="net">Net change %</button><button class="help" data-help="net" aria-label="How Net change % is calculated" title="How Net change % is calculated">?</button></div>
-        <div class="mb"><button aria-pressed="false" data-m="stock">Total stock</button></div>
+        <div class="mb"><button aria-pressed="false" data-m="red">Net reduction %</button><button class="help" data-help="red" aria-label="How Net reduction % is calculated" title="How Net reduction % is calculated">?</button></div>
+        <div class="mb"><button aria-pressed="true" data-m="net">Net change %</button><button class="help" data-help="net" aria-label="How Net change % is calculated" title="How Net change % is calculated">?</button></div>
+        <div class="mb"><button aria-pressed="false" data-m="stock">Amount</button></div>
       </div>
       <i class="vr" aria-hidden="true"></i>
-      <div class="seg" id="mSize" aria-label="Brand size"><button aria-pressed="true" data-s="0">All brands</button><button aria-pressed="false" data-s="500000">Stock ≥ 0.05 Cr BDT</button></div>
+      <div class="seg" id="mSize" aria-label="Brand size"><button aria-pressed="true" data-s="0">All brands</button><button aria-pressed="false" data-s="500000">Amount ≥ 0.05 Cr BDT</button></div>
       <details class="ms" id="mRsl"><summary class="btn" id="mRslLbl" aria-label="Filter by remaining shelf life">RSL: All</summary><div class="ms-pop" id="mRslPop"></div></details>
       <i class="vr" aria-hidden="true"></i>
+      <select id="mOrder" class="btn" aria-label="Drill-down order"><option value="bpt">Brand → Parent → Town</option><option value="btp">Brand → Town → Parent</option></select>
       <select id="mSort" aria-label="Sort brands" class="btn">
-        <option value="now:-1">Stock now · high to low</option><option value="avg:1">Avg reduction · low to high</option><option value="avg:-1">Avg reduction · high to low</option>
-        <option value="grow:-1">Stock growth · most first</option><option value="brand:1">Brand A–Z</option></select>
+        <option value="now:-1">Amount now · high to low</option><option value="avg:1">Avg reduction · low to high</option><option value="avg:-1">Avg reduction · high to low</option>
+        <option value="grow:-1">Amount growth · most first</option><option value="brand:1">Brand A–Z</option></select>
       <span class="sp"></span>
       <span class="meta scale" id="mScale"></span>
       <details class="movement-notes"><summary title="Notes · amounts in Cr BDT">Notes</summary><div class="note" id="mNote"></div></details>
     </div>
+    <p class="rc-empty" id="mUnavailable" role="status" hidden></p>
     <div data-sheet="mT"></div>
   </div>
   <div id="r-plan" hidden>
@@ -2511,7 +2516,7 @@ function ensureRep(k){
   if(k==='batch'){ensureQuick('#bT');if(repDirty.batch){repDirty.batch=false;drawB()}}
   else if(k==='transfer'){ensureQuick('#tfT');if(repDirty.transfer){repDirty.transfer=false;drawTransfer()}}
   else if(k==='salespush'){ensureQuick('#spT');if(repDirty.salespush){repDirty.salespush=false;drawSP()}}
-  else if(k==='move'){ensureQuick('#mT');if(repDirty.move){repDirty.move=false;buildData();drawNote();drawScale();drawRsl();drawM()}}
+  else if(k==='move'){initMovementDefaults();ensureQuick('#mT');if(repDirty.move){repDirty.move=false;buildData();drawNote();drawScale();drawRsl();drawM()}}
 }
 function renderRep(k){const isStatus=k==='status'||k==='town',ap=ACTION_PLANS.includes(k);if(k==='batch'||k==='transfer'||k==='salespush'||k==='move')ensureRep(k);if(isStatus){ensureQuick('#sT');repDirty.status=false;setStatusView(k)}if(ap){ensureQuick('#rT');rcSelect(k);drawRescue()}if(k==='overview')drawOverview();if(k==='not-actionables'){ensureQuick('#naT');drawNotActionables()}if(k==='evolution')openEvolution();FSNEQuick.refreshVisible()}
 function showRep(k){$('#unitLabel').textContent=k==='transfer'?'Exposure':'Display';$('#reportUnit').setAttribute('aria-label',k==='transfer'?'Source exposure unit':'Report unit');const isStatus=k==='status'||k==='town',historical=isStatus||k==='overview'||k==='move'||k==='evolution'||k==='not-actionables';$('#repName').textContent={overview:'Overview',move:'total-stock-movement',batch:'total-batch-wise',town:'town-status',status:'brand-status',transfer:'transfer-candidates',salespush:'sales-push',evolution:'inventory-evolution','not-actionables':'not-actionables',rescue:'rescue',rebalance:'rebalance','loading-watch':'loading-watch'}[k];const ap=ACTION_PLANS.includes(k);['overview','batch','move','status','transfer','salespush','plan','evolution','not-actionables'].forEach(n=>$('#r-'+n).hidden=n!==(isStatus?'status':ap?'plan':k));$$('.movement-notes[open]').forEach(d=>d.open=false);$('#unitTools').hidden=k==='salespush';$('#repGroup').textContent=ap?'Action plans':'Reports';$('#repRange').hidden=!ap;if(ap)$('#repRange').textContent=$(`.item[data-r="${k}"] small`).textContent;$('#repRun').textContent=k==='evolution'?evoOpening()+' opening · '+STATUS.labels.at(-1)+' snapshot':historical?STATUS.labels.at(-1)+' snapshot':(SERIES.doh?.date?new Date(SERIES.doh.date+'T00:00:00Z').toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric',timeZone:'UTC'})+' · recalculated':'');$('#repDate').hidden=true;$('#repSep').hidden=false;const pending=ensureReportData(k);if(pending){const seq=++repLoadSeq;pending.then(()=>{if(seq!==repLoadSeq||curRep!==k)return;renderRep(k)}).catch(e=>{if(seq===repLoadSeq)toast(e.message||'Could not load report data')});return}++repLoadSeq;renderRep(k)}
@@ -2626,7 +2631,8 @@ const evoFrames=[];
 function bindEvolutionCells(t,rows,specs,total,start=0,count=rows.length){
   const annotate=(tr,n)=>{if(!n)return;for(let s=0;s<specs.length;s++){
     const spec=specs[s],td=tr.cells[spec.column+1];if(!td)return;
-    evolutionCells.set(td,{...spec.scope(n),lens:spec.lens});td.dataset.evolution=spec.lens;
+    const scope=spec.scope(n);if(!scope)continue;
+    evolutionCells.set(td,{...scope,lens:spec.lens});td.dataset.evolution=spec.lens;
     if(!td.classList.contains('rsl-cell'))td.title=(td.title?td.title+' · ':'')+'Right-click to show evolution';
   }};
   const trs=$(t).tBodies[0].rows,end=Math.min(trs.length,start+count);
@@ -2682,7 +2688,7 @@ function showCellEvolution(){
   const scope=evolutionCells.get(evoMenuCell);if(!scope)return;
   const opener=evoMenuCell.closest('.tw');closeEvolutionMenu();
   const measure=scope.lens==='rsl'||scope.lens==='stock'?'Closing stock':scope.lens==='lnd'?'LND FC':'Exposure';
-  const subtitle=[measure,scope.label,scope.filters?.category?.join(' + '),scope.asOf,unitLabel(),scope.note].filter(Boolean).join(' · ');
+  const subtitle=[measure,scope.label,scope.filters?.category?.join(' + '),scope.asOf,scope.note,unitLabel()].filter(Boolean).join(' · ');
   openEvolutionDialog(scope,{title:'Inventory evolution',subtitle,closeLabel:opener?.closest('dialog')?'Back to data':'Back to report',opener});
 }
 $('#showCellEvolution').onclick=showCellEvolution;
@@ -2890,9 +2896,32 @@ function exportSP(){
 
 /* stock movement: brand x month heatmap, computed by src/movement.py (series) */
 const NM=SERIES.labels.length, num=v=>v==null?0:v, sum=a=>a.reduce((x,y)=>x+num(y),0);
-const GROUPS=SERIES.groups; let gsel=new Set(GROUPS.map((_,i)=>i));
-const moveSource=()=>{const fs=SERIES.facets||[];return gsel.size===GROUPS.length?fs:fs.filter(r=>r.m.some(m=>m?.some((c,i)=>c&&gsel.has(i))))};
+let GROUPS=SERIES.groups, gsel=new Set(GROUPS.map((_,i)=>i));
+const MOVE_LABELS={good_stock:'Good stock',exposure:'Exposure',lnd:'LND FC'};
+let moveMeasure='exposure';
+const moveProjection=()=>SERIES.measures?.[moveMeasure];
+const moveFacets=()=>moveProjection()?.available===true?moveProjection().facets:[];
+const moveSource=()=>{const fs=moveFacets();return gsel.size===GROUPS.length?fs:fs.filter(r=>r.m.some(m=>m?.some((c,i)=>c&&gsel.has(i))))};
 const moveFilters=new FSNEFilters.Group({container:$('#mFilters'),dimensions:[...FSNEFilters.dimensions,{key:'mitigation',label:'Mitigation category'}],rows:moveSource,onChange:()=>{repDirty.move=false;buildData();drawM();$('#mv').hidden=true}});
+let movementDefaultsInitialized=false;
+function movementPreset(){
+  gsel=new Set(GROUPS.flatMap((g,i)=>moveMeasure==='good_stock'||String(g).replace(/\s/g,'')!=='>10M'?[i]:[]));
+  const labels=moveMeasure==='good_stock'?new Set(['Good stock']):new Set(moveFacets().map(r=>r.mitigation).filter(v=>{
+    if(typeof v!=='string')return false;
+    const status=v.trim().toLowerCase();
+    return status==='actionable'||status.startsWith('actionable -');
+  }));
+  moveFilters.state={...moveFilters.state,mitigation:labels};
+  moveFilters.states.set(moveFilters.scope,moveFilters.state);
+  const history=moveFilters.history();history.undo=[];history.redo=[];history.last=moveFilters.snapshot();
+  moveFilters.refresh();
+}
+function initMovementDefaults(){
+  if(movementDefaultsInitialized||SERIES._overview_only||!SERIES.measures||!moveProjection())return;
+  GROUPS=SERIES.groups;
+  movementPreset();
+  movementDefaultsInitialized=true;
+}
 /* Merge selected RSL groups in the selected source unit. */
 const agg=cs=>{
   const c=cs.filter((x,i)=>x&&gsel.has(i)).map(x=>reportUnit==='bdt'?x:{...x.kl,rem:x.rem});if(!c.length)return null;
@@ -2918,23 +2947,29 @@ function dohSummary(pairs,selected){
   }
   return {value:!coveredStock?null:rate>0?coveredStock/rate*30:Infinity,stock,coveredStock,rate,missing,missingStock,pairs:seen.size};
 }
-let B,TOT,TPTS;
+let B,TOT,TPTS,moveRoot,moveNodes=new Map(),moveOrder='bpt';
+const moveOpen={bpt:new Set(),btp:new Set()};
 const _moveDataCache=new Map();
 function buildData(){
-  const key=(moveFilters.active?moveFilters.snapshot():'ALL')+'|'+reportUnit+'|'+[...gsel].sort().join(',');
-  const hit=_moveDataCache.get(key);
-  if(hit){B=hit.B;TOT=hit.TOT;TPTS=hit.TPTS;return}
-  const source=moveFilters.active?FSNEFilters.mergeMovement(moveFilters.rows(),NM,GROUPS.length):SERIES;
-  B=source.brands.map(b=>({brand:b.b,...mk(aggs(b.m)),kids:(b.p||[]).map(p=>({brand:b.b,parent:1,code:p.c,desc:p.d,...mk(aggs(p.m))}))}))
-    .filter(b=>b.m.some(Boolean));
-  B.forEach(b=>b.kids=b.kids.filter(k=>k.m.some(Boolean)));
-  TOT=aggs(source.total).map(x=>x||{lm:null,o:null,n:null,r:null,p:null});
+  const facets=moveFacets();
+  const key=moveMeasure+'|'+moveOrder+'|'+(moveFilters.active?moveFilters.snapshot():'ALL')+'|'+reportUnit+'|'+[...gsel].sort().join(',');
+  let hit=_moveDataCache.get(key);
+  if(!hit||hit.facets!==facets){
+    const raw=FSNEFilters.movementTree(moveFilters.rows(),NM,GROUPS.length,moveOrder),nodes=new Map();
+    function convert(n){
+      const node={...n,...mk(aggs(n.m)),kids:n.kids.map(convert)};
+      nodes.set(node.id,node);return node;
+    }
+    const root=convert(raw);
+    hit={facets,root,nodes};
+    if(_moveDataCache.size>=8)_moveDataCache.delete(_moveDataCache.keys().next().value);
+    _moveDataCache.set(key,hit);
+  }
+  moveRoot=hit.root;moveNodes=hit.nodes;B=moveRoot.kids.filter(b=>b.m.some(Boolean));
+  TOT=moveRoot.m.map(x=>x||{lm:null,o:null,n:null,r:null,p:null});
   TPTS=[...TOT.map(x=>num(x.lm)),num(TOT[NM-1].o)+num(TOT[NM-1].n)];
-  if(_moveDataCache.size>=8)_moveDataCache.delete(_moveDataCache.keys().next().value);
-  _moveDataCache.set(key,{B,TOT,TPTS});
 }
-const open=new Set();
-let metric='red',minStock=0,ms={k:'now',d:-1},sel=null;
+let metric='net',minStock=0,ms={k:'now',d:-1},sel=null;
 const mix=(c,t)=>`color-mix(in srgb, var(--${c}) ${Math.round(8+80*t)}%, var(--surface))`;
 const mval=x=>!x?null:!(x.lm>0)?null:metric==='red'?x.p:(num(x.o)+num(x.n)-x.lm)/x.lm;
 const pastStock=x=>num(x?.o)+num(x?.n);
@@ -2964,29 +2999,29 @@ const avgCell=a=>a==null?f(null):`<span class="${a<.1?'badc':''}">${Math.round(a
 const avgOf=ts=>{let l=0,r=0;ts.forEach(x=>{if(x&&x.lm>0){l+=x.lm;r+=num(x.r)}});return l?r/l:null};
 const latestMonth=SERIES.labels.at(-1), previousMonth=NM>1?SERIES.labels[NM-2]:SERIES.start;
 const components=[
- {k:'opening',h:previousMonth+' stock',value:x=>x.lm},
+ {k:'opening',h:previousMonth+' opening',value:x=>x.lm},
  {k:'cleared',h:'Net reduction',value:x=>x.lm==null?null:x.lm-num(x.o),help:'red'},
  {k:'carried',h:'Carried over',value:x=>x.o},
- {k:'added',h:'New inclusions',value:x=>x.n,cls:'badc'},
- {k:'closing',h:latestMonth+' stock',value:x=>num(x.o)+num(x.n)}];
+ {k:'added',h:'Increase',value:x=>x.n,cls:'badc'},
+ {k:'closing',h:latestMonth+' closing',value:x=>num(x.o)+num(x.n)}];
 const componentCell=(x,c)=>!x||c.value(x)==null?'–':amount(c.value(x));
 const mcols=[
- {k:'brand',h:'Brand',r:r=>r.parent?`<span class="pn" title="${esc(r.desc)} · parent ${esc(r.code)}">${esc(r.desc)}<small>${esc(r.code)}</small></span>`:`<button class="tg" data-tg="${esc(r.brand)}" aria-expanded="${!!r.isOpen}" aria-label="${r.isOpen?'Collapse':'Expand'} ${esc(r.brand)} parents" title="${r.kids.length} parent${r.kids.length===1?'':'s'}" ${r.kids.length?'':'disabled'}>▸</button>${esc(r.brand)}`,cls:'name'},
+ {k:'brand',h:'Brand / Parent / Town',r:r=>{const label=r.name===''?'(Blanks)':r.name;return `<span class="pn" style="padding-left:${r.level*22}px">${r.kids.length?`<button class="tg" data-tg="${esc(encodeURIComponent(r.id))}" aria-expanded="${!!r.isOpen}" aria-label="${r.isOpen?'Collapse':'Expand'} ${esc(label)}">▸</button>`:''}${esc(label)}${r.dimension==='parent'?`<small>${esc(r.parentCode)}</small>`:''}</span>`},cls:'name'},
  ...SERIES.labels.slice(0,-1).map((l,i)=>({k:'m'+i,h:l,ctr:1,cls:'hmc',r:r=>pastCell(r.m[i])})),
  ...components.map((c,i)=>({k:c.k,h:c.h,num:1,cls:(c.cls?c.cls+' ':'')+'bk'+(i===0?' bk-l':''),r:r=>componentCell(r.m[NM-1],c)})),
  {k:'m'+(NM-1),h:'Net reduction % / Net %',ctr:1,cls:'hmc bk bk-r',r:r=>hm(cell(r.m[NM-1]))},
- {k:'spark',h:'Stock trend',help:'trend',ctr:1,nosort:1,cls:'hmc sp',r:r=>spark(r.pts)},
+ {k:'spark',h:'Amount trend',help:'trend',ctr:1,nosort:1,cls:'hmc sp',r:r=>spark(r.pts)},
  {k:'now',h:SERIES.start+'→'+latestMonth+' ('+unitLabel()+')',num:1,r:r=>`${amount(r.pts[0],1)} → <b style="font-weight:600">${amount(r.now,1)}</b>`},
  {k:'avg',h:'Avg',num:1,r:r=>avgCell(r.avg)}];
 const full=i=>new Date(SERIES.dates[i]+'T00:00:00Z').toLocaleDateString('en-GB',{month:'short',year:'numeric',timeZone:'UTC'});
 function drawNote(){
-  $('#mNote').html=`<span>Saved stock matching Brand, Parent SKU, Town, Mitigation category and RSL filters · Breakdown amounts in ${unitLabel()}</span><span>Total stock shows closing amounts in ${unitLabel()} in the earlier-month columns. Reduction and Net change compare each month with the previous saved report.</span><span>▸ expands a brand into its parent materials; parents add up to the brand</span><span>Reduction on existing batches = opening stock cleared per physical batch key (never negative). This is not proven sales or disposal.</span><span>New inclusions = new batch keys plus any stock added to previously present keys. Mitigation category uses the later month’s saved status for surviving batches and the opening status for exited batches; (Blanks) includes unlabelled stock. Status changes alone do not count as reductions or new stock.</span><span>CSV includes both units for each brand and parent, plus totals for the selected filters. Saved quantities and prices remain unchanged.</span>`;
+  $('#mNote').html=`<span>${esc(MOVE_LABELS[moveMeasure])} · saved amounts matching Brand, Parent SKU, Town, Mitigation category and RSL filters · ${unitLabel()}</span><span>Amount shows closing values in earlier months. Reduction and Net change compare each month with the previous saved report.</span><span>▸ expands ${moveOrder==='bpt'?'Brand → Parent → Town':'Brand → Town → Parent'}; children add up to their parent</span><span>Per batch, carried over is the smaller opening or closing amount; reduction and increase capture the difference. These changes do not prove sales or disposal and can reflect saved prices, forecasts or status changes.</span><span>${moveMeasure==='good_stock'?'Good stock uses each snapshot’s saved Good status, including entries and exits.':'Mitigation uses the later month’s saved status for surviving batches and the opening status for exited batches; (Blanks) includes unlabelled stock.'}</span><span>CSV includes the selected measure in both units at each hierarchy level. Saved quantities and prices remain unchanged.</span>`;
 }
 function drawScale(){
-  if(metric==='stock'){$('#mScale').textContent='Earlier months · total stock in '+unitLabel();return}
+  if(metric==='stock'){$('#mScale').textContent='Earlier months · '+MOVE_LABELS[moveMeasure]+' in '+unitLabel();return}
   $('#mScale').html=metric==='red'
-   ? `<span>Reduction on existing batches as a share of opening stock</span>0%<i style="background:linear-gradient(90deg,var(--surface),var(--accent))"></i>60%+`
-   : `<span>Stock change vs last month</span>−50%<i style="background:linear-gradient(90deg,var(--ok),var(--surface),var(--bad))"></i>+50%`;
+   ? `<span>Reduction as a share of opening ${esc(MOVE_LABELS[moveMeasure])}</span>0%<i style="background:linear-gradient(90deg,var(--surface),var(--accent))"></i>60%+`
+   : `<span>${esc(MOVE_LABELS[moveMeasure])} change vs last month</span>−50%<i style="background:linear-gradient(90deg,var(--ok),var(--surface),var(--bad))"></i>+50%`;
 }
 function wfTopRoundedRect(x,y,w,h,r){
   if(!(h>0))return '';
@@ -3014,8 +3049,7 @@ function wfPctText(p){
   return (p>0?'+':'−')+Math.abs(p)+'%';
 }
 function drawDetail(){
-  const b0=B.find(x=>x.brand===sel.brand);if(!b0)return;
-  const b=sel.code?b0.kids.find(k=>k.code===sel.code):b0;if(!b)return;
+  const b=moveNodes.get(sel.id);if(!b){$('#mv').hidden=true;return}
   const mv=$('#mv');mv.dataset.mode='waterfall';
   $$('#mvUnit [data-unit]').forEach(btn=>btn.setAttribute('aria-pressed',btn.dataset.unit===reportUnit));
   const unit=unitLabel(),div=unitDivisor(),ms=b.m.map(wfMonthMetrics);
@@ -3030,8 +3064,8 @@ function drawDetail(){
   // Header eyebrow & display title
   const allRsl=gsel.size===GROUPS.length;
   const rslTag=allRsl?'All RSL':GROUPS.filter((_,i)=>gsel.has(i)).join(', ')||'No RSL';
-  $('#mvEyebrow').html=`<span>Stock movement bridge · ${esc(SERIES.start)} → ${esc(SERIES.labels.at(-1))} ${esc(SERIES.year)}</span><span class="mv-chip">${esc(rslTag)}</span><span class="mv-chip accent">${esc(unit)}</span>`;
-  $('#mvTitle').html=b.parent?`${esc(b.brand)}<span class="mv-parent-sub">· ${esc(b.desc)}</span><span class="mv-code">${esc(b.code)}</span>`:esc(b.brand);
+  $('#mvEyebrow').html=`<span>${esc(MOVE_LABELS[moveMeasure])} movement bridge · ${esc(SERIES.start)} → ${esc(SERIES.labels.at(-1))} ${esc(SERIES.year)}</span><span class="mv-chip">${esc(rslTag)}</span><span class="mv-chip accent">${esc(unit)}</span>`;
+  $('#mvTitle').html=b.path.map(([key,value])=>key==='parent'?`${esc(b.pdesc||value)} <span class="mv-code">${esc(value)}</span>`:esc(value===''?'(Blanks)':value)).join('<span class="mv-parent-sub"> · </span>');
   $('#mvSub').textContent='';
 
   // Waterfall SVG geometry (adaptive to NM, proportioned for widescreen laptops)
@@ -3085,13 +3119,13 @@ function drawDetail(){
   ms.forEach((m,i)=>{
     const X0=L+i*CW,cx=X0+CW/2,on=i===activeIdx;
     const cardX=X0+6,cardY=8,cardW=CW-12,cardH=H-14;
-    const colLabel=m?`${SERIES.labels[i]}: opening ${fm(m.lm)}, closing ${fm(m.cm)} ${unit}, net ${wfPctText(m.netPct)}`:`${SERIES.labels[i]}: no stock`;
+    const colLabel=m?`${SERIES.labels[i]}: opening ${fm(m.lm)}, closing ${fm(m.cm)} ${unit}, net ${wfPctText(m.netPct)}`:`${SERIES.labels[i]}: no ${MOVE_LABELS[moveMeasure]}`;
     g+=`<g class="wf-col${on?' is-active':''}" data-mi="${i}" tabindex="0" role="button" aria-pressed="${on}" aria-label="${esc(colLabel)}">`;
     g+=`<rect class="wf-bg" x="${cardX}" y="${cardY}" width="${cardW}" height="${cardH}" rx="10" style="fill:transparent;stroke:transparent;stroke-width:1"/>`;
 
     if(!m){
       g+=`<line x1="${cx-24}" x2="${cx+24}" y1="${y0}" y2="${y0}" style="stroke:#cbd5e1" stroke-width="2" stroke-linecap="round"/>`;
-      g+=`<text x="${cx}" y="${y0-12}" text-anchor="middle" style="fill:#94a3b8;stroke:none;font:500 11px var(--font)">No stock</text>`;
+      g+=`<text x="${cx}" y="${y0-12}" text-anchor="middle" style="fill:#94a3b8;stroke:none;font:500 11px var(--font)">No amount</text>`;
     }else{
       const x0=bx(X0,0),x1=bx(X0,1),x2=bx(X0,2),x3=bx(X0,3);
       const c0=bCx(X0,0),c1=bCx(X0,1),c2=bCx(X0,2),c3=bCx(X0,3);
@@ -3230,7 +3264,7 @@ function drawDetail(){
         const fillCol=m.clrPct>=0?'#0f766e':'#b82937';
         g+=`<rect x="${trX}" y="${trY}" width="${trW}" height="3.5" rx="1.75" style="fill:#e5e9f2;stroke:none"/>`;
         if(frac>0)g+=`<rect x="${trX}" y="${trY}" width="${Math.max(3,+(trW*frac).toFixed(1))}" height="3.5" rx="1.75" style="fill:${fillCol};stroke:none"/>`;
-        g+=`<text x="${cx}" y="${y0+79}" text-anchor="middle" style="fill:${on?'#334155':'#64748b'};stroke:none;font:500 10px var(--mono)">${m.clrPct}% cleared</text>`;
+        g+=`<text x="${cx}" y="${y0+79}" text-anchor="middle" style="fill:${on?'#334155':'#64748b'};stroke:none;font:500 10px var(--mono)">${m.clrPct}% reduced</text>`;
       }else{
         g+=`<text x="${cx}" y="${y0+74}" text-anchor="middle" style="fill:#94a3b8;stroke:none;font:500 10px var(--mono)">—</text>`;
       }
@@ -3241,10 +3275,10 @@ function drawDetail(){
     g+=`</g>`;
   });
 
-  $('#mvBody').html=`<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Monthly stock waterfalls for ${esc(b.brand)}">${g}</svg><div class="mv-tip" id="mvTip" aria-hidden="true"></div>`;
+  $('#mvBody').html=`<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Monthly ${esc(MOVE_LABELS[moveMeasure])} waterfalls for ${esc(b.brand)}">${g}</svg><div class="mv-tip" id="mvTip" aria-hidden="true"></div>`;
 
   const rem=am?am.rem:[];
-  const legHtml=`<div class="mv-foot-bar"><div class="mv-legend"><span><i class="sw-open"></i>Opening</span><span><i class="sw-clear"></i>Cleared</span><span><i class="sw-new"></i>New inclusions</span><span><i class="sw-close"></i>Closing</span></div><span class="mv-hint">Click month or press ← → to step</span></div>`;
+  const legHtml=`<div class="mv-foot-bar"><div class="mv-legend"><span><i class="sw-open"></i>Opening</span><span><i class="sw-clear"></i>Reduction</span><span><i class="sw-new"></i>Increase</span><span><i class="sw-close"></i>Closing</span></div><span class="mv-hint">Click month or press ← → to step</span></div>`;
   const remHtml=rem.length?`<div class="mv-remarks"><span class="mv-remarks-tag">${esc(mLbl)} remarks</span><div class="mv-remarks-list">${rem.map(r=>`<span class="mv-remark-item">${esc(r)}</span>`).join('')}</div></div>`:'';
   $('#mvFoot').html=legHtml+remHtml;
 
@@ -3257,13 +3291,13 @@ function drawDetail(){
     tipEl.html=`
       <div class="mv-tip-head"><b>${esc(monthTitle)}</b><span class="mv-pill ${pillCls}">${wfPctText(m.netPct)}</span></div>
       <div class="mv-tip-rows">
-        <span class="k"><i style="background:#b5c0d4"></i>Opening stock</span><span class="v muted">${fm(m.lm)} ${esc(unit)}</span>
-        <span class="k"><i style="background:${m.cleared>=0?'#127d5b':'#c27614'}"></i>${m.cleared>=0?'Cleared':'Existing grew'}${m.clrPct!=null?` (${m.clrPct}%)`:''}</span><span class="v ${m.cleared>=0?'ok':'bad'}">${m.cleared>=0?'−'+fm(m.cleared):'+'+fm(-m.cleared)}</span>
+        <span class="k"><i style="background:#b5c0d4"></i>Opening ${esc(MOVE_LABELS[moveMeasure])}</span><span class="v muted">${fm(m.lm)} ${esc(unit)}</span>
+        <span class="k"><i style="background:${m.cleared>=0?'#127d5b':'#c27614'}"></i>${m.cleared>=0?'Reduction':'Increase'}${m.clrPct!=null?` (${m.clrPct}%)`:''}</span><span class="v ${m.cleared>=0?'ok':'bad'}">${m.cleared>=0?'−'+fm(m.cleared):'+'+fm(-m.cleared)}</span>
         <span class="mv-tip-sep"></span>
         <span class="k"><i style="background:#94a3b8"></i>Carried over</span><span class="v muted">${fm(m.o)} ${esc(unit)}</span>
-        <span class="k"><i style="background:#c12a38"></i>New inclusions</span><span class="v ${m.n>0?'bad':'muted'}">+${fm(m.n)}</span>
+        <span class="k"><i style="background:#c12a38"></i>Increase</span><span class="v ${m.n>0?'bad':'muted'}">+${fm(m.n)}</span>
         <span class="mv-tip-sep"></span>
-        <span class="k tot"><i style="background:#16223a"></i>Closing stock</span><span class="v tot">${fm(m.cm)} ${esc(unit)}</span>
+        <span class="k tot"><i style="background:#16223a"></i>Closing ${esc(MOVE_LABELS[moveMeasure])}</span><span class="v tot">${fm(m.cm)} ${esc(unit)}</span>
         <span class="k">Net change</span><span class="v ${m.delta>0?'bad':m.delta<0?'ok':'muted'}">${fs(m.delta)} ${esc(unit)}</span>
       </div>
       <div class="mv-tip-foot"><span>${i===activeIdx?'Spotlighted month':'Click to spotlight'}</span><span>${m.rem.length?`${m.rem.length} remark${m.rem.length===1?'':'s'}`:'No remarks'}</span></div>`;
@@ -3286,72 +3320,113 @@ function drawDetail(){
   });
   mv.hidden=false;
 }
+function movementEvolutionSpecs(){
+  if(moveProjection()?.available!==true||!gsel.size||!moveRoot.m.some(Boolean))return [];
+  const base={};
+  for(const [key,values] of Object.entries(moveFilters.state)){
+    if(values==null)continue;
+    if(!values.size)return [];
+    if(key!=='mitigation'||moveMeasure!=='good_stock')base[key]=[...values];
+    else if(!values.has('Good stock'))return [];
+  }
+  if(moveMeasure==='good_stock')base.category=['Good stock'];
+  if(gsel.size!==GROUPS.length)base.rsl=GROUPS.filter((_,i)=>gsel.has(i)).map(normalizeEvolutionRsl);
+  const lens={good_stock:'rsl',exposure:'exposure',lnd:'lnd'}[moveMeasure];
+  const note='Saved snapshot context through comparison closing date; movement components are not traced cohorts'+
+    (moveMeasure==='good_stock'?'':'; evolution excludes Good stock and unclassified statuses');
+  return Array.from({length:NM+5},(_,i)=>({column:i+1,lens,scope:n=>{
+    const filters={...base};
+    for(const [key,value] of n.path){
+      if(filters[key]&&!filters[key].includes(value))return null;
+      filters[key]=[value];
+    }
+    const asOf=SERIES.dates[Math.min(i,NM-1)];if(!asOf)return null;
+    const label=n.path.length?n.path.map(([,value])=>value||'(Blanks)').join(' · '):'Total';
+    const context=i===NM-1?note+'; opening amount is not traced, chart ends at comparison closing date':note;
+    return {filters,asOf,label,note:context};
+  }}));
+}
 function drawM(){
+  const projection=moveProjection(),unavailable=projection?.available!==true;
+  const message=$('#mUnavailable');message.hidden=!unavailable;
+  message.textContent=unavailable?`${MOVE_LABELS[moveMeasure]} unavailable · ${projection?.reason||'Saved measure data is unavailable.'}`:'';
+  $('#mT').closest('.sheet').hidden=unavailable;
+  if(unavailable)return;
   mcols.find(c=>c.k==='now').h=SERIES.start+'→'+latestMonth+' ('+unitLabel()+')';
   const dec=r=>({...r,...Object.fromEntries(r.m.map((x,i)=>['m'+i,metric==='stock'&&i<NM-1?pastStock(x):mval(x)])),...Object.fromEntries(components.map(c=>[c.k,r.m[NM-1]?c.value(r.m[NM-1]):null]))});
-  const cmpK=ms.k==='brand'?(a,b)=>a.desc.localeCompare(b.desc):cmp(ms.k,ms.d);
+  const row=n=>({...dec(n),sortName:String(n.name||''),isOpen:moveOpen[moveOrder].has(n.id)});
+  const compare=(a,b)=>cmp(ms.k==='brand'?'sortName':ms.k,ms.d)(row(a),row(b))||String(a.name||'').localeCompare(String(b.name||''))||a.id.localeCompare(b.id);
   const rows=[];
-  B.filter(r=>r.now>=minStock).forEach(r=>rows.push({...dec(r),isOpen:open.has(r.brand)}));
-  rows.sort(cmp(ms.k,ms.d));
-  const flat=[];
-  rows.forEach(r=>{flat.push(r);if(r.isOpen){const ks=r.kids.map(dec).sort(cmpK);ks.forEach((k,i)=>flat.push({...k,trc:'par'+(i===0?' par-first':'')+(i===ks.length-1?' par-last':'')}))}});
-  rows.length=0;rows.push(...flat);
-  drawM._ctx={dec,cmpK};
-  const foot=['All stock',...TOT.slice(0,-1).map(pastCell),...components.map(c=>componentCell(TOT[NM-1],c)),hm(cell(TOT[NM-1])),spark(TPTS),`${amount(TPTS[0],1)} → <b style="font-weight:600">${amount(TPTS.at(-1),1)}</b>`,avgCell(avgOf(TOT))];
+  function visit(n){const entry={...row(n),trc:n.level?'par':''};rows.push(entry);
+    if(entry.isOpen&&n.kids.length){const start=rows.length;n.kids.slice().sort(compare).forEach(visit);rows[start].trc+=' par-first';rows.at(-1).trc+=' par-last'}}
+  B.filter(r=>r.now>=minStock).slice().sort(compare).forEach(visit);
+  const specs=movementEvolutionSpecs();
+  drawM._ctx={row,compare,specs};
+  mcols[0].h=moveOrder==='bpt'?'Brand / Parent / Town':'Brand / Town / Parent';
+  const foot=[MOVE_LABELS[moveMeasure],...TOT.slice(0,-1).map(pastCell),...components.map(c=>componentCell(TOT[NM-1],c)),hm(cell(TOT[NM-1])),spark(TPTS),`${amount(TPTS[0],1)} → <b style="font-weight:600">${amount(TPTS.at(-1),1)}</b>`,avgCell(avgOf(TOT))];
   mcols[NM+5].h=metric==='red'?'Net reduction %':'Net change %';
-  table({t:'#mT',cols:mcols,rows,groups:[{span:NM,label:'Earlier months'},{span:6,label:latestMonth+' breakdown · '+unitLabel()},{span:3,label:'Stock overview'}],sort:ms,onSort:k=>{if(k==='spark')return;ms=ms.k===k?{k,d:-ms.d}:{k,d:k==='brand'?1:-1};$('#mSort').value='';drawM()},foot,
-    onSelect:(r,c)=>{sel={brand:r.brand,code:r.parent?r.code:null,mi:c>=1&&c<NM?c-1:NM-1};drawDetail()},emptyMsg:'No brands match these filters.'});
+  table({t:'#mT',cols:mcols,rows,groups:[{span:NM,label:'Earlier months'},{span:6,label:latestMonth+' breakdown · '+unitLabel()},{span:3,label:MOVE_LABELS[moveMeasure]+' overview'}],sort:ms,onSort:k=>{if(k==='spark')return;ms=ms.k===k?{k,d:-ms.d}:{k,d:k==='brand'?1:-1};$('#mSort').value='';drawM()},foot,
+    onSelect:(r,c)=>{sel={id:r.id,mi:c>=1&&c<NM?c-1:NM-1};drawDetail()},emptyMsg:'No brands match these filters.'});
+  bindEvolutionCells('#mT',rows,specs,moveRoot);
   $$('#mT thead tr').forEach(tr=>{if(tr.cells.length<NM+7)return;for(let k=1;k<=6;k++){const c=tr.cells[NM+k];c.classList.add('bk');if(k===1)c.classList.add('bk-l');if(k===6)c.classList.add('bk-r')}});
   const gh=$$('#mT th.group-h')[2];if(gh){gh.classList.add('bk','bk-l','bk-r')}
 }
+$('#mMeasure').onchange=e=>{
+  if(!movementDefaultsInitialized){e.target.value=moveMeasure;return}
+  const next=e.target.value;if(!Object.hasOwn(MOVE_LABELS,next)||next===moveMeasure)return;
+  moveMeasure=next;movementPreset();sel=null;$('#mv').hidden=true;
+  if(SHEETS['#mT'])SHEETS['#mT'].on=false;
+  buildData();drawNote();drawScale();drawRsl();drawM();
+};
 $$('#mMetric [data-m]').forEach(c=>c.onclick=()=>{metric=c.dataset.m;$$('#mMetric [data-m]').forEach(x=>x.setAttribute('aria-pressed',x===c));drawScale();drawM()});
 function drawRsl(){
   const all=gsel.size===GROUPS.length;
   $('#mRslLbl').textContent='RSL: '+(all?'All':gsel.size?GROUPS.filter((_,i)=>gsel.has(i)).join(', '):'None');
   $('#mRslPop').html=`<div class="ms-act"><button class="btn ghost sm" type="button" data-a="all">Select all</button><button class="btn ghost sm" type="button" data-a="none">Clear</button></div>`+GROUPS.map((g,i)=>`<label><input type="checkbox" data-g="${i}" ${gsel.has(i)?'checked':''}>${esc(g)}</label>`).join('');
 }
-function applyRsl(){if(!$('#doh').hidden)closeDohExplanation();buildData();drawRsl();drawM();if(sel){B.some(x=>x.brand===sel.brand)?drawDetail():$('#mv').hidden=true}}
+function applyRsl(){if(!$('#doh').hidden)closeDohExplanation();buildData();drawRsl();drawM();if(sel&&!$('#mv').hidden)drawDetail()}
 $('#mRslPop').addEventListener('change',e=>{const i=+e.target.dataset.g;e.target.checked?gsel.add(i):gsel.delete(i);applyRsl();$('#mRslPop [data-g="'+i+'"]').focus()});
 $('#mRslPop').addEventListener('click',e=>{const a=e.target.dataset.a;if(!a)return;gsel=new Set(a==='all'?GROUPS.map((_,i)=>i):[]);applyRsl()});
 document.addEventListener('click',e=>{const d=$('#mRsl');if(d.open&&!d.contains(e.target))d.open=false});
 $$('#mSize button').forEach(c=>c.onclick=()=>{minStock=+c.dataset.s;$$('#mSize button').forEach(x=>x.setAttribute('aria-pressed',x===c));drawM()});
 $('#mSort').onchange=e=>{const [k,d]=e.target.value.split(':');ms={k,d:+d};drawM()};
-const togBrand=(b,btn)=>{
-  const opening=!open.has(b);
-  opening?open.add(b):open.delete(b);
-  const T=$('#mT'),tb=T.tBodies[0],st=SHEETS['#mT'],ctx=drawM._ctx;
-  const tr=btn?.closest?.('tr'),idx=tr?tr.sectionRowIndex:st?.rows?.findIndex(r=>!r.parent&&r.brand===b)??-1;
-  if(!ctx||!st||!st.rows||tb.rows.length!==st.rows.length||idx<0||st.rows[idx]?.brand!==b||st.rows[idx]?.parent){
-    drawM();const e=$(`#mT [data-tg="${CSS.escape(b)}"]`);e&&e.focus({preventScroll:true});return;
+$('#mOrder').onchange=e=>{moveOrder=e.target.value;if(SHEETS['#mT'])SHEETS['#mT'].on=false;sel=null;$('#mv').hidden=true;buildData();drawNote();drawM()};
+const togMovement=(id,btn)=>{
+  const opened=moveOpen[moveOrder],opening=!opened.has(id);
+  opening?opened.add(id):opened.delete(id);
+  const T=$('#mT'),tb=T.tBodies[0],st=SHEETS['#mT'],ctx=drawM._ctx,node=moveNodes.get(id);
+  const tr=btn?.closest?.('tr'),idx=tr?tr.sectionRowIndex:st?.rows?.findIndex(r=>r.id===id)??-1;
+  if(!ctx||!st?.rows||!node||!node.kids.length||tb.rows.length!==st.rows.length||idx<0||st.rows[idx]?.id!==id){
+    drawM();$(`#mT [data-tg="${CSS.escape(encodeURIComponent(id))}"]`)?.focus({preventScroll:true});return;
   }
   const entry=st.rows[idx],rowEl=tb.rows[idx],tgBtn=btn||rowEl.querySelector('[data-tg]');
   entry.isOpen=opening;
-  if(tgBtn){tgBtn.setAttribute('aria-expanded',String(opening));tgBtn.setAttribute('aria-label',`${opening?'Collapse':'Expand'} ${b} parents`)}
+  if(tgBtn){tgBtn.setAttribute('aria-expanded',String(opening));tgBtn.setAttribute('aria-label',`${opening?'Collapse':'Expand'} ${node.name||'(Blanks)'}`)}
   let startRenumber=idx+1,delta=0;
   if(opening){
-    const ks=entry.kids.map(ctx.dec).sort(ctx.cmpK).map((k,i)=>({...k,trc:'par'+(i===0?' par-first':'')+(i===entry.kids.length-1?' par-last':'')}));
-    if(ks.length){
-      const html=ks.map((r,j)=>`<tr class="${r.trc}"><td class="rn">${idx+3+j}</td>${mcols.map(c=>`<td class="${(c.num?'num ':'')+(c.cls||'')}">${c.r(r)}</td>`).join('')}</tr>`).join('');
-      insertRowsFragment(tb,html,rowEl.nextSibling);
-      st.rows.splice(idx+1,0,...ks);
-      startRenumber=idx+1+ks.length;delta=ks.length;
+    const added=[];
+    const visit=n=>{const item={...ctx.row(n),trc:'par'};added.push(item);
+      if(item.isOpen&&n.kids.length){const start=added.length;n.kids.slice().sort(ctx.compare).forEach(visit);added[start].trc+=' par-first';added.at(-1).trc+=' par-last'}};
+    node.kids.slice().sort(ctx.compare).forEach(visit);
+    if(added.length){
+      added[0].trc+=' par-first';added.at(-1).trc+=' par-last';
+      const html=added.map((r,j)=>`<tr class="${r.trc}"><td class="rn">${idx+3+j}</td>${mcols.map(c=>`<td class="${(c.num?'num ':'')+(c.cls||'')}">${c.r(r)}</td>`).join('')}</tr>`).join('');
+      insertRowsFragment(tb,html,rowEl.nextSibling);st.rows.splice(idx+1,0,...added);
+      bindEvolutionCells('#mT',st.rows,ctx.specs,null,idx+1,added.length);
+      startRenumber=idx+1+added.length;delta=added.length;
     }
   }else{
-    let end=idx+1;while(end<st.rows.length&&st.rows[end].parent)end++;
-    const nDel=end-(idx+1);
-    for(let i=0;i<nDel;i++)tb.rows[idx+1].remove();
-    if(nDel)st.rows.splice(idx+1,nDel);
-    delta=-nDel;
+    let end=idx+1;while(end<st.rows.length&&st.rows[end].level>entry.level)end++;
+    const nDel=end-idx-1;for(let i=0;i<nDel;i++)tb.rows[idx+1].remove();
+    if(nDel)st.rows.splice(idx+1,nDel);delta=-nDel;
   }
-  const trs=tb.rows;
-  for(let i=startRenumber;i<trs.length;i++)trs[i].cells[0].textContent=String(i+2);
-  st.nr=st.rows.length;
-  if(st.on&&st.r>idx)st.r=Math.max(idx,st.r+delta);
+  for(let i=startRenumber;i<tb.rows.length;i++)tb.rows[i].cells[0].textContent=String(i+2);
+  st.nr=st.rows.length;if(st.on&&st.r>idx)st.r=Math.max(idx,st.r+delta);
   st.r=Math.min(st.r,Math.max(0,st.nr-1));if(st.on)st.paint();
   T.dispatchEvent(new CustomEvent('sheet:render'));
 };
-$('#mT').closest('.tw').addEventListener('click',e=>{const g=e.target.closest('.tg');if(!g)return;e.stopPropagation();togBrand(g.dataset.tg,g)},true);
-deferQuick('#mT',{group:moveFilters,sheetState:()=>SHEETS['#mT'],path:r=>r.parent?[['brand',r.brand],['parent',r.code]]:[['brand',r.brand]],tree:true,noun:'town–parents',vocabKey:()=>[...gsel].sort().join(',')});
+$('#mT').closest('.tw').addEventListener('click',e=>{const g=e.target.closest('[data-tg]');if(!g)return;e.stopPropagation();togMovement(decodeURIComponent(g.dataset.tg),g)},true);
+deferQuick('#mT',{group:moveFilters,sheetState:()=>SHEETS['#mT'],path:r=>r.path,tree:true,noun:'town–parents',vocabKey:()=>moveMeasure+'|'+[...gsel].sort().join(',')});
 
 /* overview report: national stock first, then each RSL group, then Exposure, LND FC and the
    change since the previous saved month. Totals sum every RSL group in the selected unit, and
@@ -4492,14 +4567,14 @@ function applyReportUnit(unit,keepWaterfall){
   }
   if(curRep==='overview')drawOverview();
   if((curRep==='evolution'||$('#evoDialog')?.open)&&window.FSNE?.evolution)window.FSNE.evolution.setUnit(reportUnit,bdtScale);
-  if(keepWaterfall&&sel){if(typeof ensureRep==='function')ensureRep('move');B.some(x=>x.brand===sel.brand)?drawDetail():($('#mv').hidden=true,sel=null)}
+  if(keepWaterfall&&sel){if(typeof ensureRep==='function')ensureRep('move');moveNodes.has(sel.id)?drawDetail():($('#mv').hidden=true,sel=null)}
 }
 function syncReportUnitLabels(){
   if($('#evoDialog').open){const label=$('#evoDialogScope');label.textContent=label.textContent.replace(/(?:Cr BDT|Lac BDT|KL)$/,unitLabel())}
   $$('#r-move .movement-notes summary,#r-status .movement-notes summary,#r-plan .movement-notes summary').forEach(el=>el.title='Notes · amounts in '+unitLabel());
   statusMetricNames=['stock','exposure','lnd'].map(name=>name+'-'+reportUnit);
   $$('#sMetric option').forEach(o=>o.textContent=statusMetricNames[+o.value]);
-  const size=$$('#mSize button')[1];size.dataset.s=reportUnit==='bdt'?'500000':'0.5';size.textContent='Stock ≥ '+(reportUnit==='bdt'?f(500000/bdtDivisor(),bdtScale==='cr'?2:0)+' '+bdtLabel():'0.5 KL');
+  const size=$$('#mSize button')[1];size.dataset.s=reportUnit==='bdt'?'500000':'0.5';size.textContent='Amount ≥ '+(reportUnit==='bdt'?f(500000/bdtDivisor(),bdtScale==='cr'?2:0)+' '+bdtLabel():'0.5 KL');
   if(minStock)minStock=+size.dataset.s;
 }
 function applyBdtScale(scale){
@@ -4519,7 +4594,7 @@ function waterfall(m){
    {l:'Last month',a:0,b:d.lm,v:String(d.lm),c:'var(--ink)'},
    {l:'Net reduction',a:d.carried,b:d.lm,v:'−'+d.cleared,c:'var(--ok)'},
    {l:'Carried over',a:0,b:d.carried,v:String(d.carried),c:'var(--ink3)'},
-   {l:'New inclusions',a:d.carried,b:d.now,v:'+'+d.added,c:'var(--bad)'},
+   {l:'Increase',a:d.carried,b:d.now,v:'+'+d.added,c:'var(--bad)'},
    {l:'This month',a:0,b:d.now,v:String(d.now),c:'var(--ink)'}];
   const live=m==='red'?[0,1]:[0,1,2,3,4], dim=i=>live.includes(i)?1:.22;
   const links=[[0,d.lm],[1,d.carried],[2,d.carried],[3,d.now]];
@@ -4536,12 +4611,12 @@ function waterfall(m){
   if(m==='red')g.push(br(0,1,`${d.cleared} ÷ ${d.lm} = ${d.cleared}%`));
   else{g.push(br(0,4,`(${d.now} − ${d.lm}) ÷ ${d.lm} = ${d.now-d.lm}%`.replace('= -','= −')));
     g.push(`<line x1="${x(0)+bw}" x2="${x(4)+bw}" y1="${y(d.lm)}" y2="${y(d.lm)}" style="stroke:var(--accent)" stroke-width="1" stroke-dasharray="4 3"/>`)}
-  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Waterfall from last month's stock to this month's stock">${g.join('')}</svg>`;
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Waterfall from opening to closing amount">${g.join('')}</svg>`;
 }
 /* stock trend help: three dummy brands, one per dot colour */
 const TREND=[
- {n:'Stock grew',p:[40,42,41,50,58,62],c:'var(--bad)',d:'Red dot'},
- {n:'Stock fell',p:[60,55,48,44,40,36],c:'var(--ok)',d:'Green dot'},
+ {n:'Amount grew',p:[40,42,41,50,58,62],c:'var(--bad)',d:'Red dot'},
+ {n:'Amount fell',p:[60,55,48,44,40,36],c:'var(--ok)',d:'Green dot'},
  {n:'Roughly flat',p:[50,58,64,55,48,51],c:'var(--ink3)',d:'Gray dot'}];
 function trendViz(){
   const pw=196,gap=12,W=3*pw+2*gap,H=214,cl=18,cr=pw-18,ct=48,cb=124,n1=v=>String(+v.toFixed(1)),mono='font:600 11.5px var(--mono)';
@@ -4564,7 +4639,7 @@ function trendViz(){
      <text x="${ox+pw/2}" y="174" text-anchor="middle" style="fill:var(--ink);${mono}">${rule}</text>
      <circle cx="${ox+pw/2-34}" cy="195" r="4.6" style="fill:${t.c}"/>
      <text x="${ox+pw/2-24}" y="199" style="fill:var(--ink);font:600 12px var(--font)">${t.d}</text>`}).join('');
-  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Three example stock trend lines: one grew, one fell, one flat">${g}</svg>`;
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Three example amount trend lines: one grew, one fell, one flat">${g}</svg>`;
 }
 function transferViz(){
   return `<div class="transfer-story">
@@ -4623,24 +4698,24 @@ const HELP={
   terms:[['Selected stock','Latest saved snapshot, selected stock categories in this town/brand/parent with known demand'],['Relevant rate','Sum of rates counted once for each town + parent with selected stock'],['Adjusted rate','Monthly town-parent sales are winsorized only for isolated extreme deviations after a robust cross-town seasonal adjustment; low/zero months and ambiguous peaks are preserved']],
   worked:'6 KL ÷ 3 KL/month × 30 = <b>60 days</b>',cap:'Dummy data: two batches sharing a town-parent have 2 KL + 4 KL stock and one shared 3 KL/month rate. Count that rate once, not twice.',
   notes:['DOH stays in days when switching BDT/KL. Parent and footer values are recomputed, never averaged from batch or brand DOH.','Town and brand DOH uses the selected stock categories and RSL groups and is independent of the stock/exposure/LND display metric. Each town-parent demand rate is counted once, even when several categories are selected. Stock movement filters do not affect it.','⚠ means missing-demand stock is excluded from DOH; click for missing sources and coverage. — means no stock with known demand. ∞ means known zero demand.','The source has one annual cycle: cross-town consensus protects shared peaks but cannot prove recurring or every local seasonal event. Sparse histories and ambiguous peaks stay unmodified.','Latest rate-dependent measures are refreshed from the current source. Saved historical workbooks remain unchanged.']},
- trend:{title:'Stock trend',lead:"A small line of the brand's total saved stock across the months, with a coloured dot that shows where it ended up compared with where it started.",
-  formula:'<b>Dot colour</b> = Last stock ÷ First stock, compared with ±5%',
-  terms:[['Line',"One point per month: the stock carried in from the previous saved report (LM stock). The final point is this month's stock: Carried over + New inclusions"],['First point',"The first month's LM stock (blue dot and dashed line in the chart)"],['Last point',"This month's stock (the coloured dot)"],['Grey band','First stock ± 5%. Ending inside the band counts as flat']],
+ trend:{title:'Amount trend',lead:"The selected measure across saved months, with a coloured dot comparing the final and first amounts.",
+  formula:'<b>Dot colour</b> = Last amount ÷ First amount, compared with ±5%',
+  terms:[['Line',"Opening amount for each month, followed by the latest closing amount"],['First point','First opening amount (blue dot and dashed line)'],['Last point','Latest closing amount (coloured dot)'],['Grey band','First amount ± 5%. Ending inside the band counts as flat']],
   worked:'Grew: 62 > 40 × 1.05 = 42 → <b>red</b> · Fell: 36 < 40 × 0.95 = 38 → <b>green</b> · Flat: 47.5 ≤ 51 ≤ 52.5 → <b>gray</b>',
-  cap:'Dummy data: six stock values per brand. Only the first and last values decide the dot colour; the points in between only shape the line.',
-  notes:['Red means stock grew by more than 5%. Green means it fell by more than 5%. Gray means it stayed within 5%.','Each line is scaled to its own lowest and highest value, so heights of two rows cannot be compared. Use the latest stock breakdown for actual amounts.','A line can swing a lot in the middle and still get a gray dot, because only the first and last points count.','The "All stock" row at the bottom uses the same rule on the total across all brands.']},
- red:{title:'Reduction on existing batches',lead:"Opening stock cleared per physical batch key. Every planning status is included; stock added to already-present batch keys counts under New inclusions. This measures saved inventory change, not proven sales or disposal.",
-  formula:'<b>Reduction %</b> = (LM stock − Carried over) ÷ LM stock',
-  terms:[['LM stock',"All stock in last month's saved report"],['Carried over',"This month's remaining stock from last month's physical batch keys (capped per key at last month's stock)"],['Cleared','LM stock − Carried over; never negative']],
+  cap:'Dummy data: six amounts per brand. Only the first and last determine the dot colour.',
+  notes:['Red means the amount grew by more than 5%; green means it fell; gray means it stayed within 5%.','Each line has its own scale. Use the breakdown for actual amounts.','The total row follows the same rule across selected brands.']},
+ red:{title:'Reduction',lead:'Reduction in the selected measure per physical batch key. It describes a saved amount change and does not prove sales or disposal.',
+  formula:'<b>Reduction %</b> = (Opening − Carried over) ÷ Opening',
+  terms:[['Opening','Selected amount in the previous saved snapshot'],['Carried over','The smaller of the opening and closing amount per physical batch key'],['Reduction','Opening − Carried over; never negative']],
   worked:`(${DUMMY.lm} − ${DUMMY.carried}) ÷ ${DUMMY.lm} = <b>${DUMMY.cleared}%</b>`,
-  cap:`Dummy data: ${DUMMY.lm} in last month, ${DUMMY.cleared} cleared on existing batches, ${DUMMY.added} added in new inclusions. Additions do not change Reduction %.`,
-  notes:['Darker blue means a larger reduction relative to opening stock.','Stock added to an already-existing batch key counts under New inclusions, so Cleared and Reduction % are never negative.','"new" means the brand had no positive opening stock, so there is nothing to divide by.',"The Avg column is summed reduction ÷ summed opening stock across the months, so bigger months count for more.",'Status changes alone do not change stock totals or new-batch membership.']},
- net:{title:'Net change %',lead:"Whether the brand's total saved stock went up or down this month, counting new batches and additions.",
-  formula:'<b>Net change %</b> = (Carried over + New inclusions − LM stock) ÷ LM stock',
-  terms:[['Carried over',"This month's remaining stock from last month's physical batch keys (capped per key at last month's stock)"],['New inclusions',"New batch keys plus any stock added to keys already present in last month's report"],['This month',"Carried over + New inclusions"]],
+  cap:`Dummy data: ${DUMMY.lm} opening, ${DUMMY.cleared} reduction and ${DUMMY.added} increase.`,
+  notes:['Darker blue means a larger reduction relative to opening.','The Avg column is summed reduction ÷ summed opening across months.','Changes may reflect prices, forecasts or Good-status entry and exit as well as stock changes.']},
+ net:{title:'Net change %',lead:'The change in the selected saved measure between snapshots.',
+  formula:'<b>Net change %</b> = (Closing − Opening) ÷ Opening',
+  terms:[['Carried over','The smaller of opening and closing per batch key'],['Increase','Closing amount above the carried-over amount'],['Closing','Carried over + Increase']],
   worked:`(${DUMMY.carried} + ${DUMMY.added} − ${DUMMY.lm}) ÷ ${DUMMY.lm} = <b>−5%</b>`,
-  cap:`Same dummy data: stock falls from ${DUMMY.lm} to ${DUMMY.now}. Net reduction on existing batches was ${DUMMY.cleared}, while new inclusions added ${DUMMY.added}, so the net change is small.`,
-  notes:['Green means stock fell. Red means stock grew.','Total stock can grow even when existing batches reduce, if new inclusions are larger.','A small last-month stock can give an extreme percentage (for example +974%). Check the detail panel for the selected-unit amounts.','"new" means the brand had no positive opening stock last month.']}
+  cap:`Dummy data: the amount falls from ${DUMMY.lm} to ${DUMMY.now}.`,
+  notes:['Green means the amount fell. Red means it grew.','A small opening amount can give an extreme percentage. Check the detail for selected-unit amounts.','"new" means there is no positive opening amount.']}
 };
 let helpOpener=null;
 function showHelp(m){
@@ -5042,13 +5117,19 @@ $('#naMonth').onchange=e=>{naMonth=+e.target.value;naOpen.clear();naResetSelecti
 $('#naRsl').onchange=e=>{naBand=e.target.value;naResetSelection();drawNotActionables()};
 $('#naSort').onchange=e=>{const [k,d]=e.target.value.split(':');naSort={k,d:+d};drawNotActionables()};
 $('#naT').closest('.tw').addEventListener('click',e=>{const b=e.target.closest('[data-na-toggle]');if(!b)return;const id=b.dataset.naToggle;naOpen.has(id)?naOpen.delete(id):naOpen.add(id);drawNotActionables()},true);
-function movementCsvRows(source,selected,dates,openingDate){
-  const rows=[],entries=source.brands.flatMap(b=>[{level:'brand',brand:b.b,parent:'',description:'',m:b.m},...(b.p||[]).map(p=>({level:'parent',brand:b.b,parent:p.c,description:p.d,m:p.m}))]);
-  entries.push({level:'total',brand:'All stock',parent:'',description:'',m:source.total});
+function movementCsvRows(source,selected,dates,openingDate,measure='Exposure'){
+  const rows=[],entries=[];
+  if(source.kids){
+    const visit=n=>{const path=Object.fromEntries(n.path);entries.push({level:n.dimension,brand:path.brand??'',parent:path.parent??'',town:path.town??'',description:path.parent!=null?n.pdesc:'',m:n.m});n.kids.forEach(visit)};
+    source.kids.forEach(visit);entries.push({level:'total',brand:measure,parent:'',town:'',description:'',m:source.m});
+  }else{
+    for(const b of source.brands){entries.push({level:'brand',brand:b.b,parent:'',town:'',description:'',m:b.m});for(const p of b.p||[])entries.push({level:'parent',brand:b.b,parent:p.c,town:'',description:p.d,m:p.m})}
+    entries.push({level:'total',brand:'All stock',parent:'',town:'',description:'',m:source.total});
+  }
   for(const entry of entries)entry.m.forEach((cs,i)=>{
     if(!cs)return;
     const chosen=cs.filter((c,g)=>c&&selected.has(g));if(!chosen.length)return;
-    const row={level:entry.level,brand:entry.brand,parent:entry.parent,description:entry.description,opening_date:i?dates[i-1]:openingDate,closing_date:dates[i]};
+    const row={level:entry.level,brand:entry.brand,parent:entry.parent,town:entry.town,description:entry.description,measure,opening_date:i?dates[i-1]:openingDate,closing_date:dates[i]};
     for(const unit of ['bdt','kl']){
       const cells=chosen.map(c=>unit==='bdt'?c:c.kl),add=k=>cells.some(c=>c[k]!=null)?sum(cells.map(c=>c[k])):null;
       const lm=add('lm'),carried=add('o'),added=add('n'),closing=num(carried)+num(added),reduction=lm==null?null:lm-num(carried);
@@ -5059,13 +5140,15 @@ function movementCsvRows(source,selected,dates,openingDate){
   return rows;
 }
 function exportMovement(){
-  const source=moveFilters.active?FSNEFilters.mergeMovement(moveFilters.rows(),NM,GROUPS.length):SERIES;
-  const rows=movementCsvRows(source,gsel,SERIES.dates,SERIES.opening_date);
-  if(!rows.length){toast('No matching stock to export');return}
+  initMovementDefaults();
+  const source=FSNEFilters.movementTree(moveFilters.rows(),NM,GROUPS.length,moveOrder);
+  if(moveProjection()?.available!==true){toast(`${MOVE_LABELS[moveMeasure]} unavailable · ${moveProjection()?.reason||'Saved measure data is unavailable.'}`);return}
+  const rows=movementCsvRows(source,gsel,SERIES.dates,SERIES.opening_date,MOVE_LABELS[moveMeasure]);
+  if(!rows.length){toast('No matching '+MOVE_LABELS[moveMeasure]+' to export');return}
   const quote=v=>'"'+String(v??'').replaceAll('"','""')+'"',headers=Object.keys(rows[0]);
   const lines=[headers.map(quote).join(','),...rows.map(r=>headers.map(k=>quote(r[k])).join(','))];
   const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\uFEFF'+lines.join('\r\n')],{type:'text/csv;charset=utf-8'}));
-  a.download=`total-stock-movement-${SERIES.dates.at(-1)}.csv`;a.click();URL.revokeObjectURL(a.href);toast('Exported all-stock movement in BDT and KL');
+  a.download=`${moveMeasure}-movement-${SERIES.dates.at(-1)}.csv`;a.click();URL.revokeObjectURL(a.href);toast('Exported '+MOVE_LABELS[moveMeasure]+' movement in BDT and KL');
 }
 function exportNotActionables(){
   if(!naMonths.length){toast('No saved stock available');return}
@@ -5079,7 +5162,7 @@ function exportNotActionables(){
 _onSliceLoaded.push(name=>{
   if(name==='batch'){brBuilt=false;repDirty.batch=true}
   else if(name==='status'){drawStatus._cache=null;repDirty.status=true}
-  else if(name==='series'){brBuilt=false;tsBuilt=false;spBuilt=false;drawStatus._cache=null;repDirty.batch=repDirty.transfer=repDirty.salespush=repDirty.move=repDirty.status=true}
+  else if(name==='series'){brBuilt=false;tsBuilt=false;spBuilt=false;drawStatus._cache=null;_moveDataCache.clear();repDirty.batch=repDirty.transfer=repDirty.salespush=repDirty.move=repDirty.status=true}
   else if(name==='transfer'){tsBuilt=false;repDirty.transfer=true}
   else if(name==='salespush'){spBuilt=false;repDirty.salespush=true}
   else if(name==='actionplans'){rcCur=null;_rcTreeCache=null}

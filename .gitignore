@@ -30,6 +30,7 @@ output/*
 !output/current_measures.json
 
 # Local agent state and validation evidence
+.unlazy/
 .pi/
 validation-artifacts/
 

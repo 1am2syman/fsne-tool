@@ -110,6 +110,27 @@ class PayloadCodecTest(unittest.TestCase):
         html2 = render(ext1)
         self.assertEqual(html1, html2)
 
+    def test_measure_facets_roundtrip_independently_of_root(self):
+        orig = _sample_payload(2)
+        facets = orig['SERIES']['facets']
+        orig['SERIES']['measure_version'] = 2
+        orig['SERIES']['measures'] = {
+            'good_stock': {'available': True, 'facets': facets},
+            'exposure': {'available': True, 'facets': []},
+            'lnd': {'available': False, 'reason': 'Missing saved columns: lnd_fc_kl', 'facets': []},
+        }
+        packed = pack_payload(orig)
+        for measure in packed['SERIES']['measures'].values():
+            self.assertEqual(measure['_v'], 2)
+            self.assertNotIn('facets', measure)
+            self.assertNotIn('labels', measure)
+        self.assertEqual(unpack_payload(packed), orig)
+        # A legacy or non-packable root does not prevent nested measure roundtripping.
+        orig['SERIES']['facets'][0]['extra_field'] = 'preserved'
+        packed = pack_payload(orig)
+        self.assertNotIn('_v', packed['SERIES'])
+        self.assertEqual(unpack_payload(packed), orig)
+
     def test_unknown_facet_key_safely_skips_packing(self):
         orig = _sample_payload(2)
         orig["STATUS"]["facets"][0]["extra_field"] = "keep-me"

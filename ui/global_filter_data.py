@@ -110,6 +110,8 @@ def project(payload: dict, rules: dict, current: pl.DataFrame) -> dict:
     series = data['SERIES']
     series['facets'] = [r for r in series['facets'] if matches(r, rules)]
     series.update(_movement(series['facets'], len(series['labels']), len(series['groups'])))
+    for measure in series.get('measures', {}).values():
+        measure['facets'] = [r for r in measure['facets'] if matches(r, rules)]
     status = data['STATUS']
     status['facets'] = [r for r in status['facets'] if matches(r, rules)]
     for key, field in (('total', 'm'), ('total_kl', 'm_kl')):

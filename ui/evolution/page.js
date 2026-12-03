@@ -14,10 +14,10 @@
     { id: 'rsl', key: 'rsl_group_total_closing_stock_bdt', short: 'RSL', measure: 'Closing stock', label: 'RSL Group — Total Closing Stock', dimension: 'rsl_group', policy: 'included' },
     { id: 'cohort', key: 'over_10m_exposure_cohort_bdt', short: '>10M cohort', measure: 'Exposure', label: 'Exposure Originating in >10M Cohort', dimension: 'mitigation_category', policy: 'excluded' },
   ];
-  const FILTER_LABELS = { brand: 'Brand', parent: 'Parent SKU', town: 'Town', material: 'Material', rsl: 'RSL', category: 'Category' };
+  const FILTER_LABELS = { brand: 'Brand', parent: 'Parent SKU', town: 'Town', material: 'Material', rsl: 'RSL', category: 'Category', mitigation: 'Mitigation status' };
   const state = { lens: 'exposure', unit: 'bdt', hide10: false, gap: GAP.start, asOf: null, bdtScale: 'cr' };
   const cache = new Map();
-  const filters = { town: [], parent: [], material: [], brand: [], rsl: [], category: [] };
+  const filters = { town: [], parent: [], material: [], brand: [], rsl: [], category: [], mitigation: [] };
   let reportScope = {}, filterSeq = 0, materialLabels = {};
   const filterCatalogs = new Map();
   const filterDropdowns = new Map();
@@ -151,6 +151,7 @@
   }
 
   function filterLabel(key, value) {
+    if (value === '') return '(Blanks)';
     if (key === 'material') return materialLabels[value] || value;
     if (key === 'parent') return env.parents?.[value] || value;
     return value;
@@ -370,7 +371,7 @@
     const active = effectiveFilters();
     Object.entries(active).forEach(([key, values]) => {
       if (values.length && (!drill || key !== 'rsl')) {
-        parts.push(`${FILTER_LABELS[key] || key}: ${values.join(', ')}${key === 'rsl' ? ' (each month)' : ''}`);
+        parts.push(`${FILTER_LABELS[key] || key}: ${values.map(value => value || '(Blanks)').join(', ')}${key === 'rsl' ? ' (each month)' : ''}`);
       }
     });
     if (drill && active.rsl.length) parts.push(`selected in RSL ${active.rsl.join(', ')}`);
@@ -493,7 +494,7 @@
     const header = ['lens', 'unit', ...Object.keys(filters).map(key => key + '_filter'), 'as_of', 'selection_id', 'selection_month', 'selection_path', 'month', 'source_id', 'source', 'target_id', 'target', state.unit === 'kl' ? 'amount_kl' : state.bdtScale === 'lac' ? 'amount_lac_bdt' : 'amount_cr_bdt'];
     const active = effectiveFilters();
     const lines = [header.join(',')].concat(data.links.map((l) => [
-      activeLens().label, state.unit, ...Object.entries(active).map(([key, values]) => state.lens === 'cohort' && key === 'rsl' ? 'All (>10M cohort)' : drill && key === 'rsl' ? 'All (selection anchored in ' + (values.join('; ') || 'All') + ')' : values.join('; ') || 'All'), state.asOf || '', current.payload.selection?.id || '', current.payload.selection?.date || '', drill ? JSON.stringify(drill.path) : '', months.get(l.source) || months.get(l.target), l.source, labels.get(l.source), l.target, labels.get(l.target), (l.value / host.unit.div).toFixed(digits),
+      activeLens().label, state.unit, ...Object.entries(active).map(([key, values]) => state.lens === 'cohort' && key === 'rsl' ? 'All (>10M cohort)' : drill && key === 'rsl' ? 'All (selection anchored in ' + (values.join('; ') || 'All') + ')' : values.length ? values.map(value => value || '(Blanks)').join('; ') : 'All'), state.asOf || '', current.payload.selection?.id || '', current.payload.selection?.date || '', drill ? JSON.stringify(drill.path) : '', months.get(l.source) || months.get(l.target), l.source, labels.get(l.source), l.target, labels.get(l.target), (l.value / host.unit.div).toFixed(digits),
     ].map(quote).join(',')));
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([lines.join('\n') + '\n'], { type: 'text/csv' }));
@@ -588,7 +589,7 @@
   }
 
   function captureScope() {
-    return { ...state, drill: structuredClone(drill), bounds: structuredClone(reportScope), filters: Object.fromEntries(Object.entries(filters).map(([key, values]) => [key, [...values]])) };
+    return { ...state, drill: structuredClone(drill), bounds: structuredClone(reportScope), filters: Object.fromEntries(Object.entries(filters).filter(([key, values]) => key !== 'mitigation' || values.length).map(([key, values]) => [key, [...values]])) };
   }
 
   function restoreScope(scope) {
