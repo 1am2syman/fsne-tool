@@ -79,9 +79,9 @@ LENSES = [
 LENS_BY_ID = {lens["id"]: lens for lens in LENSES}
 UNITS = {"bdt": {"div": CR, "label": "Cr", "title": "Cr BDT", "scale": 1.0}, "kl": {"div": 1000.0, "label": "KL", "title": "KL", "scale": 1000.0}}
 
-SCHEMA = 23
+SCHEMA = 25
 MAX_SELECTION_DEPTH = 32
-FILTER_KEYS = ("town", "parent", "material", "brand", "rsl", "category")
+FILTER_KEYS = ("town", "parent", "material", "brand", "rsl", "category", "mitigation")
 MIN_LINK = 0.5  # a link below half a BDT (or half a litre) is rounding noise; the cut is made after summing the link
 LINEAGE_FLOOR = {"bdt": 100.0, "kl": 0.12}  # smaller lineage slivers stay in totals but not in the hover-trace lists
 _NUMBERS = ["total_closing_stock_bdt", "total_closing_stock_kl", "exposure_bdt", "exposure_kl", "lnd_fc_bdt", "lnd_fc_kl"]
@@ -113,15 +113,17 @@ def _normalise(frame: pl.DataFrame) -> pl.DataFrame:
     return frame.select(
         parse_date("report_date").alias("date"),
         batch_key().str.strip_chars().alias("batch"),
-        _text(frame, ("Brand Name",)).fill_null("Unknown brand").alias("brand"),
-        _text(frame, ("Town",)).fill_null("Unknown town").alias("town"),
-        _text(frame, ("parent_material_code",)).fill_null("Unknown parent").alias("parent"),
+        (pl.col("Brand Name").cast(pl.String) if "Brand Name" in frame.columns
+         else pl.lit(None, dtype=pl.String)).fill_null("Unknown brand").alias("brand"),
+        _text(frame, ("Town",)).fill_null("").alias("town"),
+        pl.coalesce(_text(frame, ("parent_material_code",)).replace("", None),
+                    _text(frame, ("Material Code", "material_code")), pl.lit("")).alias("parent"),
         _text(frame, ("material_desc",)).fill_null("").alias("material"),
         _text(frame, ("Material Code", "material_code")).fill_null("").alias("material_code"),
         _text(frame, ("Batch code",)).fill_null("").alias("batch_code"),
         _text(frame, ("rsl_group",)).alias("rsl_text"),
         pl.col("rsl_days").cast(pl.Float64, strict=False).alias("rsl_days") if "rsl_days" in frame.columns else pl.lit(None, dtype=pl.Float64).alias("rsl_days"),
-        _text(frame, ("mitigation_status", "mitigation_status_category")).alias("status"),
+        _text(frame, ("mitigation_status", "mitigation_status_category")).fill_null("").alias("status"),
         _text(frame, ("action_plan", "action_plan_remarks")).fill_null("").alias("remarks"),
         *[_number(frame, n) for n in _NUMBERS],
     )
@@ -283,7 +285,8 @@ class Prepared:
             scoped.dates = [date for date in base.dates if date <= as_of]
             scoped.frame = scoped.frame.filter(pl.col("date") <= as_of)
         for name, values in filters.items():
-            scoped.frame = scoped.frame.filter(pl.col("material_code" if name == "material" else name).is_in(values))
+            column = {"material": "material_code", "mitigation": "status"}.get(name, name)
+            scoped.frame = scoped.frame.filter(pl.col(column).is_in(values))
         return scoped
 
     @property
@@ -1179,7 +1182,7 @@ def filter_options(history_dir: Path, data_dir: Path | None, out_dir: Path, filt
 
 def _filter_catalog(prep: Prepared, *, scoped: bool = False) -> dict:
     catalog: dict = {
-        name: (RSL_ORDER if name == "rsl" else prep.frame["material_code" if name == "material" else name].unique().sort().to_list())
+        name: (RSL_ORDER if name == "rsl" else prep.frame[{"material": "material_code", "mitigation": "status"}.get(name, name)].unique().sort().to_list())
         for name in FILTER_KEYS
     }
     catalog['category'] = [value for value in STOCK_CATEGORIES if not scoped or value in catalog['category']]

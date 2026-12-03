@@ -22,8 +22,8 @@ from pathlib import Path
 
 from ui.payload_codec import _brand_risk_from_tree, pack_payload
 
-WIRE_VERSION = 1
-CODEC_VERSION = 2
+WIRE_VERSION = 3
+CODEC_VERSION = 3
 
 SLICE_TO_KEY: dict[str, str] = {
     "status": "STATUS",

@@ -76,6 +76,14 @@ def read_raw_reports(history_dir: Path):
     return _read_raw_reports(history_dir)
 
 
+def _movement_measures_ready(series: dict) -> bool:
+    measures = series.get('measures')
+    return (series.get('measure_version') == 2 and isinstance(measures, dict)
+            and set(measures) == {'good_stock', 'exposure', 'lnd'}
+            and all(isinstance(value, dict) and isinstance(value.get('facets'), list)
+                    and isinstance(value.get('available'), bool) for value in measures.values()))
+
+
 def not_actionables_payload(history):
     """Lazy wrapper so server.app stays free of polars at boot and tests can patch this boundary."""
     from ui.not_actionables_data import build_payload
@@ -299,7 +307,7 @@ def make_handler(store: Store, *, diagnostics: Diagnostics | None = None,
             lens, _, part = rest.partition("/")
             if (lens != "filters" and not EVOLUTION.match(lens)) or part not in {"", "detail", "rsl", "rsl/detail", "selection", "selection/detail", "facts"} or (lens == "filters" and part):
                 return self._error(404, "Not found")
-            params = parse_qs(query)
+            params = parse_qs(query, keep_blank_values=True)
             unit = params.get("unit", ["bdt"])[0]
             filters = {key: params[key] for key in evolution.FILTER_KEYS if key in params}
             as_of = params.get("as_of", [None])[0]
@@ -752,7 +760,8 @@ def make_handler(store: Store, *, diagnostics: Diagnostics | None = None,
                 if is_valid(cache_dir, FALLBACK_HTML, rules):
                     return cache_dir
                 data = extract_legacy(FALLBACK_HTML.read_text(encoding="utf-8"))
-                if rules:
+                needs_filters = data['SERIES'].get('global_filter_version') != 1
+                if rules or needs_filters or not _movement_measures_ready(data['SERIES']):
                     import polars as pl
 
                     from ui.filter_data import enrich_payload
@@ -760,10 +769,13 @@ def make_handler(store: Store, *, diagnostics: Diagnostics | None = None,
                     from ui.status_data import with_categories
 
                     current = pl.read_parquet(ROOT / "output/inferred_report.parquet")
-                    if data["SERIES"].get("global_filter_version") != 1:
-                        data = enrich_payload(data, read_raw_reports(store.history_dir), current)
-                        data["STATUS"] = with_categories(data["STATUS"], read_raw_reports(store.history_dir), current=current)
-                    data = project_global_filters(data, rules, current)
+                    if needs_filters or not _movement_measures_ready(data['SERIES']):
+                        history = read_raw_reports(store.history_dir)
+                        data = enrich_payload(data, history, current)
+                        if needs_filters:
+                            data['STATUS'] = with_categories(data['STATUS'], history, current=current)
+                    if rules:
+                        data = project_global_filters(data, rules, current)
                 return write_wire_cache(data, FALLBACK_HTML, base_wire, rules=rules, publish=store.publication)
 
         def _ensure_run_wire(self, run_id: str, rules: dict) -> tuple[dict, Path | None]:
@@ -801,6 +813,7 @@ def make_handler(store: Store, *, diagnostics: Diagnostics | None = None,
                     data['SERIES'].get('scope') != MOVEMENT_SCOPE
                     or data['SERIES'].get('method') != MOVEMENT_METHOD
                     or data['SERIES'].get('global_filter_version') != 1
+                    or not _movement_measures_ready(data['SERIES'])
                     or not {'facets', 'materials', 'regions'} <= data['SERIES'].keys()
                     or any('mitigation' not in row for row in data['SERIES'].get('facets', []))
                     or any(not {'filter_trend', 'filter_outcomes'} <= page.keys()

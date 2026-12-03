@@ -87,6 +87,9 @@ def normalise(frame: pl.DataFrame) -> pl.DataFrame:
         pl.col("total_closing_stock_kl").cast(pl.Float64, strict=False)
         if "total_closing_stock_kl" in frame.columns
         else pl.lit(None, dtype=pl.Float64).alias("total_closing_stock_kl"),
+        *[pl.col(name).cast(pl.Float64, strict=False) if name in frame.columns
+          else pl.lit(None, dtype=pl.Float64).alias(name)
+          for name in ("exposure_bdt", "exposure_kl", "lnd_fc_bdt", "lnd_fc_kl")],
         pl.col(_first_present(frame, REMARKS)).cast(pl.String).alias("remarks"),
         pl.col(_first_present(frame, STATUS)).cast(pl.String).str.strip_chars().alias("status"),
         _optional(frame, RSL).fill_null("Unknown").alias(RSL),
