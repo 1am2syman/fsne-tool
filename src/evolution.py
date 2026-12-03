@@ -1182,7 +1182,7 @@ def filter_options(history_dir: Path, data_dir: Path | None, out_dir: Path, filt
     result = _filter_catalog(scoped, scoped=bool(filters or cutoff))
     if quick:
         result['quick'] = count_facts([scoped.frame],
-            {key: 'material_code' if key == 'material' else key for key in FILTER_KEYS},
+            {key: {'material': 'material_code', 'mitigation': 'status'}.get(key, key) for key in FILTER_KEYS},
             noun='snapshot rows')
     return result
 
