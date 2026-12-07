@@ -452,37 +452,71 @@
     const selected = list.find(r => r.id === selectedId);
     return `<div class="run-ledger"><div class="run-months">${months}</div>${selected ? runPane(selected, paneId) : ''}</div>`;
   }
-  function cycleDialog(title, content, label, action) {
-    const dialog = $('#planDialog');
+  /* One cycle dialog at a time. Each call starts a new generation: a running action may open the
+   * next dialog, and its completion must not re-enable controls that now belong to that dialog.
+   * Confirm is enabled only while `ready()` holds and no write is running; close and cancel are
+   * available except during a write. Returns `sync`, called whenever `ready()` may have changed. */
+  let dialogGeneration = 0, writingGeneration = 0, reloadAfterDialog = false, requestDialogClose = () => {};
+  // Chrome may skip the cancelable `cancel` event for a repeated Escape, and focus can sit outside the
+  // dialog after a redraw, so Escape is decided here first; `cancel` covers other close requests.
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && $('#planDialog').open) {e.preventDefault(); requestDialogClose();}
+  }, true);
+  function cycleDialog(title, content, label, action, {ready = () => true, runId = null, review = false, closeWarning = () => ''} = {}) {
+    const dialog = $('#planDialog'), generation = ++dialogGeneration;
+    const sync = () => {
+      if (generation !== dialogGeneration) return;
+      $('#planConfirm').disabled = writingGeneration === generation || !ready();
+      $('#planCancel').disabled = writingGeneration === generation;
+    };
+    dialog.classList.toggle('is-review', review);
     $('#planTitle').textContent = title;
     $('#planBody').html = content;
     $('#planDialogError').hidden = true;
     $('#planConfirm').textContent = label;
-    $('#planConfirm').disabled = false;
-    $('#planCancel').disabled = false;
-    $('#planCancel').onclick = () => dialog.close();
-    dialog.oncancel = e => {if ($('#planCancel').disabled) e.preventDefault();};
+    const mayClose = () => writingGeneration !== generation && (!closeWarning() || confirm(closeWarning()));
+    const requestClose = () => {if (generation === dialogGeneration && mayClose()) dialog.close();};
+    requestDialogClose = requestClose;
+    $('#planCancel').onclick = requestClose;
+    dialog.oncancel = e => {e.preventDefault(); requestClose();};
     $('#planConfirm').onclick = async () => {
-      $('#planConfirm').disabled = true;
-      $('#planCancel').disabled = true;
+      if (generation !== dialogGeneration || writingGeneration === generation || !ready()) return;
+      writingGeneration = generation;
+      sync();
       $('#planDialogError').hidden = true;
       try {await action();}
-      catch (e) {
-        $('#planDialogError').textContent = e.message;
-        $('#planDialogError').hidden = false;
-      } finally {
-        $('#planConfirm').disabled = false;
-        $('#planCancel').disabled = false;
+      catch (e) {if (generation === dialogGeneration) dialogError(e.message, runId);}
+      finally {
+        if (writingGeneration === generation) writingGeneration = 0;
+        sync();
       }
     };
+    sync();
     if (!dialog.open) dialog.showModal();
+    return sync;
+  }
+  /** Plain server message, with a fresh-download or check-again prompt when the file or check is stale. */
+  function dialogError(message, runId) {
+    const {kind, advice} = FSNEPlanReview.failureAdvice(message);
+    const link = kind === 'export' && runId ? ` <a href="${esc(apiUrl('runs/' + runId + '/report.xlsx'))}" download>Download a fresh input file</a>` : '';
+    const again = kind === 'recheck' && runId ? ' <button type="button" class="btn sm" data-recheck>Check a file again</button>' : '';
+    $('#planDialogError').html = esc(message) + (advice ? ` <span>${esc(advice)}</span>` : '') + link + again;
+    $('#planDialogError').hidden = false;
+    const recheck = $('#planDialogError [data-recheck]');
+    if (recheck) recheck.onclick = () => uploadPlan(runId);
   }
   function reloadReport() {
     if (reloadingReport) return;
+    // Never discard an open review or confirmation; reload once it closes.
+    if ($('#planDialog').open) {reloadAfterDialog = true; return;}
     reloadingReport = true;
     location.reload();
   }
+  $('#planDialog').addEventListener('close', () => {
+    if (reloadAfterDialog) {reloadAfterDialog = false; reloadReport();}
+  });
   async function cycleDone(meta, message) {
+    reloadAfterDialog = false;
     $('#planDialog').close();
     $('#appNotice').textContent = message + (meta.plan_state === 'settled' && !meta.settlement.commit.ok ? ' · settled, not committed' : '');
     const tab = runTab(meta);
@@ -496,28 +530,44 @@
     }
   }
   function uploadPlan(id) {
-    cycleDialog('Upload action plan', '<p>Choose the file returned by sales, including its lm_ columns. Only action_plan and mitigation_status will be applied to this run’s batches.</p><input id="returnedPlan" type="file" accept=".xlsx" aria-label="Returned action plan">', 'Check file', async () => {
+    const sync = cycleDialog('Upload action plan', '<p>Choose the file returned by sales. Only action_plan and mitigation_status are taken from it; classification changes are reviewed next.</p><input id="returnedPlan" type="file" accept=".xlsx" aria-label="Returned action plan">', 'Check file', async () => {
       const file = $('#returnedPlan').files[0];
-      if (!file) throw new Error('Choose the returned Excel file.');
       const check = await api('runs/' + id + '/action-plan/check', {method:'PUT', headers:{'X-Filename':encodeURIComponent(file.name)}, body:file});
-      cycleDialog('Check returned plan', `<p>${esc(file.name)}</p><dl class="plan-checks"><dt>Batches matched</dt><dd>${f(check.batches_matched)}</dd><dt>Blank action plan remarks</dt><dd>${f(check.blank_remarks)}</dd><dt>Blank statuses</dt><dd>${f(check.blank_statuses)}</dd><dt>Unrecognised statuses</dt><dd>${f(check.unrecognised_statuses)}</dd></dl>${check.unrecognised_values.length ? '<p class="plan-warning">Unrecognised values: ' + esc(check.unrecognised_values.join(', ')) + '</p>' : ''}<p>Blank remarks, blank statuses and unrecognised values are warnings. Accepting replaces the previous plan and rebuilds the view.</p>`, 'Accept action plan', async () => {
-        const meta = await post('runs/' + id + '/action-plan/accept', {token:check.token});
+      reviewPlan(id, file.name, check);
+    }, {ready: () => !!$('#returnedPlan')?.files.length, runId: id});
+    $('#returnedPlan').onchange = sync;
+  }
+  /** Review one check token. Decisions live only with this token; a new check starts empty. */
+  function reviewPlan(id, filename, check) {
+    const review = new FSNEPlanReview.PlanReview(check);
+    let controller = null;
+    const sync = cycleDialog('Review returned plan', '', 'Accept reviewed plan', async () => {
+      try {
+        // Accept rebuilds the run's view; allow the server's full rebuild time.
+        const meta = await api('runs/' + id + '/action-plan/accept', {method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify(review.payload()), signal: AbortSignal.timeout(65 * 60 * 1000)});
         await cycleDone(meta, id + ' · Action plan view (not settled)');
-      });
-    });
+      } catch (e) {
+        if (FSNEPlanReview.failureAdvice(e.message).kind) review.expire();
+        const key = FSNEPlanReview.errorBatch(e.message, review);
+        if (key && review.reveal(key)) controller.draw();
+        else controller.summary();
+        throw e;
+      }
+    }, {ready: () => review.ready(), runId: id, review: true,
+      closeWarning: () => review.decisions.size && !review.expired ? 'Close this review? Your classification decisions for this check will be discarded.' : ''});
+    controller = FSNEPlanReview.mountReview($('#planBody'), review, {filename, onChange: sync, announce: text => {$('#appNotice').textContent = text;}});
+    sync();
   }
   async function settleMonth(id) {
     try {
       const check = await api('runs/' + id + '/settlement-check');
-      cycleDialog('Settle month', `<p><b>${esc(check.month)}</b> · ${f(check.batches)} batches · ${f(check.without_status)} without a status.</p><p>This publishes the frozen snapshot to history and archives other runs for this month.</p>${check.without_plan ? '<p class="plan-warning"><b>No action plan has been uploaded.</b> The final file will contain carried-over statuses.</p><label class="plan-confirmation"><input id="settleWithoutPlan" type="checkbox">I confirm settlement without a returned plan, using carried-over statuses.</label>' : ''}`, check.without_plan ? 'Settle without a plan' : 'Confirm settlement', async () => {
-        if (check.without_plan && !$('#settleWithoutPlan').checked) throw new Error('Confirm settlement without a returned plan.');
+      const blocked = Number(check.conflicts || 0) > 0;
+      const sync = cycleDialog('Settle month', FSNEPlanReview.settlementMarkup(check) + (check.without_plan && !blocked ? '<p class="plan-warning"><b>No action plan has been uploaded.</b> The final file will contain carried-over statuses.</p><label class="plan-confirmation"><input id="settleWithoutPlan" type="checkbox">I confirm settlement without a returned plan, using carried-over statuses.</label>' : ''), check.without_plan ? 'Settle without a plan' : 'Confirm settlement', async () => {
         const meta = await post('runs/' + id + '/settle', {confirm:true, snapshot:check.snapshot, confirm_without_plan:check.without_plan});
         await cycleDone(meta, id + ' · Final view');
-      });
-      if (check.without_plan) {
-        $('#planConfirm').disabled = true;
-        $('#settleWithoutPlan').onchange = e => $('#planConfirm').disabled = !e.target.checked;
-      }
+      }, {ready: () => !blocked && (!check.without_plan || !!$('#settleWithoutPlan')?.checked), runId: id});
+      if (check.without_plan && !blocked) $('#settleWithoutPlan').onchange = sync;
     } catch (e) {error(e.message);}
   }
   function reopenMonth(id) {

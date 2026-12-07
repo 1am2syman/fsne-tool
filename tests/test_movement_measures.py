@@ -15,7 +15,7 @@ from ui.filter_data import enrich_payload
 from ui.global_filter_data import project
 from ui.not_actionables_data import COLS
 from ui.payload_codec import pack_payload, unpack_payload
-from ui.rescue_data import CURRENT_COLS
+from ui.rescue_data import CURRENT_COLS, OUTCOME_METHOD
 from ui.wire_cache import write_wire_cache
 
 
@@ -44,6 +44,12 @@ def facts():
     return lm, cm, payload
 
 
+def validated_good(frame):
+    is_good = pl.col('mitigation_status').str.strip_chars().str.to_lowercase().str.ends_with('good stock')
+    return frame.with_columns(pl.when(is_good).then(0.).otherwise(pl.col(column)).alias(column)
+                              for column in ('exposure_bdt', 'exposure_kl', 'lnd_fc_bdt', 'lnd_fc_kl'))
+
+
 def selected(measure, material):
     row = next(row for row in measure['facets'] if row['material'] == material)
     return next(cell for cell in row['m'][0] if cell is not None)
@@ -55,10 +61,12 @@ def test_snapshot_membership_and_independent_saved_units():
     result = enrich_payload(original, [lm, cm], cm)
     assert original == before
     series = result['SERIES']
-    assert series['measure_version'] == 2
+    assert series['measure_version'] == 3
     assert set(series['measures']) == {'good_stock', 'exposure', 'lnd'}
     good = series['measures']['good_stock']
     assert good['available']
+    assert good['facets'] == []
+    good = enrich_payload(original, [validated_good(lm), validated_good(cm)], cm)['SERIES']['measures']['good_stock']
     assert {row['mitigation'] for row in good['facets']} == {'Good stock'}
     enter, leave, stay = (selected(good, material) for material in ('1', '2', '3'))
     assert (enter['lm'], enter['o'], enter['n'], enter['r']) == (0, 0, 100, 0)
@@ -71,7 +79,16 @@ def test_snapshot_membership_and_independent_saved_units():
     assert (lnd['lm'], lnd['o'], lnd['r'], lnd['kl']['r']) == (40, 30, 10, 1)
     assert result['STATUS'] == original['STATUS'] and result['MEASURES'] == original['MEASURES']
     assert unpack_payload(pack_payload(result)) == result
-    assert json.loads(json.dumps(result, allow_nan=False))['SERIES']['measure_version'] == 2
+    assert json.loads(json.dumps(result, allow_nan=False))['SERIES']['measure_version'] == 3
+
+
+def test_partial_saved_units_report_missing_rows_without_discarding_known_values():
+    lm, cm, payload = facts()
+    cm = cm.with_columns(pl.Series('exposure_kl', [None, 3., float('nan')]))
+    exposure = enrich_payload(payload, [lm, cm], cm)['SERIES']['measures']['exposure']
+    assert exposure['missing_rows'] == {'bdt': 0, 'kl': 2}
+    assert selected(exposure, '1')['o'] == 50
+    assert selected(exposure, '2')['kl']['n'] == 1
 
 
 def test_missing_saved_columns_are_unavailable_not_zero():
@@ -87,7 +104,8 @@ def test_missing_saved_columns_are_unavailable_not_zero():
 def test_good_stock_requires_saved_kl_in_active_window(missing_snapshot):
     column = 'total_closing_stock_kl'
     lm, cm, payload = facts()
-    plan = {'rescue': {'filter_trend': [{'saved': 'trend'}], 'filter_outcomes': [{'saved': 'outcomes'}]}}
+    lm, cm = validated_good(lm), validated_good(cm)
+    plan = {'rescue': {'outcome_method': OUTCOME_METHOD, 'filter_trend': [], 'filter_outcomes': []}}
     payload['ACTIONPLANS'] = copy.deepcopy(plan)
     old = lm.with_columns(pl.lit(date(2026, 7, 31)).alias('report_date'))
     history = [old.drop(column) if missing_snapshot == 'outside' else old,
@@ -173,7 +191,7 @@ def test_global_scope_filters_all_measure_facets():
     scoped = project(data, {'town': {'mode': 'include', 'values': ['North']}}, cm)
     for measure in scoped['SERIES']['measures'].values():
         assert all(row['town'] == 'North' for row in measure['facets'])
-    assert {r['town'] for r in data['SERIES']['measures']['good_stock']['facets']} == {'North', 'South'}
+    assert {r['town'] for r in data['SERIES']['measures']['exposure']['facets']} == {'North', 'South'}
 
 
 @pytest.mark.parametrize('missing', ['lnd_fc_bdt', 'lnd_fc_kl'])
@@ -215,9 +233,12 @@ def test_old_valid_wire_upgrades_private_snapshots_once(tmp_path, missing):
         connection.close()
         assert read.call_count == 1
     upgraded = json.loads(path.read_text())
-    assert upgraded['SERIES']['measure_version'] == 2
+    assert upgraded['SERIES']['measure_version'] == 3
     assert upgraded['SERIES']['measures']['lnd']['available'] is False
     assert missing in upgraded['SERIES']['measures']['lnd']['reason']
-    assert upgraded['ACTIONPLANS'] == plan
+    page = upgraded['ACTIONPLANS']['rescue']
+    assert page['rows'] == plan['rescue']['rows']
+    assert page['outcomes_unavailable']
+    assert page['trend'] == []
     assert selected(upgraded['SERIES']['measures']['exposure'], '1')['lm'] == 70
     assert all(p.read_bytes() == content for p, content in frozen.items())

@@ -8,7 +8,7 @@ the canonical format so ui/rerender.py and legacy upgrades round-trip cleanly.
 
 from __future__ import annotations
 
-_STATUS_FACET_KEYS = frozenset(("town", "brand", "parent", "pdesc", "category", "material", "m", "m_kl"))
+_STATUS_FACET_KEYS = frozenset(("town", "brand", "parent", "pdesc", "category", "material", "m", "m_kl", "coverage"))
 _SERIES_FACET_KEYS = frozenset(("brand", "parent", "mitigation", "pdesc", "town", "material", "m"))
 _SERIES_CELL_KEYS = frozenset(("lm", "o", "n", "r", "rem", "kl"))
 _SERIES_KL_KEYS = frozenset(("lm", "o", "n", "r"))
@@ -36,15 +36,14 @@ def _clean_nested(obj):
 
 def _brand_risk_from_tree(tree: dict, n_months: int) -> dict[str, list]:
     """Precompute per-brand monthly [exposure, lnd] totals for Overview."""
-    out: dict[str, list] = {}
+    out: dict[str, list[list[float] | None]] = {}
     for town in tree.get("kids") or ():
         for brand in town.get("kids") or ():
             name = brand["name"]
-            arr = out.get(name)
-            if arr is None:
-                arr = [None] * n_months
-                out[name] = arr
-            bm = brand.get("m") or ()
+            if name not in out:
+                out[name] = [None] * n_months
+            arr = out[name]
+            bm: list[list[list[float]] | None] = brand.get('m') or []
             for i, cells in enumerate(bm):
                 if cells is None:
                     continue
@@ -72,20 +71,20 @@ def _pack_status_series(ser: list, n_groups: int, out: list) -> None:
         vals = []
         for g in range(n_groups):
             c = gm[g]
-            s, e, l = c[0], c[1], c[2]
-            if s == 0 and e == 0 and l == 0:
+            s, e, loss = c[0], c[1], c[2]
+            if s == 0 and e == 0 and loss == 0:
                 code = 0
-            elif e == 0 and l == 0:
+            elif e == 0 and loss == 0:
                 code = 1
                 vals.append(_num(s))
-            elif e == s and l == 0:
+            elif e == s and loss == 0:
                 code = 2
                 vals.append(_num(s))
             else:
                 code = 3
                 vals.append(_num(s))
                 vals.append(_num(e))
-                vals.append(_num(l))
+                vals.append(_num(loss))
             g_code |= code << (g * 2)
         out.append(g_code)
         if vals:
@@ -167,6 +166,8 @@ def pack_status(status: dict) -> dict:
     }
     packed["dict"] = dicts
     packed["f"] = f_rows
+    if any('coverage' in row for row in facets):
+        packed['facet_coverage'] = [_clean_nested(row.get('coverage')) for row in facets]
     packed["bdt"] = bdt
     packed["kl"] = kl
     return packed
@@ -286,12 +287,15 @@ def unpack_status(status: dict) -> dict:
         }
         if mi >= 0:
             row["material"] = m_arr[mi]
+        facet_coverage = status.get('facet_coverage')
+        if facet_coverage is not None and facet_coverage[idx] is not None:
+            row['coverage'] = facet_coverage[idx]
         facets.append(row)
 
     out = {
         k: v
         for k, v in status.items()
-        if k not in ("_v", "dict", "f", "bdt", "kl", "total", "total_kl")
+        if k not in ("_v", "dict", "f", "bdt", "kl", "total", "total_kl", "facet_coverage")
     }
     out["total"] = _rebuild_status_tree(
         facets, "m", status["total"]["m"], n_months, n_groups, status["total"].get("name", "All towns")
@@ -468,6 +472,7 @@ def pack_series(series: dict) -> dict:
                 rc = _r_code(lm, o, r)
                 fl = (1 if lm is not None else 0) | (2 if o is not None else 0) | (4 if n is not None else 0) | (rc << 3)
                 ckl = c.get("kl")
+                klm = ko = kn = kr = None
                 kl_rc = 0
                 if ckl is not None:
                     klm, ko, kn, kr = ckl.get("lm"), ckl.get("o"), ckl.get("n"), ckl.get("r")
@@ -570,6 +575,8 @@ def unpack_series(series: dict) -> dict:
                 elif rc == 1:
                     r = lm
                 elif rc == 2:
+                    if lm is None or o is None:
+                        raise ValueError('Packed movement reduction lacks opening or carried amount')
                     r = lm - o
                 else:
                     r = fcells[pos]
@@ -591,6 +598,8 @@ def unpack_series(series: dict) -> dict:
                     elif kl_rc == 1:
                         kr = klm
                     elif kl_rc == 2:
+                        if klm is None or ko is None:
+                            raise ValueError('Packed volume reduction lacks opening or carried amount')
                         kr = klm - ko
                     else:
                         kr = fcells[pos]

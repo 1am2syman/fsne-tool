@@ -18,7 +18,7 @@ from src.movement import normalise
 from tests.test_evolution import history_rows, opening
 from tests.test_filter_data import running_server
 from ui.filter_data import enrich_payload
-from ui.global_filter_data import project
+from ui.global_filter_data import _cohorts, project
 from ui.movement_data import payload as movement_payload
 from ui.status_data import payload as status_payload
 from ui.status_data import with_categories
@@ -108,6 +108,63 @@ def test_intersection_exclusion_and_empty_scope_keep_calendar_and_zero_totals(da
     assert empty['ACTIONPLANS']['rescue']['trend'][0]['batches'] == 0
     assert len(empty['NOTACTIONABLES']['months']) == 3
     assert project(payload, {}, current) is payload
+
+
+def test_scoped_coverage_excludes_national_conflicts_and_keeps_empty_months(dashboard):
+    payload, current, _ = dashboard
+    # Synthetic diagnostics are independent of display amounts: a missing value
+    # must not be manufactured from the known amount in the other unit.
+    payload['STATUS']['reporting_schema'] = 2
+    slots = len(payload['STATUS']['labels'])
+    for facet in payload['STATUS']['facets']:
+        chosen = facet['material'] == '1002'
+        facet['coverage'] = [{
+            'rows': 1, 'conflict_rows': int(not chosen), 'unclassified_rows': 0,
+            'unknown_status_rows': 0, 'incomplete_input_rows': int(chosen),
+            'units': {unit: {'known_rows': int(unit == 'kl'), 'missing_rows': int(unit == 'bdt'),
+                             'known_total': 2 if unit == 'kl' else 0,
+                             'conflict_known_total': 0, 'unclassified_known_total': 0}
+                      for unit in ('bdt', 'kl')},
+        } for _ in range(slots)]
+    before = copy.deepcopy(payload)
+    result = project(payload, {'material': rule('include', '1002')}, current)
+    assert payload == before
+    expected_rows = sum(r['material'] == '1002' for r in payload['STATUS']['facets'])
+    for month in result['STATUS']['coverage']:
+        assert month['rows'] == expected_rows
+        assert month['conflict_rows'] == 0
+        assert month['incomplete_input_rows'] == expected_rows
+        assert month['units']['bdt']['missing_rows'] == expected_rows
+        assert month['units']['kl']['known_total'] == 2 * expected_rows
+    empty = project(payload, {'material': rule('include')}, current)
+    assert all(m['rows'] == m['units']['bdt']['missing_rows'] == 0 for m in empty['STATUS']['coverage'])
+    payload['STATUS']['total']['m'][0] = None
+    assert project(payload, {'material': rule('include')}, current)['STATUS']['coverage'][0] is None
+    assert payload['STATUS']['facets'] == before['STATUS']['facets']
+
+
+def test_planned_subset_aggregation_does_not_turn_missing_amounts_into_zero():
+    def observation(planned_rows, amount):
+        return {'c': 'Sales push', 'n': 1,
+                'lm': {'bdt': None, 'kl': 2.}, 'cm': {'bdt': None, 'kl': 1.},
+                'planned': {'rows': planned_rows,
+                            'lm': {'bdt': amount, 'kl': planned_rows * 2.},
+                            'cm': {'bdt': amount, 'kl': planned_rows * 1.},
+                            'increase': {'bdt': amount, 'kl': 0.}},
+                'coverage': {'rows': 1, 'planned_rows': planned_rows,
+                             'planned_lm_missing': {'bdt': planned_rows, 'kl': 0}}}
+    for observations in ([observation(0, 0.), observation(1, None)],
+                         [observation(1, None), observation(0, 0.)]):
+        result = _cohorts(observations, ('c',), 'n')[0]
+        assert result['planned']['rows'] == 1
+        assert result['planned']['lm']['bdt'] is None
+        assert result['planned']['cm']['bdt'] is None
+        assert result['planned']['lm']['kl'] == 2.
+        assert result['coverage']['planned_lm_missing']['bdt'] == 1
+        assert result['lm']['bdt'] is None
+    empty = _cohorts([observation(0, 0.)], ('c',), 'n')[0]
+    assert empty['planned']['rows'] == 0
+    assert empty['planned']['lm']['bdt'] == 0.
 
 
 def test_validation_catalog_and_global_local_intersection(dashboard):

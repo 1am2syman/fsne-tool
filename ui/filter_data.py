@@ -8,12 +8,12 @@ from pathlib import Path
 
 import polars as pl
 
+from src.classification import report_category
 from src.movement import (
     BRAND,
     KEY,
     PARENT,
     RSL,
-    batch_key,
     normalise,
     transform_parent_series,
     transform_series,
@@ -21,11 +21,17 @@ from src.movement import (
 from src.movement import (
     monthly as movement_monthly,
 )
-from src.rescue import PAGES, _cohorts, category, monthly, saved_report
-from src.stock_categories import category as stock_category
+from src.rescue import (
+    PAGES,
+    _cohorts,
+    category,
+    monthly,
+    outcome_aggregations,
+    saved_report,
+)
 from ui.movement_data import METHOD, SCOPE
 from ui.movement_data import payload as movement_payload
-from ui.rescue_data import shelf_life_facts
+from ui.rescue_data import OUTCOME_METHOD, outcome_values, shelf_life_facts
 
 _FIELDS = {'lm': 'lm_stock_bdt', 'o': 'cm_no_new_bdt', 'n': 'cm_new_bdt', 'r': 'reduced_bdt'}
 
@@ -47,19 +53,13 @@ def _materials(current: pl.DataFrame) -> dict:
 
 
 def _action_plan_filters(pages: dict, raw_history: Sequence[pl.DataFrame]) -> dict:
-    """Attach each cohort to its LM dimensions without changing cohort matching.
+    """Attach allocated exact LM row contributions to their own LM dimensions.
 
-    A movement key can have multiple exact batch rows. Use the largest LM LND
-    row for its dimensions, matching the plan selection inside rescue._cohorts;
-    never join cohort values to every batch and multiply the frozen measures.
+    Physical matching/allocation happens before filtering. Filtering a planned
+    member can therefore never pull in an unplanned member's opening amount.
     """
     saved = pl.concat([saved_report(frame) for frame in raw_history], how='vertical_relaxed')
-    dimensions = pl.concat([
-        normalise(frame).with_columns(
-            frame['lnd_fc_kl'].cast(pl.Float64, strict=False).fill_null(0.0).alias('_lnd'),
-        ) for frame in raw_history
-    ], how='vertical_relaxed').with_columns(
-        batch_key(),
+    dimensions = pl.concat([normalise(frame) for frame in raw_history], how='vertical_relaxed').with_columns(
         pl.col(BRAND).alias('brand'),
         pl.coalesce(pl.col(PARENT).replace('', None), 'material_code').fill_null('').alias('parent'),
     )
@@ -76,15 +76,16 @@ def _action_plan_filters(pages: dict, raw_history: Sequence[pl.DataFrame]) -> di
             ('filter_trend', (page.band,), None),
             ('filter_outcomes', page.outcome_bands, 'c'),
         ]:
-            lm = (dimensions.filter(pl.col(RSL).is_in(bands) & (pl.col('_lnd') > 0))
-                  .sort('_lnd', descending=True).group_by('_i', KEY)
-                  .agg(pl.col('brand', 'parent', 'town', 'material_code').first()))
+            lm = dimensions.select('_i', 'batch_index', 'brand', 'parent', 'town', 'material_code',
+                                   pl.lit(True).alias('_dimensioned'))
             cohorts = _cohorts(saved, bands).with_columns(category()).join(
-                lm, on=['_i', KEY], how='left', validate='1:1',
+                lm, on=['_i', 'batch_index'], how='left', validate='1:1',
             )
+            if cohorts['_dimensioned'].null_count():
+                raise ValueError('Action plan cohort rows must resolve to their own LM dimensions')
             by = ['brand', 'parent', 'town', 'material_code', 'cm_date'] + (['category'] if category_field else [])
             grouped = cohorts.group_by(by).agg(
-                pl.col('lm_bdt', 'lm_kl', 'cm_bdt', 'cm_kl').sum(), pl.len().alias('n'),
+                *outcome_aggregations(), pl.col(KEY).unique().sort().alias('batch_keys'),
             ).sort(by)
             records = []
             for row in grouped.iter_rows(named=True):
@@ -92,16 +93,16 @@ def _action_plan_filters(pages: dict, raw_history: Sequence[pl.DataFrame]) -> di
                 record['material'] = row['material_code']
                 record.update({
                     'date': row['cm_date'].isoformat(),
-                    'lm': {'bdt': row['lm_bdt'], 'kl': row['lm_kl']},
-                    'cm': {'bdt': row['cm_bdt'], 'kl': row['cm_kl']},
+                    'batch_keys': row['batch_keys'],
+                    **outcome_values(row),
                 })
                 if category_field:
-                    record.update(c=row['category'], n=row['n'])
+                    record.update(c=row['category'], n=row['batches'])
                 else:
-                    record.update(m=row['cm_date'].strftime('%b'), batches=row['n'])
+                    record.update(m=row['cm_date'].strftime('%b'), batches=row['batches'])
                 records.append(record)
             filters[field] = records
-        result[key] = {**original, **filters}
+        result[key] = {**original, 'outcome_method': dict(OUTCOME_METHOD), **filters}
     return result
 
 
@@ -109,7 +110,7 @@ def _movement_facets(history: pl.DataFrame, series: dict, descriptions: dict,
                      columns: tuple[str, str], *, good: bool = False, measure: bool = False) -> list[dict]:
     """Project saved measures with the same batch matching and calendar as movement."""
     if good:
-        is_good = stock_category(pl.col('status')) == 'Good stock'
+        is_good = pl.col('category') == 'Good stock'
         history = history.with_columns(
             *[pl.when(is_good).then(pl.col(c)).otherwise(0.0).alias(c) for c in columns],
             pl.when(is_good).then(pl.col('remarks')).otherwise(None).alias('remarks'),
@@ -118,6 +119,7 @@ def _movement_facets(history: pl.DataFrame, series: dict, descriptions: dict,
     else:
         history = history.with_columns(pl.col('status').fill_null('').alias('mitigation'))
     if measure:
+        history = history.with_columns(pl.when(pl.col(c).is_finite()).then(pl.col(c)).alias(c) for c in columns)
         has_value = pl.any_horizontal(*[pl.col(c).fill_null(0) > 0 for c in columns])
         history = history.with_columns(pl.when(has_value).then(pl.col('remarks')).otherwise(None).alias('remarks'))
     keys = (BRAND, PARENT, 'town', 'mitigation', 'material_code', RSL)
@@ -169,7 +171,8 @@ def enrich_payload(payload: dict, raw_history: Sequence[pl.DataFrame], current: 
     run's input shelf-life export when available. Input payloads are not mutated.
     """
     series = payload['SERIES']
-    normalized = [normalise(frame) for frame in raw_history]
+    normalized = [normalise(frame).with_columns(frame.select(report_category(frame))['category'])
+                  for frame in raw_history]
     history = pl.concat(normalized, how='vertical_relaxed')
     history = history.with_columns(
         pl.coalesce(pl.col(PARENT).replace('', None), 'material_code').fill_null('').alias(PARENT),
@@ -184,27 +187,37 @@ def enrich_payload(payload: dict, raw_history: Sequence[pl.DataFrame], current: 
     facets = _movement_facets(history, series, descriptions, stock_columns)
     measures = {}
     dates = movement_monthly(history)['report_date'].drop_nulls().unique().sort().to_list()[-(len(series['labels']) + 1):]
+    window = history.filter(pl.col('report_date').is_in(dates))
     active = [raw for raw, frame in zip(raw_history, normalized, strict=True)
               if frame['report_date'].is_in(dates).any()]
     for name, columns in (('good_stock', stock_columns),
                           ('exposure', ('exposure_bdt', 'exposure_kl')),
                           ('lnd', ('lnd_fc_bdt', 'lnd_fc_kl'))):
         missing = sorted({column for frame in active for column in columns if column not in frame.columns})
-        measures[name] = ({'available': False, 'reason': 'Missing saved columns: ' + ', '.join(missing), 'facets': []}
-                          if missing else {'available': True, 'facets': _movement_facets(
-                              history, series, descriptions, columns, good=name == 'good_stock', measure=True)})
+        if missing:
+            measures[name] = {'available': False, 'reason': 'Missing saved columns: ' + ', '.join(missing), 'facets': []}
+            continue
+        good = name == 'good_stock'
+        scope = window.filter(pl.col('category') == 'Good stock') if good else window
+        missing_rows = {unit: scope.filter(~pl.col(column).is_finite().fill_null(False)).height
+                        for unit, column in zip(('bdt', 'kl'), columns, strict=True)}
+        measures[name] = {'available': True, 'missing_rows': missing_rows,
+                          'facets': _movement_facets(history, series, descriptions, columns, good=good, measure=True)}
     regions, _ = shelf_life_facts(data_dir)
     region_map = {r['Town']: r['Region Name'] for r in regions.iter_rows(named=True)} if regions is not None else {}
-    result = {**payload, 'SERIES': {**series, 'facets': facets, 'measure_version': 2, 'measures': measures,
+    result = {**payload, 'SERIES': {**series, 'facets': facets, 'measure_version': 3, 'measures': measures,
                                   'materials': materials, 'regions': region_map, 'global_filter_version': 1}}
     pages = payload.get('ACTIONPLANS', {})
     pending = {key: page for key, page in pages.items()
-               if key in PAGES and not {'filter_trend', 'filter_outcomes'} <= page.keys()}
+               if key in PAGES and not page.get('outcomes_unavailable')
+               and (page.get('outcome_method') != OUTCOME_METHOD
+                    or not {'filter_trend', 'filter_outcomes'} <= page.keys())}
     if pending:
         missing = sorted({column for frame in raw_history for column in ('lnd_fc_bdt', 'lnd_fc_kl')
                           if column not in frame.columns})
         if missing:
-            raise ValueError('Cannot upgrade legacy action-plan filters: missing saved columns: ' + ', '.join(missing))
-        computed = _action_plan_filters(pending, raw_history)
-        result['ACTIONPLANS'] = {**pages, **{key: {**computed[key], **page} for key, page in pending.items()}}
+            if any(not {'filter_trend', 'filter_outcomes'} <= page.keys() for page in pending.values()):
+                raise ValueError('Cannot upgrade legacy action-plan filters: missing saved columns: ' + ', '.join(missing))
+        else:
+            result['ACTIONPLANS'] = {**pages, **_action_plan_filters(pending, raw_history)}
     return result

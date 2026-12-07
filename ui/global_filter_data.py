@@ -82,16 +82,70 @@ def _status(rows: list[dict], calendar: list, groups: int, field: str) -> dict:
     return root
 
 
+def _coverage(rows: list[dict], calendar: list) -> list:
+    """Sum disjoint facet diagnostics over the selected population and calendar."""
+    result = []
+    for i, month in enumerate(calendar):
+        if month is None:
+            result.append(None)
+            continue
+        total = {'rows': 0, 'conflict_rows': 0, 'unclassified_rows': 0,
+                 'units': {unit: dict.fromkeys(('known_rows', 'missing_rows', 'known_total',
+                                                'conflict_known_total', 'unclassified_known_total'), 0)
+                           for unit in ('bdt', 'kl')}}
+        for row in rows:
+            values = row.get('coverage', [])
+            item = values[i] if i < len(values) else None
+            if item is None:
+                continue
+            for name, value in item.items():
+                if name != 'units':
+                    total[name] = total.get(name, 0) + value
+            for unit, fields in item.get('units', {}).items():
+                for name, value in fields.items():
+                    total['units'][unit][name] += value
+        result.append(total)
+    return result
+
+
+def _add_outcome(target: dict, source: dict) -> None:
+    """Add known observations recursively; unavailable amounts stay unavailable."""
+    for name, value in source.items():
+        if isinstance(value, dict):
+            _add_outcome(target.setdefault(name, {}), value)
+        elif value is None:
+            target.setdefault(name, None)
+        else:
+            target[name] = (target.get(name) or 0) + value
+
+
+def _empty_outcome(source: dict) -> dict:
+    return {name: _empty_outcome(value) if isinstance(value, dict) else 0
+            for name, value in source.items()}
+
+
 def _cohorts(rows: list[dict], keys: tuple[str, ...], count: str) -> list[dict]:
     grouped = {}
+    batch_keys = defaultdict(set)
     for row in rows:
         key = tuple(row[k] for k in keys)
-        dest = grouped.setdefault(key, {**{k: row[k] for k in keys}, count: 0,
-                                       'lm': {'bdt': 0., 'kl': 0.}, 'cm': {'bdt': 0., 'kl': 0.}})
-        dest[count] += row[count]
-        for side in ('lm', 'cm'):
-            for unit in ('bdt', 'kl'):
-                dest[side][unit] += row[side][unit]
+        dest = grouped.setdefault(key, {**{k: row[k] for k in keys}, count: 0})
+        if 'batch_keys' in row:
+            batch_keys[key].update((row['date'], batch) for batch in row['batch_keys'])
+        else:
+            dest[count] += row[count]
+        for field in ('lm', 'cm', 'coverage'):
+            if field in row:
+                _add_outcome(dest.setdefault(field, {}), row[field])
+        if 'planned' in row:
+            planned = dest.setdefault('planned', {'rows': 0})
+            if row['planned']['rows']:
+                _add_outcome(planned, row['planned'])
+    for key, dest in grouped.items():
+        dest[count] += len(batch_keys[key])
+        if 'planned' in dest and not dest['planned']['rows']:
+            dest['planned'] = {'rows': 0, **{side: {'bdt': 0., 'kl': 0.}
+                                          for side in ('lm', 'cm', 'increase')}}
     return list(grouped.values())
 
 
@@ -116,6 +170,8 @@ def project(payload: dict, rules: dict, current: pl.DataFrame) -> dict:
     status['facets'] = [r for r in status['facets'] if matches(r, rules)]
     for key, field in (('total', 'm'), ('total_kl', 'm_kl')):
         status[key] = _status(status['facets'], payload['STATUS'][key]['m'], len(status['groups']), field)
+    if status.get('reporting_schema') == 2:
+        status['coverage'] = _coverage(status['facets'], payload['STATUS']['total']['m'])
 
     # DOH keeps the original distinct town-parent demand; only its stock cohort narrows.
     stock = defaultdict(lambda: defaultdict(float))
@@ -134,13 +190,18 @@ def project(payload: dict, rules: dict, current: pl.DataFrame) -> dict:
     for page in data.get('ACTIONPLANS', {}).values():
         cols = page['cols']
         page['rows'] = [r for r in page['rows'] if matches(dict(zip(cols, r, strict=True)), rules)]
-        page['cases_missing'] = sum(r[cols.index('cs')] is None for r in page['rows'])
+        if 'cs' in cols:
+            page['cases_missing'] = sum(r[cols.index('cs')] is None for r in page['rows'])
+        if page.get('outcomes_unavailable'):
+            continue
         for field in ('filter_trend', 'filter_outcomes'):
             page[field] = [r for r in page.get(field, []) if matches(r, rules)]
         # Retain the original dates/window even if the selected scope has no cohort.
         trend = {r['date']: r for r in _cohorts(page['filter_trend'], ('date', 'm'), 'batches')}
-        page['trend'] = [trend.get(r['date'], {**r, 'batches': 0, 'lm': {'bdt': 0., 'kl': 0.},
-                                              'cm': {'bdt': 0., 'kl': 0.}}) for r in page['trend']]
+        page['trend'] = [trend.get(r['date'], {
+            **r, 'batches': 0,
+            **{field: _empty_outcome(r[field]) for field in ('lm', 'cm', 'planned', 'coverage') if field in r},
+        }) for r in page['trend']]
         # The outcome window is the latest three actual cohort months, not the selected subset's months.
         all_dates = sorted({r['date'] for r in payload['ACTIONPLANS'][page['page']['key']]['filter_outcomes']})[-3:]
         selected = [r for r in page['filter_outcomes'] if r['date'] in all_dates]

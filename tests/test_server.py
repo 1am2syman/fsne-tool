@@ -413,9 +413,10 @@ class ServerTests(unittest.TestCase):
         self.store.update(run["id"], status="ok", report_date="2026-08-30")
         before = (folder / "meta.json").read_bytes()
 
-        def cancelled_export(frame, report_date, target, history, entries):
+        def cancelled_export(frame, report_date, target, history, entries, **kwargs):
             target.write_bytes(b"partial")
             self.store.lifecycle.request_stop(confirm_active=True)
+            return frame
 
         with (self.store.operation("export", run_id=run["id"]),
               patch("server.runs.write_action_plan", side_effect=cancelled_export),
@@ -472,7 +473,7 @@ class ServerTests(unittest.TestCase):
             self.store.lifecycle.request_stop(confirm_active=True)
             return {"cols": []}
 
-        with (patch("server.app.read_raw_reports", return_value=[]),
+        with (patch("server.app.read_raw_reports", return_value=[pl.DataFrame()]),
               patch("server.app.not_actionables_payload", side_effect=cancel_upgrade)):
             conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
             try:

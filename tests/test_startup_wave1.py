@@ -37,7 +37,13 @@ def _upgrade_ready_payload() -> dict:
     payload = _sample_payload(4)
     payload["SERIES"]["scope"] = MOVEMENT_SCOPE
     payload["SERIES"]["method"] = MOVEMENT_METHOD
+    from ui.rescue_data import OUTCOME_METHOD
+
     payload["SERIES"]["global_filter_version"] = 1
+    payload['SERIES']['measure_version'] = 3
+    payload['SERIES']['measures'] = {key: {'available': True, 'facets': []}
+                                     for key in ('good_stock', 'exposure', 'lnd')}
+    payload['STATUS']['reporting_schema'] = 2
     payload["NOTACTIONABLES"] = {"cols": list(NOT_ACTIONABLE_COLS), "groups": ["< 3M"], "months": []}
     payload["ACTIONPLANS"] = {
         "rescue": {
@@ -45,7 +51,8 @@ def _upgrade_ready_payload() -> dict:
             "cols": ["batch_index", *CURRENT_COLS],
             "rows": [],
             "filter_trend": [],
-            "filter_outcomes": {},
+            "filter_outcomes": [],
+            "outcome_method": OUTCOME_METHOD,
         }
     }
     return payload

@@ -6,9 +6,49 @@ from pathlib import Path
 import polars as pl
 
 from src.brand_status import METRICS, ORDER, aggregate, normalise
+from src.classification import annotate, coverage
 from src.io import date as parse_date
 from src.movement import read_raw_reports
 from src.stock_categories import CATEGORIES
+
+
+def finalize_snapshot(current: pl.DataFrame, history_dir: Path) -> pl.DataFrame:
+    """Finalize a new run's current snapshot once, after final inference.
+
+    Call only while the run is unpublished. Earlier saved months are untouched.
+    Exact identities must match; every final report fact wins, while all manual
+    planning/provenance columns absent from inference stay on the snapshot.
+    """
+    target = history_dir / 'snapshot.parquet'
+    saved = pl.read_parquet(target)
+    if (current['batch_index'].n_unique() != current.height
+            or saved['batch_index'].n_unique() != saved.height
+            or set(current['batch_index']) != set(saved['batch_index'])):
+        raise ValueError('Final snapshot batch identities differ from final report')
+    current = current.with_columns(parse_date('report_date'))
+    if 'Expiry Date' in current.columns:
+        current = current.with_columns(parse_date('Expiry Date'))
+    dates = saved.select(parse_date('report_date'))['report_date'].unique().to_list()
+    if len(dates) != 1 or current['report_date'].unique().to_list() != dates:
+        raise ValueError('Final snapshot date differs from final report')
+    manual = [c for c in saved.columns if c not in current.columns
+              or c in {'mitigation_status', 'action_plan', 'mitigation_status_category', 'action_plan_remarks', 'original_status'}
+              or c.startswith(('planning_', 'lm_'))]
+    facts = current.drop([c for c in manual if c in current.columns])
+    finalized = annotate(facts.join(saved.select('batch_index', *manual), on='batch_index', validate='1:1'))
+    # Stage both files fully before replacing. Readers prefer Parquet, which is
+    # replaced last, so an earlier failure leaves the read snapshot unchanged.
+    staged_excel = history_dir / 'snapshot.xlsx.finalizing'
+    staged_parquet = history_dir / 'snapshot.parquet.finalizing'
+    try:
+        finalized.write_excel(staged_excel, worksheet='Sheet1', float_precision=15)
+        finalized.write_parquet(staged_parquet)
+        staged_excel.replace(history_dir / 'snapshot.xlsx')
+        staged_parquet.replace(target)
+    finally:
+        staged_excel.unlink(missing_ok=True)
+        staged_parquet.unlink(missing_ok=True)
+    return finalized
 
 
 def payload(rows: pl.DataFrame, months: list) -> dict:
@@ -48,71 +88,39 @@ def payload(rows: pl.DataFrame, months: list) -> dict:
 
 
 def build_payload(history_dir: Path, months: list, current: pl.DataFrame | None = None) -> dict:
+    """Status payload from accepted saved snapshots; ``current`` is ignored."""
     frames = read_raw_reports(history_dir)
     if not frames:
         raise FileNotFoundError(f'No saved reports in {history_dir}')
-    def facts(unit):
-        saved = pl.concat([normalise(f, unit) for f in frames])
-        if current is None:
-            return saved
-        latest = normalise(current, unit)
-        if latest['date'].n_unique() != 1:
-            raise ValueError('Current overlay must contain one snapshot')
-        return pl.concat([saved.filter(pl.col('date') != latest['date'][0]), latest])
-
-    data = payload(aggregate(facts('bdt')), months)
-    volume = payload(aggregate(facts('kl')), months)
-    if data['groups'] != volume['groups']:
-        raise ValueError('Value and volume RSL groups differ')
-    data['total_kl'] = volume['total']
-    return with_categories(data, frames, current=current)
+    return with_categories({'labels': [m.strftime('%b %Y') for m in months]}, frames, current=current)
 
 
 def _category_frames(history: Sequence[pl.DataFrame], current: pl.DataFrame | None) -> list[pl.DataFrame]:
-    if current is None:
-        return list(history)
-    overlay = current.with_columns(parse_date('report_date'))
-    if overlay['report_date'].n_unique() != 1:
-        raise ValueError('Category overlay must contain one snapshot')
-    snapshot = overlay['report_date'][0]
-    measures = ['exposure_kl', 'lnd_fc_kl']
-    updated = []
-    for frame in history:
-        frame = frame.with_columns(parse_date('report_date'))
-        prior = frame.filter(pl.col('report_date') != snapshot)
-        latest = frame.filter(pl.col('report_date') == snapshot)
-        if latest.height:
-            if (latest['batch_index'].n_unique() != latest.height
-                    or overlay['batch_index'].n_unique() != overlay.height
-                    or set(latest['batch_index']) != set(overlay['batch_index'])):
-                raise ValueError('Category overlay batch identities differ from saved snapshot')
-            latest = latest.drop(measures).join(overlay.select('batch_index', *measures),
-                                               on='batch_index', how='left', validate='1:1')
-            price = (pl.col('total_closing_stock_bdt').cast(pl.Float64)
-                     / pl.col('total_closing_stock_kl').cast(pl.Float64))
-            latest = latest.with_columns(
-                (pl.col(name).cast(pl.Float64) * price).fill_nan(0).fill_null(0).alias(name.replace('_kl', '_bdt'))
-                for name in measures
-            )
-            frame = pl.concat([prior, latest], how='diagonal_relaxed')
-        updated.append(frame)
-    return updated
+    # The accepted snapshot is the canonical measure and label basis, including
+    # legacy runs whose inferred report was refreshed after snapshot creation.
+    # New runs finalize their snapshot explicitly before calling this reader.
+    return list(history)
 
 
 def with_categories(status: dict, history: Sequence[pl.DataFrame], *, current: pl.DataFrame | None = None) -> dict:
-    """Add category facts without changing existing report totals or frozen prices.
+    """Rebuild all totals and category facts on immutable accepted snapshot amounts.
 
-    Existing runs may have refreshed latest Exposure/LND measures. Read those
-    quantities from their own frozen report and value them at the saved batch's
-    price, retaining the private snapshot's accepted status. Earlier months are
-    used verbatim. No pipeline calculations or report writes occur here.
+    ``current`` remains accepted for legacy callers, but never overrides saved
+    measures. Units are independent: rounded KL cannot erase positive BDT.
     """
     frames = _category_frames(history, current)
     months = {datetime.strptime(label, '%b %Y').date(): i for i, label in enumerate(status['labels'])}
-    groups = {group: i for i, group in enumerate(status['groups'])}
+    month_dates = list(months)
+    facts = {unit: pl.concat([normalise(f, unit) for f in frames], how='vertical_relaxed') for unit in ('bdt', 'kl')}
+    totals = payload(aggregate(facts['bdt']), month_dates)
+    volume = payload(aggregate(facts['kl']), month_dates)
+    if totals['groups'] != volume['groups']:
+        raise ValueError('Value and volume RSL groups differ')
+    # Facet cells index the rebuilt groups, never a legacy payload's group list.
+    groups = {group: i for i, group in enumerate(totals['groups'])}
     facets = {}
     for unit in ('bdt', 'kl'):
-        rows = aggregate(pl.concat([normalise(frame, unit) for frame in frames], how='vertical_relaxed'), materials=True)
+        rows = aggregate(facts[unit], materials=True)
         for row in rows.iter_rows(named=True):
             i, g = months.get(row['month']), groups.get(row['rsl'])
             if i is None or g is None:
@@ -122,9 +130,32 @@ def with_categories(status: dict, history: Sequence[pl.DataFrame], *, current: p
                 'town': row['town'], 'brand': row['brand'], 'parent': row['parent'],
                 'pdesc': row['description'], 'category': row['category'], 'material': row['material'],
                 'm': [None] * len(months), 'm_kl': [None] * len(months),
+                'coverage': [None] * len(months),
             })
             field = 'm' if unit == 'bdt' else 'm_kl'
             if facet[field][i] is None:
                 facet[field][i] = [[0.0, 0.0, 0.0] for _ in groups]
             facet[field][i][g] = [row[metric] for metric in METRICS]
-    return {**status, 'categories': CATEGORIES, 'facets': list(facets.values())}
+            if facet['coverage'][i] is None:
+                facet['coverage'][i] = {'rows': 0, 'conflict_rows': 0, 'unclassified_rows': 0,
+                                        'unknown_status_rows': 0, 'incomplete_input_rows': 0, 'units': {}}
+            diagnostics = facet['coverage'][i]
+            if unit == 'bdt':
+                for name in ('rows', 'conflict_rows', 'unclassified_rows', 'unknown_status_rows', 'incomplete_input_rows'):
+                    diagnostics[name] += row[name]
+            counts = diagnostics['units'].setdefault(unit, dict.fromkeys(
+                ('known_rows', 'missing_rows', 'known_total', 'conflict_known_total', 'unclassified_known_total'), 0))
+            counts['known_rows'] += row['rows'] - row['missing_rows']
+            counts['missing_rows'] += row['missing_rows']
+            counts['known_total'] += row['exposure']
+            counts['conflict_known_total'] += row['conflict_known_total']
+            counts['unclassified_known_total'] += row['unclassified_known_total']
+    diagnostics = []
+    raw = pl.concat([f.with_columns(parse_date('report_date')) for f in frames], how='diagonal_relaxed')
+    for month in month_dates:
+        selected = raw.filter(pl.col('report_date').dt.truncate('1mo') == month)
+        selected = selected.filter(pl.col('report_date') == pl.col('report_date').max())
+        diagnostics.append(coverage(selected))
+    return {**status, **totals, 'total_kl': volume['total'], 'categories': CATEGORIES,
+            'facets': list(facets.values()), 'coverage': diagnostics, 'reporting_schema': 2,
+            'basis': 'Accepted saved snapshot; known BDT and KL summed independently'}

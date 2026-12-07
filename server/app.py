@@ -17,7 +17,7 @@ Every URL is relative to the page, so the app works under a path prefix such as
     GET    api/runs/<id>/notes        plans of all pages (each carries its "page") by brand / SKU / town + whether they can change
     POST   api/runs/<id>/notes        {"page": rescue|rebalance|loading-watch (default rescue), "scope", "brand", "material"?, "town"?, "categories", "remarks"}; empty removes
     PUT    api/runs/<id>/action-plan/check  returned workbook -> counts + acceptance token
-    POST   api/runs/<id>/action-plan/accept  {"token"} -> rebuild downstream view
+    POST   api/runs/<id>/action-plan/accept  {"token", "decisions"} -> publish reviewed plan
     GET    api/runs/<id>/settlement-check   month, batches and blank statuses
     POST   api/runs/<id>/settle       confirmed local history export + commit
     POST   api/runs/<id>/reopen       confirmed export removal + dependent invalidation
@@ -47,7 +47,6 @@ from uuid import uuid4
 
 from desktop.contracts import ContractError
 from server.boot import BootState, painted_window, parse_boot_wait
-from src.filter_facts import count_facts
 from ui.render import extract_legacy, render, ui_asset
 from ui.wire_cache import (
     VALID_SLICE_ENDPOINTS,
@@ -60,7 +59,13 @@ from ui.wire_cache import (
 from . import global_filters, storage
 from . import runs as runs_mod
 from .diagnostics import Diagnostics
-from .meta import CURRENT_COLS, MOVEMENT_METHOD, MOVEMENT_SCOPE, NOT_ACTIONABLE_COLS
+from .meta import (
+    CURRENT_COLS,
+    MOVEMENT_METHOD,
+    MOVEMENT_SCOPE,
+    NOT_ACTIONABLE_COLS,
+    run_revision,
+)
 from .runs import ROOT, SLOTS, RunError, Store
 from .updater import AppControl, UpdateError
 
@@ -81,10 +86,12 @@ def read_raw_reports(history_dir: Path):
 
 def _movement_measures_ready(series: dict) -> bool:
     measures = series.get('measures')
-    return (series.get('measure_version') == 2 and isinstance(measures, dict)
+    return (series.get('measure_version') == 3 and isinstance(measures, dict)
             and set(measures) == {'good_stock', 'exposure', 'lnd'}
             and all(isinstance(value, dict) and isinstance(value.get('facets'), list)
-                    and isinstance(value.get('available'), bool) for value in measures.values()))
+                    and isinstance(value.get('available'), bool)
+                    and (not value['available'] or isinstance(value.get('missing_rows'), dict))
+                    for value in measures.values()))
 
 
 def not_actionables_payload(history):
@@ -95,6 +102,116 @@ def not_actionables_payload(history):
 
 
 _GZIP_CACHE: dict[tuple[int, int], bytes] = {}
+
+
+def stale_outcomes(pages: dict) -> bool:
+    """Cached action-plan pages lacking the current outcome method or row schema."""
+    from ui.rescue_data import OUTCOME_METHOD
+
+    for page in pages.values():
+        if page.get('outcomes_unavailable'):
+            continue
+        if page.get('outcome_method') != OUTCOME_METHOD:
+            return True
+        rows = [*page.get('trend', []), *page.get('outcomes', {}).get('rows', [])]
+        if any(not isinstance(row, dict) or not {'planned', 'coverage'} <= row.keys() for row in rows):
+            return True
+    return False
+
+
+def upgrade_report(data: dict, history_dir: Path, report_path: Path, input_dir: Path) -> bool:
+    """Refresh derived views from frozen sources when available."""
+    pages = data.get('ACTIONPLANS') or ({'rescue': data['RESCUE']} if 'RESCUE' in data else {})
+    series = data.get('SERIES', {})
+    status = data.get('STATUS', {})
+    plan_upgrade = bool(pages and stale_outcomes(pages))
+    plan_filter_upgrade = any(
+        not page.get('outcomes_unavailable') and any(
+            not isinstance(page.get(field), list) or any(
+                not isinstance(row, dict) or not {'batch_keys', 'coverage', 'planned'} <= row.keys()
+                for row in page[field]
+            ) for field in ('filter_trend', 'filter_outcomes')
+        ) for page in pages.values()
+    )
+    current_plans = any(not set(CURRENT_COLS) <= set(page.get('cols', [])) for page in pages.values())
+    movement_upgrade = 'SERIES' in data and (
+        series.get('scope') != MOVEMENT_SCOPE or series.get('method') != MOVEMENT_METHOD
+        or series.get('global_filter_version') != 1 or not _movement_measures_ready(series)
+        or not {'facets', 'materials', 'regions'} <= series.keys()
+        or any('mitigation' not in row for row in series.get('facets', []))
+    )
+    status_upgrade = bool(status.get('total') and (
+        status.get('reporting_schema') != 2 or 'facets' not in status
+        or any('material' not in row for row in status.get('facets', []))
+    ))
+    other_upgrade = data.get('NOTACTIONABLES', {}).get('cols') != NOT_ACTIONABLE_COLS
+    if not any((plan_upgrade, plan_filter_upgrade, current_plans, movement_upgrade, status_upgrade, other_upgrade)):
+        return False
+
+    history = []
+    if any((plan_upgrade, plan_filter_upgrade, movement_upgrade, status_upgrade, other_upgrade)):
+        with suppress(FileNotFoundError):
+            history = read_raw_reports(history_dir)
+    current = None
+    if history and report_path.is_file() and (plan_upgrade or movement_upgrade):
+        import polars as pl
+
+        current = pl.read_parquet(report_path)
+
+    changed = False
+    if plan_upgrade or plan_filter_upgrade:
+        from ui.filter_data import _action_plan_filters as action_plan_filters
+        from ui.rescue_data import build_pages as action_plan_pages
+
+        plan_columns = {'lnd_fc_bdt', 'lnd_fc_kl'}
+        current_columns = plan_columns | {'report_date', 'batch_index', 'rsl_group', 'Brand Name',
+            'parent_material_code', 'material_desc', 'Town', 'Material Code', 'Batch code',
+            'rsl_days', 'exposure_kl', 'exposure_bdt', 'total_closing_stock_kl',
+            'rotation_req_kl', 'rotation_req_bdt'}
+        has_plan_history = history and all(plan_columns <= set(frame.columns) for frame in history)
+        if has_plan_history and not plan_upgrade:
+            pages = action_plan_filters(pages, history)
+        elif (has_plan_history and current is not None and not current.is_empty()
+              and current_columns <= set(current.columns)):
+            pages = action_plan_filters(action_plan_pages(current, history, input_dir), history)
+            current_plans = True
+        else:
+            reason = 'Historical plan outcomes are unavailable because this archive lacks the saved inputs needed to calculate them.'
+            pages = {key: {**page, 'outcomes_unavailable': reason, 'trend': [],
+                           'outcomes': {'rows': []}, 'filter_trend': [], 'filter_outcomes': []}
+                     for key, page in pages.items()}
+        data['ACTIONPLANS'] = pages
+        data.pop('RESCUE', None)
+        changed = True
+
+    snapshot = history_dir / 'snapshot.xlsx'
+    if current_plans and snapshot.is_file() and all('batch_index' in page.get('cols', ()) for page in pages.values()):
+        from src.saved_reports import read_saved_report
+        from ui.rescue_data import with_current_plans
+
+        data['ACTIONPLANS'] = with_current_plans(pages, read_saved_report(snapshot))
+        data.pop('RESCUE', None)
+        changed = True
+    if movement_upgrade and history and current is not None:
+        from ui.filter_data import enrich_payload
+
+        data.update(enrich_payload(data, history, current, input_dir))
+        changed = True
+    elif movement_upgrade and series.get('measure_version') != 3 and 'good_stock' in series.get('measures', {}):
+        series['measures']['good_stock'] = {
+            'available': False, 'facets': [],
+            'reason': 'Validated Good stock requires saved history and report data.',
+        }
+        changed = True
+    if other_upgrade and history:
+        data['NOTACTIONABLES'] = not_actionables_payload(history)
+        changed = True
+    if status_upgrade and history:
+        from ui.status_data import with_categories
+
+        data['STATUS'] = with_categories(status, history)
+        changed = True
+    return changed
 
 
 def _gzipped(body: bytes) -> bytes:
@@ -206,6 +323,7 @@ def make_handler(store: Store, *, diagnostics: Diagnostics | None = None,
     diag = diagnostics or Diagnostics()
     diagnostics = diag
     boot_state = boot if boot is not None else BootState(ready=True)
+    sample_lock = threading.Lock()
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -417,6 +535,12 @@ def make_handler(store: Store, *, diagnostics: Diagnostics | None = None,
                 return self._boot(method, path)
             try:
                 with store.lifecycle.write_request(method in {"POST", "PUT"}), store.operation(f"HTTP {method}"):
+                    independent = path in {'/', '/index.html', '/api/export.xlsx'} or path.startswith(
+                        ('/assets/', '/api/samples/', '/api/data/'))
+                    if method in {'GET', 'HEAD'} and not independent:
+                        # Run access recovers its own journal under this lock.
+                        with store.lock:
+                            return self._dispatch_admitted(method)
                     return self._dispatch_admitted(method)
             except ContractError as exc:
                 return self._error(503, str(exc))
@@ -523,6 +647,8 @@ def make_handler(store: Store, *, diagnostics: Diagnostics | None = None,
                 frames.append(pl.read_parquet(current))
             result = {'filters': storage.load_global_filters(), 'options': global_filters.catalog(frames)}
             if parse_qs(query).get('quick') == ['1']:
+                from src.filter_facts import count_facts
+
                 result['options']['quick'] = count_facts(frames, global_filters.COLUMNS, noun='saved rows')
             return self._json(result)
 
@@ -763,26 +889,18 @@ def make_handler(store: Store, *, diagnostics: Diagnostics | None = None,
             cache_dir = cache_dir_for(base_wire, rules)
             if is_valid(cache_dir, FALLBACK_HTML, rules):
                 return cache_dir
-            with store.lock:
+            with sample_lock:
                 if is_valid(cache_dir, FALLBACK_HTML, rules):
                     return cache_dir
                 data = extract_legacy(FALLBACK_HTML.read_text(encoding="utf-8"))
-                needs_filters = data['SERIES'].get('global_filter_version') != 1
-                if rules or needs_filters or not _movement_measures_ready(data['SERIES']):
+                report_path = ROOT / 'output/inferred_report.parquet'
+                upgrade_report(data, ROOT / 'history', report_path, ROOT / 'sample_input')
+                if rules:
                     import polars as pl
 
-                    from ui.filter_data import enrich_payload
                     from ui.global_filter_data import project as project_global_filters
-                    from ui.status_data import with_categories
 
-                    current = pl.read_parquet(ROOT / "output/inferred_report.parquet")
-                    if needs_filters or not _movement_measures_ready(data['SERIES']):
-                        history = read_raw_reports(store.history_dir)
-                        data = enrich_payload(data, history, current)
-                        if needs_filters:
-                            data['STATUS'] = with_categories(data['STATUS'], history, current=current)
-                    if rules:
-                        data = project_global_filters(data, rules, current)
+                    data = project_global_filters(data, rules, pl.read_parquet(report_path))
                 return write_wire_cache(data, FALLBACK_HTML, base_wire, rules=rules, publish=store.publication)
 
         def _ensure_run_wire(self, run_id: str, rules: dict) -> tuple[dict, Path | None]:
@@ -815,53 +933,8 @@ def make_handler(store: Store, *, diagnostics: Diagnostics | None = None,
                         data = json.loads(payload_path.read_text(encoding="utf-8"))
                     except (OSError, ValueError) as exc:
                         raise RunError("Could not read this run's dashboard data") from exc
-                changed = converting
-                if 'SERIES' in data and (
-                    data['SERIES'].get('scope') != MOVEMENT_SCOPE
-                    or data['SERIES'].get('method') != MOVEMENT_METHOD
-                    or data['SERIES'].get('global_filter_version') != 1
-                    or not _movement_measures_ready(data['SERIES'])
-                    or not {'facets', 'materials', 'regions'} <= data['SERIES'].keys()
-                    or any('mitigation' not in row for row in data['SERIES'].get('facets', []))
-                    or any(not {'filter_trend', 'filter_outcomes'} <= page.keys()
-                           for page in data.get('ACTIONPLANS', {}).values())
-                ):
-                    import polars as pl
-
-                    from ui.filter_data import enrich_payload
-
-                    # Derive filters from this run's private facts; never rebuild its report.
-                    data = enrich_payload(
-                        data, read_raw_reports(run / 'history'),
-                        pl.read_parquet(run / 'output' / 'inferred_report.parquet'), run / 'input',
-                    )
-                    changed = True
-                pages = data.get('ACTIONPLANS', {})
-                if not pages and 'RESCUE' in data:
-                    pages = {'rescue': data['RESCUE']}
-                if any(not set(CURRENT_COLS) <= set(page.get('cols', [])) for page in pages.values()):
-                    from src.saved_reports import read_saved_report
-                    from ui.rescue_data import with_current_plans
-
-                    # Read accepted entries from this run's private snapshot, never shared history.
-                    data['ACTIONPLANS'] = with_current_plans(pages, read_saved_report(run / 'history/snapshot.xlsx'))
-                    data.pop('RESCUE', None)
-                    changed = True
-                if data.get('NOTACTIONABLES', {}).get('cols') != NOT_ACTIONABLE_COLS:
-                    # Upgrade this derived view from private snapshots; preserve all frozen results.
-                    data['NOTACTIONABLES'] = not_actionables_payload(read_raw_reports(run / 'history'))
-                    changed = True
-                if data.get('STATUS', {}).get('total') and ('facets' not in data['STATUS']
-                        or any('material' not in row for row in data['STATUS'].get('facets', []))):
-                    import polars as pl
-
-                    from ui.status_data import with_categories
-
-                    data['STATUS'] = with_categories(
-                        data['STATUS'], read_raw_reports(run / 'history'),
-                        current=pl.read_parquet(run / 'output' / 'inferred_report.parquet'),
-                    )
-                    changed = True
+                changed = upgrade_report(data, run / 'history', run / 'output/inferred_report.parquet', run / 'input')
+                changed = changed or converting
                 if changed:
                     encoded = json.dumps(data, separators=(',', ':'), allow_nan=False)
                     store._request.operation.enter_publication()
@@ -893,11 +966,14 @@ def make_handler(store: Store, *, diagnostics: Diagnostics | None = None,
                 return self._error(404, "Not found")
             return self._cached(cache_dir / f"{name}.json", "application/json")
 
-        def _run_slice(self, run_id: str, name: str) -> None:
+        def _run_slice(self, run_id: str, name: str, query: str) -> None:
             if name not in VALID_SLICE_ENDPOINTS:
                 return self._error(404, "Not found")
             rules = storage.load_global_filters()
-            _, cache_dir = self._ensure_run_wire(run_id, rules)
+            meta, cache_dir = self._ensure_run_wire(run_id, rules)
+            revision = parse_qs(query).get('revision', [None])[0]
+            if revision is not None and revision != run_revision(meta):
+                return self._error(409, 'The accepted report changed. Reload the dashboard.')
             if cache_dir is None:
                 return self._error(404, "Results data not found")
             return self._cached(cache_dir / f"{name}.json", "application/json")
@@ -972,23 +1048,21 @@ def make_handler(store: Store, *, diagnostics: Diagnostics | None = None,
                 run_id = store.latest_ok()
             rules = storage.load_global_filters()
             if not run_id:
-                cache_dir = self._ensure_sample_wire(rules)
-                if cache_dir is not None:
+                overview = None
+                cache_dir = cache_dir_for(store.cache_dir / 'sample-wire', rules)
+                if is_valid(cache_dir, FALLBACK_HTML, rules):
                     overview = read_overview(cache_dir)
-                    return self._send(
-                        200,
-                        render(None, None, global_filters=rules, inline=False, overview=overview).encode("utf-8"),
-                        "text/html; charset=utf-8",
-                    )
+                elif FALLBACK_HTML.is_file():
+                    overview = {'STATUS': {'labels': [], '_pending_upgrade': True}}
                 return self._send(
-                    200,
-                    render(None, None, global_filters=rules, inline=False).encode("utf-8"),
-                    "text/html; charset=utf-8",
+                    200, render(None, None, global_filters=rules, inline=False, overview=overview).encode('utf-8'),
+                    'text/html; charset=utf-8',
                 )
-            meta, cache_dir = self._ensure_run_wire(run_id, rules)
-            if cache_dir is None:
-                return self._error(404, "Results data not found")
-            overview = read_overview(cache_dir)
+            with store.lock:
+                meta, cache_dir = self._ensure_run_wire(run_id, rules)
+                if cache_dir is None:
+                    return self._error(404, 'Results data not found')
+                overview = read_overview(cache_dir)
             return self._send(
                 200,
                 render(None, meta, global_filters=rules, inline=False, overview=overview).encode("utf-8"),
@@ -996,12 +1070,12 @@ def make_handler(store: Store, *, diagnostics: Diagnostics | None = None,
             )
 
         def _run_route(self, method: str, run_id: str, rest: str, query: str = "") -> None:
-            body = self._body_json() if method == "POST" else {}
+            body = self._body_json(limit=32 << 20 if rest == "action-plan/accept" else 1 << 16) if method == "POST" else {}
             store.get(run_id)
             if method == "POST" and rest not in {"start", "action-plan/accept", "settle", "reopen"}:
                 store._request.operation.enter_publication()
             if rest.startswith("data/") and method in {"GET", "HEAD"}:
-                return self._run_slice(run_id, unquote(rest[len("data/"):]))
+                return self._run_slice(run_id, unquote(rest[len("data/"):]), query)
             if rest.startswith("evolution/") and method in {"GET", "HEAD"}:
                 return self._evolution(run_id, rest[len("evolution/"):], query)
             if not rest and method == "GET":
@@ -1044,7 +1118,7 @@ def make_handler(store: Store, *, diagnostics: Diagnostics | None = None,
                 ))
             if rest == "action-plan/accept" and method == "POST":
                 with self._watch_disconnect():
-                    return self._json(store.cycle.accept(run_id, str(body.get("token", "")), self._user()))
+                    return self._json(store.cycle.accept(run_id, str(body.get("token", "")), self._user(), decisions=body.get("decisions")))
             if rest == "settlement-check" and method == "GET":
                 with store.lock:
                     return self._json(store.cycle.settlement_check(run_id))

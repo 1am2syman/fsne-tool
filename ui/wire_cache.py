@@ -22,8 +22,8 @@ from pathlib import Path
 
 from ui.payload_codec import _brand_risk_from_tree, pack_payload
 
-WIRE_VERSION = 3
-CODEC_VERSION = 3
+WIRE_VERSION = 4
+CODEC_VERSION = 4
 
 SLICE_TO_KEY: dict[str, str] = {
     "status": "STATUS",
@@ -80,7 +80,7 @@ def build_overview(packed: dict) -> dict:
     n_months = len(labels)
 
     ov_status: dict = {"_overview_only": True}
-    for key in ("labels", "groups", "categories"):
+    for key in ("labels", "groups", "categories", "coverage", "reporting_schema"):
         if key in status:
             ov_status[key] = status[key]
     if isinstance(status.get("total"), dict):

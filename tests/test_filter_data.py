@@ -232,7 +232,16 @@ def test_action_plan_filters_reconcile_with_existing_trends_and_outcomes(cohort_
             assert {r['m'] for r in selected} == {expected['cm_date'].strftime('%b')}
             for side in ['lm', 'cm']:
                 for unit in ['bdt', 'kl']:
-                    assert sum(r[side][unit] for r in selected) == pytest.approx(expected[side + '_' + unit])
+                    values = [r[side][unit] for r in selected if r[side][unit] is not None]
+                    assert (sum(values) if values else None) == pytest.approx(expected[side + '_' + unit])
+                    assert sum(r['coverage'][side + '_missing'][unit] for r in selected) == expected[side + '_' + unit + '_missing']
+            assert sum(r['coverage']['rows'] for r in selected) == expected['rows']
+            assert sum(r['planned']['rows'] for r in selected) == expected['planned_rows']
+            for side in ['lm', 'cm', 'increase']:
+                for unit in ['bdt', 'kl']:
+                    values = [r['planned'][side][unit] for r in selected if r['planned'][side][unit] is not None]
+                    assert (sum(values) if values else None) == pytest.approx(expected['planned_' + side + '_' + unit])
+                    assert sum(r['coverage']['planned_' + side + '_missing'][unit] for r in selected) == expected['planned_' + side + '_' + unit + '_missing']
         outcomes, window = remark_outcomes(saved, page)
         dates = {d.isoformat() for d in window}
         for expected in outcomes.iter_rows(named=True):
@@ -240,7 +249,11 @@ def test_action_plan_filters_reconcile_with_existing_trends_and_outcomes(cohort_
             assert sum(r['n'] for r in selected) == expected['batches']
             for side in ['lm', 'cm']:
                 for unit in ['bdt', 'kl']:
-                    assert sum(r[side][unit] for r in selected) == pytest.approx(expected[side + '_' + unit])
+                    values = [r[side][unit] for r in selected if r[side][unit] is not None]
+                    assert (sum(values) if values else None) == pytest.approx(expected[side + '_' + unit])
+                    assert sum(r['coverage'][side + '_missing'][unit] for r in selected) == expected[side + '_' + unit + '_missing']
+            assert sum(r['coverage']['rows'] for r in selected) == expected['rows']
+            assert sum(r['planned']['rows'] for r in selected) == expected['planned_rows']
     # Rebalance's South/Q cohort is independent of North/G and has no parent row.
     selected = [r for r in result['ACTIONPLANS']['rebalance']['filter_trend']
                 if r['town'] == 'South' and r['parent'] == 'Q' and r['date'] == '2026-01-31']
@@ -293,7 +306,9 @@ def test_completed_run_lazy_upgrade_only_writes_payload(tmp_path, facts, missing
     raw, current, payload = facts
     raw = [f.with_columns(pl.col('total_closing_stock_kl').alias('lnd_fc_kl'),
                           pl.col('total_closing_stock_bdt').alias('lnd_fc_bdt')) for f in raw]
-    payload['ACTIONPLANS'] = {'rescue': {'trend': ['saved trend'], 'outcomes': {'window': ['Jan']},
+    # A frozen current-schema trend row; the lazy upgrade must keep it verbatim.
+    saved_trend = {'m': 'Jan', 'saved': True, 'planned': {'rows': 0}, 'coverage': {'rows': 0}}
+    payload['ACTIONPLANS'] = {'rescue': {'trend': [saved_trend], 'outcomes': {'window': ['Jan']},
                                        'cols': CURRENT_COLS, 'rows': []}}
     # Upgrade either older action-plan filters or movement without mitigation categories.
     older = enrich_payload(payload, raw, current)

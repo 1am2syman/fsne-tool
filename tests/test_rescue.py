@@ -152,7 +152,7 @@ class PageBandTest(unittest.TestCase):
                     for k, p in PAGES.items()}
         self.assertEqual(outcomes['rescue'], {'Sales push': (10.0, 9.0), 'Stock rotation': (6.0, 5.0)})
         self.assertEqual(outcomes['rebalance'], {'Stock rotation': (6.0, 5.0)})
-        self.assertEqual(outcomes['loading-watch'], {'Other': (8.0, 6.0)})
+        self.assertEqual(outcomes['loading-watch'], {'Unclassified': (8.0, 6.0)})
         self.assertEqual(RESCUE.outcome_bands, ('3M - 6M', '6M - 10M'))
 
 

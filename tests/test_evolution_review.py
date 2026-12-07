@@ -40,9 +40,11 @@ def test_hub_and_exit_eligibility_preserves_all_saved_measures(unit, lens, selec
     prep = prepared(rows)
     facts = evo.selected_facts(prep, evo.LENS_BY_ID[lens], unit, {}, [{'node': selector}])
     selected = anchor_rows(facts)
-    assert selected and {row['category'] for row in selected} == {'Actionable'}
-    fraction = 1 if selector.startswith('month:') else 0.5
-    for measure, amount in [('total_closing_stock', 600), ('exposure', 300), ('lnd_fc', 150)]:
+    expected_categories = {'Actionable'} if lens == 'cohort' else {'Actionable', 'Classification conflict'}
+    assert selected and {row['category'] for row in selected} == expected_categories
+    opening = 600 if lens == 'cohort' else 1000
+    fraction = 1 if selector.startswith('month:') else 300 / opening
+    for measure, amount in [('total_closing_stock', opening), ('exposure', opening / 2), ('lnd_fc', opening / 4)]:
         assert math.isclose(sum(row[measure + '_bdt'] for row in selected), amount * fraction)
         assert math.isclose(sum(row[measure + '_kl'] for row in selected), amount * fraction / 100)
 

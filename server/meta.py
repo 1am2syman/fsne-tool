@@ -30,6 +30,10 @@ def now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
+def run_revision(meta: dict) -> str:
+    return meta.get('accepted_revision') or (meta.get('plan_upload') or {}).get('revision') or 'provisional'
+
+
 def decorate(meta: dict) -> dict:
     state = meta.setdefault("plan_state", "provisional")
     meta["view_label"] = LABELS[state]

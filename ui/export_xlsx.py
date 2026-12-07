@@ -149,14 +149,17 @@ def collect_evolution_flows(
         lens_id = lens["id"]
         by_unit: dict[str, dict[str, Any]] = {}
         for unit in ("bdt", "kl"):
-            with evolution.cached_artifact(history_dir, data_dir, out_dir, lens_id, unit, filters) as path:
-                with gzip.open(path, "rt", encoding="utf-8") as stream:
+            with (evolution.cached_artifact(history_dir, data_dir, out_dir, lens_id, unit, filters) as path,
+                  gzip.open(path, 'rt', encoding='utf-8') as stream):
+                try:
                     by_unit[unit] = json.load(stream)
+                except ValueError as exc:
+                    raise ValueError(f'Cannot read saved {lens_id} evolution in {unit.upper()}') from exc
         bdt_data = by_unit["bdt"]
         kl_data = by_unit["kl"]
         nodes = {n["id"]: n for n in (*kl_data.get("nodes", ()), *bdt_data.get("nodes", ()))}
-        bdt_links = {(l["source"], l["target"]): l for l in bdt_data.get("links", ())}
-        kl_links = {(l["source"], l["target"]): l for l in kl_data.get("links", ())}
+        bdt_links = {(link['source'], link['target']): link for link in bdt_data.get('links', ())}
+        kl_links = {(link['source'], link['target']): link for link in kl_data.get('links', ())}
         kl_div = float(kl_data.get("unit_div") or 1000.0)
         ordered_keys = list(dict.fromkeys([*bdt_links.keys(), *kl_links.keys()]))
         for src, dst in ordered_keys:
@@ -341,6 +344,13 @@ def _write_overview(
         ("Units", "All monetary figures are raw BDT and all volumes are KL (no rounding/unit scaling applied)."),
         ("Exported sheets", ", ".join(SHEET_NAMES)),
     ]
+    plan_warning = next((page['outcomes_unavailable'] for page in payload.get('ACTIONPLANS', {}).values()
+                         if page.get('outcomes_unavailable')), None)
+    if plan_warning:
+        meta_rows.append(('Plan outcome availability', plan_warning))
+    for measure, projection in series.get('measures', {}).items():
+        if not projection.get('available') and projection.get('reason'):
+            meta_rows.append((dict(_MOVE_MEASURES).get(measure, measure), projection['reason']))
     sheet.write_string(0, 0, "FSNE Export Summary", writer.formats["section"])
     row = 1
     for key, val in meta_rows:
@@ -362,6 +372,8 @@ def _write_overview(
         *[f"{g} stock_kl" for g in groups],
         *[f"{g} exposure_kl" for g in groups],
         *[f"{g} lnd_fc_kl" for g in groups],
+        'classification_conflict_rows', 'unclassified_rows',
+        'exposure_bdt_unavailable_rows', 'exposure_kl_unavailable_rows',
     ]
     monthly_kinds = [
         "text",
@@ -369,6 +381,7 @@ def _write_overview(
         "kl", "kl", "pct_ratio", "kl", "pct_ratio",
         *(["bdt"] * len(groups) * 3),
         *(["kl"] * len(groups) * 3),
+        'int', 'int', 'int', 'int',
     ]
     for c, heading in enumerate(monthly_headers):
         sheet.write_string(row, c, heading, writer.formats["header"])
@@ -376,6 +389,7 @@ def _write_overview(
 
     bdt_months = (status.get("total") or {}).get("m") or []
     kl_months = (status.get("total_kl") or {}).get("m") or []
+    coverage = status.get('coverage') or []
     for idx, label in enumerate(labels):
         bdt_cells = bdt_months[idx] if idx < len(bdt_months) else None
         kl_cells = kl_months[idx] if idx < len(kl_months) else None
@@ -389,6 +403,8 @@ def _write_overview(
         s_kl = sum(c[0] for c in kl_cells)
         e_kl = sum(c[1] for c in kl_cells)
         l_kl = sum(c[2] for c in kl_cells)
+        diagnostics = (coverage[idx] or {}) if idx < len(coverage) else {}
+        units = diagnostics.get('units', {})
         values = [
             label,
             s_bdt, e_bdt, (e_bdt / s_bdt if s_bdt else None), l_bdt, (l_bdt / s_bdt if s_bdt else None),
@@ -399,6 +415,8 @@ def _write_overview(
             *[c[0] for c in kl_cells],
             *[c[1] for c in kl_cells],
             *[c[2] for c in kl_cells],
+            diagnostics.get('conflict_rows'), diagnostics.get('unclassified_rows'),
+            units.get('bdt', {}).get('missing_rows'), units.get('kl', {}).get('missing_rows'),
         ]
         for c, val in enumerate(values):
             writer.write_cell(sheet, row, c, val, monthly_kinds[c])
@@ -508,7 +526,7 @@ def _write_batch_wise(writer: _WorkbookWriter, payload: dict, batch_frame: Any) 
     )
 
 
-def _merge_movement_cells(cells: Sequence[dict | None]) -> dict[str, Any] | None:
+def _merge_movement_cells(cells: Sequence[dict | None], missing: dict | None = None) -> dict[str, Any] | None:
     present = [c for c in cells if c is not None]
     if not present:
         return None
@@ -526,12 +544,13 @@ def _merge_movement_cells(cells: Sequence[dict | None]) -> dict[str, Any] | None
         closing = (carried or 0.0) + (added or 0.0)
         reduction = None if lm is None else lm - (carried or 0.0)
         pct = ((closing - lm) / lm * 100.0) if (lm is not None and lm > 0) else None
-        out[f"opening_{unit}"] = lm
-        out[f"carried_{unit}"] = carried
-        out[f"new_{unit}"] = added
-        out[f"closing_{unit}"] = closing
-        out[f"net_reduction_{unit}"] = reduction
-        out[f"net_change_pct_{unit}"] = pct
+        partial = missing and missing.get(unit)
+        out[f'opening_{unit}'] = lm
+        out[f'carried_{unit}'] = None if partial else carried
+        out[f'new_{unit}'] = None if partial else added
+        out[f'closing_{unit}'] = closing
+        out[f'net_reduction_{unit}'] = None if partial else reduction
+        out[f'net_change_pct_{unit}'] = None if partial else pct
     return out
 
 
@@ -548,10 +567,11 @@ def _aggregate_movement_facets(
         for i, month in enumerate(source):
             if i >= n_months or month is None:
                 continue
-            if target[i] is None:
-                target[i] = [None] * n_groups
             slot = target[i]
-            assert slot is not None
+            if slot is None:
+                empty_month: list[dict | None] = [None] * n_groups
+                target[i] = empty_month
+                slot = empty_month
             for g, cell in enumerate(month):
                 if g >= n_groups or cell is None:
                     continue
@@ -607,11 +627,12 @@ def _write_movement(writer: _WorkbookWriter, payload: dict) -> None:
         "measure", "level", "brand", "parent", "description", "opening_date", "closing_date",
         "opening_bdt", "carried_bdt", "new_bdt", "closing_bdt", "net_reduction_bdt", "net_change_pct_bdt",
         "opening_kl", "carried_kl", "new_kl", "closing_kl", "net_reduction_kl", "net_change_pct_kl",
+        "missing_saved_bdt_rows", "missing_saved_kl_rows",
     ]
     kinds = [
         "text", "text", "text", "text", "text", "date", "date",
         "bdt", "bdt", "bdt", "bdt", "bdt", "dec2",
-        "kl", "kl", "kl", "kl", "kl", "dec2",
+        "kl", "kl", "kl", "kl", "kl", "dec2", "int", "int",
     ]
 
     rows: list[list[Any]] = []
@@ -624,11 +645,12 @@ def _write_movement(writer: _WorkbookWriter, payload: dict) -> None:
             if not isinstance(proj, dict) or not proj.get("available"):
                 continue
             entries = _aggregate_movement_facets(proj.get("facets") or (), n_months, n_groups)
+            missing = proj.get('missing_rows', {})
             for entry in entries:
                 for i, month_cells in enumerate(entry["m"]):
                     if not month_cells:
                         continue
-                    merged = _merge_movement_cells(month_cells)
+                    merged = _merge_movement_cells(month_cells, missing)
                     if merged is None:
                         continue
                     rows.append([
@@ -638,6 +660,7 @@ def _write_movement(writer: _WorkbookWriter, payload: dict) -> None:
                         merged["closing_bdt"], merged["net_reduction_bdt"], merged["net_change_pct_bdt"],
                         merged["opening_kl"], merged["carried_kl"], merged["new_kl"],
                         merged["closing_kl"], merged["net_reduction_kl"], merged["net_change_pct_kl"],
+                        missing.get('bdt'), missing.get('kl'),
                     ])
     else:
         entries = []
@@ -661,6 +684,7 @@ def _write_movement(writer: _WorkbookWriter, payload: dict) -> None:
                     merged["closing_bdt"], merged["net_reduction_bdt"], merged["net_change_pct_bdt"],
                     merged["opening_kl"], merged["carried_kl"], merged["new_kl"],
                     merged["closing_kl"], merged["net_reduction_kl"], merged["net_change_pct_kl"],
+                    None, None,
                 ])
 
     writer.write_table(
@@ -969,7 +993,7 @@ def _write_transfer(writer: _WorkbookWriter, payload: dict) -> None:
     for raw in transfer.get("src") or ():
         s = dict(zip(scols, raw, strict=False))
         sug_list = [dict(zip(dcols, d, strict=False)) for d in (s.get("sug") or ())]
-        dests: list[dict | None] = sug_list if sug_list else [None]
+        dests: Sequence[dict | None] = sug_list or (None,)
         status_text = _transfer_status(s, reasons)
         rej_json = json.dumps(s.get("rej") or {}, separators=(",", ":"))
         for d in dests:
@@ -1125,7 +1149,7 @@ def _resolve_draft_note(
         if note is not None:
             from src.rescue import plan_status, plan_text
 
-            cats = list(note.get("categories") or ())
+            cats: list[str] = list(note.get('categories') or ())
             remarks = note.get("remarks")
             return plan_text(cats, remarks), plan_status(cats), scope
     return None, None, None

@@ -32,8 +32,9 @@ def test_raw_status_category_intersection_blank_and_parent_fallback(history):
     assert prep.scoped({'mitigation': ['Actionable - A'], 'category': ['Non actionable']}).frame.is_empty()
     assert set(prep.scoped({'mitigation': ['']}).frame['material_code']) == {'102'}
     assert set(prep.scoped({'town': [''], 'parent': ['100']}).frame['material_code']) == {'100'}
-    assert set(prep.scoped({'category': ['Good stock']}).frame['status']) == {'Good stock', 'RSL>10M_Good stock'}
-    assert set(prep.scoped({'category': ['Good stock'], 'mitigation': ['Good stock']}).frame['status']) == {'Good stock'}
+    assert prep.scoped({'category': ['Good stock']}).frame.is_empty()
+    assert set(prep.scoped({'category': ['Classification conflict']}).frame['status']) == {'Good stock', 'RSL>10M_Good stock'}
+    assert set(prep.scoped({'category': ['Classification conflict'], 'mitigation': ['Good stock']}).frame['status']) == {'Good stock'}
     assert evo._filter_catalog(prep)['mitigation'] == ['', 'Actionable - A', 'Actionable - B', 'Good stock', 'RSL>10M_Good stock']
 
 
@@ -73,9 +74,9 @@ def test_status_is_evaluated_per_snapshot_for_all_measures(history):
         graph = evo.build_lens(prep, evo.LENS_BY_ID[lens], unit)
         assert opening(graph, 1) == 0
         assert opening(graph, 2) == expected
-    good = evo.Prepared(evo._normalise(history), None).scoped({'category': ['Good stock']})
-    assert opening(evo.build_lens(good, evo.LENS_BY_ID['rsl'], 'bdt'), 2) == 900
-    assert opening(evo.build_lens(good, evo.LENS_BY_ID['exposure'], 'bdt'), 2) == 0
+    conflict = evo.Prepared(evo._normalise(history), None).scoped({'category': ['Classification conflict']})
+    for lens, expected in [('rsl', 900), ('exposure', 900), ('lnd', 450)]:
+        assert opening(evo.build_lens(conflict, evo.LENS_BY_ID[lens], 'bdt'), 2) == expected
 
 
 def test_graph_drill_facts_and_cache_keep_exact_status(history, tmp_path, monkeypatch):

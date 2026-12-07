@@ -24,6 +24,7 @@ import polars as pl
 
 from .io import date as parse_date
 from .movement import KEY, batch_key
+from .stock_categories import category as status_category
 
 
 @dataclass(frozen=True)
@@ -95,7 +96,9 @@ def saved_report(frame: pl.DataFrame) -> pl.DataFrame:
         pl.col("batch_index").cast(pl.String),
         batch_key(),
         pl.col("rsl_group").cast(pl.String).str.strip_chars(),
-        *[pl.col(c).cast(pl.Float64, strict=False).fill_null(0.0) for c in ("lnd_fc_kl", "lnd_fc_bdt")],
+        *[pl.when(pl.col(c).cast(pl.Float64, strict=False).is_finite())
+          .then(pl.col(c).cast(pl.Float64, strict=False)).alias(c)
+          for c in ("lnd_fc_kl", "lnd_fc_bdt")],
         _text(frame, "action_plan"),
         _text(frame, "mitigation_status"),
     ).filter(pl.col("report_date").is_not_null())
@@ -151,8 +154,7 @@ def batches(current: pl.DataFrame, plans: pl.DataFrame, page: Page = RESCUE) -> 
         .join(canonical_parents(current), on="parent_material_code", how="left", validate="m:1")
         .join(plans, on="batch_index", how="left", validate="m:1", maintain_order="left")
         .with_columns(
-            (pl.col("lm_action_plan").is_not_null()
-             & (pl.col("lm_action_plan").str.to_lowercase() != NO_ACTION)).alias("has_plan")
+            has_usable_plan("lm_action_plan", "lm_mitigation_status").alias("has_plan")
         )
     )
 
@@ -172,11 +174,27 @@ def lots(rows: pl.DataFrame, regions: pl.DataFrame | None, threshold_bdt: float 
             "kl": float(big["lnd_fc_kl"].sum()), "bdt": float(big["lnd_fc_bdt"].sum())}
 
 
+def has_usable_plan(plan_column: str = "action_plan", status_column: str = "mitigation_status") -> pl.Expr:
+    """A real remark with a recognized risk classification; labels alone are not plans.
+
+    This describes plan coverage, never acceptance, execution, or causality. Good
+    and unclassified rows retain their facts but cannot certify planned outcomes.
+    """
+    plan = pl.col(plan_column).cast(pl.String).str.strip_chars().str.to_lowercase().fill_null("")
+    status = status_category(pl.col(status_column))
+    return (~plan.is_in(["", NO_ACTION, "good stock", "good"])
+            & status.is_in(["Actionable", "Non actionable", "Incorrect stock"]))
+
+
 def category() -> pl.Expr:
-    """Keyword group of a free-text plan; first match wins (liquidation before rotation)."""
-    plan = pl.col("action_plan").str.to_lowercase().fill_null("")
+    """LM classification and plan keyword, without hiding conflicts as Other plans."""
+    plan = pl.col("action_plan").str.strip_chars().str.to_lowercase().fill_null("")
+    status = status_category(pl.col("mitigation_status"))
     return (
-        pl.when(pl.col("mitigation_status").str.to_lowercase() == "incorrect stock").then(pl.lit("Verify (Incorrect Stock)"))
+        pl.when(status == "Good stock").then(pl.lit("Classification conflict"))
+        .when(status == "Unclassified").then(pl.lit("Unclassified"))
+        .when(~has_usable_plan()).then(pl.lit("No action plan"))
+        .when(status == "Incorrect stock").then(pl.lit("Verify (Incorrect Stock)"))
         .when(plan.str.contains("l&d", literal=True)).then(pl.lit("L&D risk"))
         .when(plan.str.contains("liquidat")).then(pl.lit("Liquidation MT / E-Com / RTM"))
         .when(plan.str.contains("rotation")).then(pl.lit("Stock rotation"))
@@ -189,52 +207,115 @@ def category() -> pl.Expr:
     )
 
 
+def _known_sum(column: str, *, planned: bool = False) -> pl.Expr:
+    """Keep an all-missing nonempty group null; an empty subset is a known zero."""
+    value = pl.col(column)
+    if planned:
+        value = value.filter(pl.col("has_plan"))
+    return pl.when((value.count() > 0) | (value.len() == 0)).then(value.sum()).alias(column)
+
+
 def _cohorts(saved: pl.DataFrame, bands: tuple[str, ...]) -> pl.DataFrame:
-    """Each LM cohort (batches in ``bands`` with LND > 0) beside the same keys' next-month LND."""
+    """Exact LM rows with physical-key matched observations and planned survival.
+
+    Admission is positive LND in either unit, or an unknown unit, in the LM band.
+    Legacy cm_* includes all CM LND on admitted keys, including increases. Split
+    it proportionally by LM unit amounts (equally if zero or incomplete), so it
+    is counted once and never inherits a largest row's plan or dimensions.
+    Known partial CM totals remain visible with missing/allocation coverage.
+
+    planned_cm_* caps survival at the *whole physical key's* LM amount before
+    allocating to its exact planned rows. planned_increase_* is the separately
+    allocated excess. The allocation is an estimate, not exact-row tracking or
+    proof of plan success. Missing LM members make allocation unavailable;
+    absent CM keys are known exits, but present unknown CM amounts stay unknown.
+    """
     months = monthly(saved).with_columns(pl.col("report_date").rank("dense").cast(pl.Int32).alias("_i"))
     last = months["_i"].max()
-    lm = (
-        months.filter(pl.col("rsl_group").is_in(bands) & (pl.col("lnd_fc_kl") > 0) & (pl.col("_i") < last))
-        .sort("lnd_fc_kl", descending=True)
-        .group_by("_i", KEY)
-        .agg(pl.col("lnd_fc_kl").sum().alias("lm_kl"), pl.col("lnd_fc_bdt").sum().alias("lm_bdt"),
-             pl.col("action_plan").first(), pl.col("mitigation_status").first())
+    totals = months.group_by("_i", KEY).agg(
+        pl.len().alias("_members"),
+        *[expr for unit in ("kl", "bdt") for expr in (
+            _known_sum(f"lnd_fc_{unit}").alias(f"_total_{unit}"),
+            pl.col(f"lnd_fc_{unit}").is_null().any().alias(f"_missing_{unit}"),
+        )],
     )
-    cm = (
-        months.group_by("_i", KEY)
-        .agg(pl.col("lnd_fc_kl").sum().alias("cm_kl"), pl.col("lnd_fc_bdt").sum().alias("cm_bdt"))
-        .with_columns(pl.col("_i") - 1)
+    risk = pl.any_horizontal([
+        (pl.col(f"lnd_fc_{unit}") > 0) | pl.col(f"lnd_fc_{unit}").is_null()
+        for unit in ("kl", "bdt")
+    ])
+    lm = months.filter(pl.col("rsl_group").is_in(bands) & risk & (pl.col("_i") < last)).with_columns(
+        has_usable_plan().alias("has_plan"),
+        *[pl.col(f"lnd_fc_{unit}").alias(f"lm_{unit}") for unit in ("kl", "bdt")],
+    ).with_columns(
+        pl.len().over("_i", KEY).alias("_cohort_members"),
+        *[expr for unit in ("kl", "bdt") for expr in (
+            pl.col(f"lm_{unit}").sum().over("_i", KEY).alias(f"_cohort_total_{unit}"),
+            pl.col(f"lm_{unit}").is_null().any().over("_i", KEY).alias(f"_cohort_missing_{unit}"),
+        )],
     )
+    cm = totals.rename({c: c.replace("_", "_cm_", 1) for c in totals.columns if c not in ("_i", KEY)})
+    cm = cm.with_columns(pl.col("_i") - 1)
     dates = months.select("_i", "report_date").unique().with_columns(pl.col("_i") - 1)
-    return (
-        lm.join(cm, on=["_i", KEY], how="left")
-        .with_columns(pl.col("cm_kl", "cm_bdt").fill_null(0.0))
-        .join(dates, on="_i", how="left")
-        .rename({"report_date": "cm_date"})
-    )
+    rows = lm.join(totals, on=["_i", KEY], how="left", validate="m:1").join(
+        cm, on=["_i", KEY], how="left", validate="m:1",
+    ).join(dates, on="_i", how="left", validate="m:1", suffix="_next").rename({"report_date_next": "cm_date"})
+    expressions = []
+    for unit in ("kl", "bdt"):
+        amount = pl.col(f"lm_{unit}")
+        total = pl.col(f"_total_{unit}")
+        cohort_total = pl.col(f"_cohort_total_{unit}")
+        observed = pl.when(pl.col("_cm_members").is_null()).then(0.0).otherwise(pl.col(f"_cm_total_{unit}"))
+        cm_known = ~pl.col(f"_cm_missing_{unit}").fill_null(False)
+        share = pl.when((cohort_total > 0) & ~pl.col(f"_cohort_missing_{unit}")).then(
+            amount / cohort_total).otherwise(1.0 / pl.col("_cohort_members"))
+        # A zero physical opening cannot weight growth; split it equally rather than drop it.
+        physical_share = pl.when(total > 0).then(amount / total).otherwise(1.0 / pl.col("_members"))
+        allocated = pl.when(cm_known & ~pl.col(f"_missing_{unit}")).then(
+            pl.min_horizontal(total, observed) * physical_share)
+        increase = pl.when(cm_known & ~pl.col(f"_missing_{unit}")).then(
+            (observed - total).clip(lower_bound=0.0) * physical_share)
+        expressions.extend([
+            (observed * share).alias(f"cm_{unit}"),
+            (~cm_known | pl.col(f"_cohort_missing_{unit}")).alias(f"cm_{unit}_missing"),
+            pl.when(pl.col("has_plan")).then(amount).otherwise(0.0).alias(f"planned_lm_{unit}"),
+            pl.when(pl.col("has_plan")).then(allocated).otherwise(0.0).alias(f"planned_cm_{unit}"),
+            pl.when(pl.col("has_plan")).then(increase).otherwise(0.0).alias(f"planned_increase_{unit}"),
+        ])
+    return rows.with_columns(expressions)
+
+
+def outcome_aggregations() -> list[pl.Expr]:
+    """Shared aggregate contract for full and filtered cohorts.
+
+    rows/planned_rows count exact LM row observations and are additive. batches
+    counts distinct (month, physical key) observations within each group; keys
+    spanning plan categories or dimensions can occur in more than one group.
+    Missing counts count exact rows whose unit amount/allocation is incomplete.
+    cm_* can retain a known partial total even when its missing count is nonzero.
+    """
+    return [
+        pl.struct("_i", KEY).n_unique().alias("batches"),
+        pl.len().alias("rows"), pl.col("has_plan").sum().alias("planned_rows"),
+        *[expr for unit in ("kl", "bdt") for prefix in ("lm", "cm", "planned_lm", "planned_cm", "planned_increase")
+          for expr in (_known_sum(f"{prefix}_{unit}", planned=prefix.startswith("planned_")),
+                       (pl.col(f"cm_{unit}_missing") if prefix == "cm"
+                        else pl.col(f"{prefix}_{unit}").is_null()).sum().alias(f"{prefix}_{unit}_missing"))],
+    ]
 
 
 def incumbent_trend(saved: pl.DataFrame, page: Page = RESCUE) -> pl.DataFrame:
-    """Per month: LM LND FC of the page's band (LND > 0) and the same batches' LND this month."""
-    return (
-        _cohorts(saved, (page.band,))
-        .group_by("cm_date")
-        .agg(pl.col("lm_kl", "lm_bdt", "cm_kl", "cm_bdt").sum(), pl.len().alias("batches"))
-        .sort("cm_date")
-    )
+    """All-risk LM cohort observations, with a separately qualified planned subset."""
+    return (_cohorts(saved, (page.band,)).group_by("cm_date")
+            .agg(outcome_aggregations()).sort("cm_date"))
 
 
 def remark_outcomes(saved: pl.DataFrame, page: Page = RESCUE, transitions: int = 3) -> tuple[pl.DataFrame, list[date]]:
-    """LND FC change by last month's plan keyword, over the page's bands and the latest ``transitions``."""
+    """Observed changes grouped by each LM row's classification/plan, never causal success."""
     cohorts = _cohorts(saved, page.outcome_bands)
     window = cohorts["cm_date"].unique().sort().tail(transitions)
-    out = (
-        cohorts.filter(pl.col("cm_date").is_in(window.implode()))
-        .with_columns(category())
-        .group_by("category")
-        .agg(pl.col("lm_kl", "lm_bdt", "cm_kl", "cm_bdt").sum(), pl.len().alias("batches"))
-        .sort("lm_bdt", descending=True)
-    )
+    out = (cohorts.filter(pl.col("cm_date").is_in(window.implode()))
+           .with_columns(category()).group_by("category")
+           .agg(outcome_aggregations()).sort("lm_bdt", descending=True))
     return out, window.to_list()
 
 

@@ -139,7 +139,7 @@ class DiagnosticsTests(unittest.TestCase):
         config = runtime_config(self.root, "server", state_dir=self.root / "state", port=self.server.server_port)
         self.server.app_control = AppControl(config, self.store.lifecycle, "test-instance", self.store.dir, self.store.history_dir)
         headers = {"X-FSNE-Control": "test-instance"}
-        with patch("server.diagnostics.copy_file") as native:
+        with patch("desktop.clipboard.copy_file") as native:
             for rejected in ({}, {**headers, "Origin": "https://foreign.test"}, {**headers, "Host": "shared.test"}):
                 self.assertEqual(self.request("/fsne/api/app/copy-log", {"browser": {}}, rejected)[0], 403)
             native.assert_not_called()
@@ -154,7 +154,7 @@ class DiagnosticsTests(unittest.TestCase):
             self.assertNotIn("private", path.read_text())
             self.assertIn("machine", payload["server"])
             self.assertEqual(self.store.lifecycle.revision(), 0)
-        with patch("server.diagnostics.copy_file", side_effect=OSError("Clipboard busy")):
+        with patch("desktop.clipboard.copy_file", side_effect=OSError("Clipboard busy")):
             code, _, error = self.request("/fsne/api/app/copy-log", {"browser": {}}, headers)
             self.assertEqual((code, error["error"]), (400, "Clipboard busy"))
         self.assertEqual(len(list((config.state_dir / "diagnostic-exports").glob("*.json"))), 1)
@@ -162,7 +162,7 @@ class DiagnosticsTests(unittest.TestCase):
     def test_copy_retention_keeps_the_current_clipboard_file_alive(self):
         control = SimpleNamespace(config=SimpleNamespace(state_dir=self.root / "exports"))
         recorder = Diagnostics()
-        with patch.object(recorder, "report", return_value={"machine": {"system": "Windows"}}), patch("server.diagnostics.copy_file") as native:
+        with patch.object(recorder, "report", return_value={"machine": {"system": "Windows"}}), patch("desktop.clipboard.copy_file") as native:
             for _ in range(12):
                 recorder.copy_report(self.store, control, {})
                 self.assertTrue(native.call_args.args[0].is_file())

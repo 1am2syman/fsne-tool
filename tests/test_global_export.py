@@ -216,6 +216,7 @@ class GlobalExportWorkbookTests(unittest.TestCase):
         ]
         meta = {"id": "RUN-0001", "label": "Aug close", "report_date": "2026-08-31", "plan_state": "plan_uploaded", "plan_upload": {"filename": "p.xlsx"}}
 
+        payload['SERIES']['measures']['exposure']['missing_rows'] = {'bdt': 0, 'kl': 2}
         raw = build_workbook(
             payload,
             batch_frame=batch_frame,
@@ -229,7 +230,7 @@ class GlobalExportWorkbookTests(unittest.TestCase):
 
         # Overview metadata & monthly summary
         ov = book["Overview"]
-        ov_values = [row for row in ov.iter_rows(values_only=True)]
+        ov_values = list(ov.iter_rows(values_only=True))
         self.assertEqual(ov_values[1][1], "RUN-0001 · Aug close")
         self.assertEqual(ov_values[4][1], "Exclude Barisal")
         self.assertTrue(any(r[0] == "Aug 2026" and r[1] == 485.0 for r in ov_values))
@@ -243,15 +244,22 @@ class GlobalExportWorkbookTests(unittest.TestCase):
         # total-stock-movement has Exposure rows for brand, parent, total
         mv = list(book["total-stock-movement"].iter_rows(values_only=True))
         self.assertEqual(mv[0][0], "measure")
-        levels = {r[1] for r in mv[1:]}
+        levels = {str(r[1]) for r in mv[1:]}
         self.assertEqual(levels, {"brand", "parent", "total"})
+        total = dict(zip(mv[0], next(row for row in mv if row[1] == 'total'), strict=True))
+        self.assertEqual(total['missing_saved_kl_rows'], 2)
+        self.assertEqual(total['closing_kl'], 0.8)
+        self.assertIsNone(total['net_reduction_kl'])
+        self.assertEqual(total['net_reduction_bdt'], 40)
 
         # town-status & brand-status both include exact DOH and totals
         ts = list(book["town-status"].iter_rows(values_only=True))
         doh_col = ts[0].index("doh_days")
         dhaka_row = next(r for r in ts[1:] if r[1] == "town" and r[2] == "Dhaka")
         sylhet_row = next(r for r in ts[1:] if r[1] == "town" and r[2] == "Sylhet")
-        self.assertAlmostEqual(dhaka_row[doh_col], 3.85 / 2.0 * 30.0, places=4)
+        doh = dhaka_row[doh_col]
+        assert isinstance(doh, (int, float))
+        self.assertAlmostEqual(doh, 3.85 / 2.0 * 30.0, places=4)
         self.assertEqual(sylhet_row[doh_col], "∞")
 
         bs = list(book["brand-status"].iter_rows(values_only=True))
@@ -289,7 +297,7 @@ class GlobalExportWorkbookTests(unittest.TestCase):
         b3 = next(r for r in rc[1:] if r[1] == "dhaka1001B3")
         self.assertEqual(b1[hdr.index("action_plan")], "Sales push")
         self.assertEqual(b1[hdr.index("new_plan_scope")], "town")
-        self.assertIn("town note", b1[hdr.index("new_action_plan")])
+        self.assertIn('town note', str(b1[hdr.index('new_action_plan')]))
         self.assertIsNone(b3[hdr.index("new_plan_scope")])  # already had LM plan
 
         # loading-watch includes rotation_req columns
@@ -376,6 +384,7 @@ class GlobalExportHttpTests(unittest.TestCase):
 
         ov = list(book["Overview"].iter_rows(values_only=True))
         self.assertEqual(ov[4][1], "Only Dhaka")
+        self.assertTrue(any(r[0] == 'Plan outcome availability' and 'unavailable' in str(r[1]) for r in ov))
 
     def test_unready_run_export_returns_400_and_template_embeds_controls(self):
         draft = self.store.create("Draft run")

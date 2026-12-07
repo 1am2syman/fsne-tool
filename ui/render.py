@@ -6,7 +6,7 @@ import json
 from html import escape
 from pathlib import Path
 
-from server.meta import decorate
+from server.meta import decorate, run_revision
 from ui.payload_codec import pack_payload, unpack_payload
 
 UI = Path(__file__).resolve().parent
@@ -20,6 +20,7 @@ UI_SCRIPTS: dict[str, str] = {
     "QUICK_FILTER": "quick_filter.js",
     "QUICK_FILTER_PANE": "quick_filter_pane.js",
     "SAVE_BARRIER": "save_barrier.js",
+    "PLAN_REVIEW": "plan_review.js",
     "ONBOARDING": "onboarding.js",
     "STORAGE": "storage.js",
     "HISTORY_INSPECTOR": "history_inspector.js",
@@ -124,6 +125,7 @@ def render(
         .replace("/*SAMPLES*/{}", json.dumps(samples_data, separators=(",", ":")))
         .replace("/*HAS_REPORT*/true", json.dumps(has_report))
         .replace("/*RUN_ID*/null", json.dumps(run["id"] if run else None))
+        .replace("/*RUN_REVISION*/null", json.dumps(run_revision(run) if run else None))
         .replace("/*WIRE_SLICES*/null", json.dumps(bool(not inline and has_report)))
     )
 

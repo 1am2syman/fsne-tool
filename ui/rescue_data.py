@@ -3,19 +3,18 @@
 Aggregation by brand / parent / town happens in the page from the batch rows, so
 every hierarchy order and search shows sums of the same facts.
 """
-from datetime import timedelta
 from pathlib import Path
 
 import polars as pl
 
-from src import report
+from src.io import date as parse_date
 from src.io import matching_files
 from src.rescue import (
-    NO_ACTION,
     PAGES,
     PLAN_CATEGORIES,
     Page,
     batches,
+    has_usable_plan,
     incumbent_trend,
     lots,
     previous_month_plans,
@@ -43,8 +42,8 @@ def with_current_plans(pages: dict[str, dict], snapshot: pl.DataFrame) -> dict[s
         keys = current['batch_index']
         if keys.null_count() or (keys.str.strip_chars() == '').any() or keys.n_unique() != current.height:
             raise ValueError('Current snapshot batch_index must be nonblank and unique')
-        plans = {r['batch_index']: (r['action_plan'], r['mitigation_status'],
-                                  bool(r['action_plan'] and r['action_plan'].lower() != NO_ACTION))
+        current = current.with_columns(has_usable_plan().alias('has_plan'))
+        plans = {r['batch_index']: (r['action_plan'], r['mitigation_status'], r['has_plan'])
                  for r in current.iter_rows(named=True)}
         # Replace these columns when refreshing an already upgraded projection.
         keep = [i for i, c in enumerate(page['cols']) if c not in CURRENT_COLS]
@@ -83,13 +82,53 @@ def shelf_life_facts(data_dir: Path | None) -> tuple[pl.DataFrame | None, pl.Dat
 
 
 def _pair(kl, bdt) -> dict:
-    return {'kl': float(kl), 'bdt': float(bdt)}
+    return {'kl': float(kl) if kl is not None else None,
+            'bdt': float(bdt) if bdt is not None else None}
+
+
+OUTCOME_METHOD = {
+    'scope': 'all-risk',
+    'planned_scope': 'usable-plan-rows',
+    'allocation': 'lm-unit-share-of-physical-key',
+    'planned_cm': 'capped-survival',
+    'interpretation': 'observed-change-not-proven-plan-success',
+    'count_unit': 'exact-lm-row-observations',
+    'batches_additive': False,
+    'filtered_batch_identity': 'month-and-physical-key',
+}
+
+
+def outcome_values(row: dict) -> dict:
+    """One outcome schema for unfiltered and filtered views.
+
+    lm/cm are all-risk observations. planned.cm is capped survival, and
+    planned.increase is allocated same-key growth. Coverage counts are additive
+    exact LM row observations; a nonzero unit missing count forbids treating the
+    corresponding total/difference as complete. Numeric zeros on an empty
+    planned subset have planned.rows=0. Physical batch counts are not additive
+    across categories/dimensions when one key has multiple LM member rows.
+    """
+    return {
+        'lm': _pair(row['lm_kl'], row['lm_bdt']),
+        'cm': _pair(row['cm_kl'], row['cm_bdt']),
+        'planned': {
+            'rows': row['planned_rows'],
+            **{side: _pair(row[f'planned_{side}_kl'], row[f'planned_{side}_bdt'])
+               for side in ('lm', 'cm', 'increase')},
+        },
+        'coverage': {
+            'rows': row['rows'], 'planned_rows': row['planned_rows'],
+            'unplanned_rows': row['rows'] - row['planned_rows'],
+            **{f'{prefix}_missing': {unit: row[f'{prefix}_{unit}_missing'] for unit in ('kl', 'bdt')}
+               for prefix in ('lm', 'cm', 'planned_lm', 'planned_cm', 'planned_increase')},
+        },
+    }
 
 
 def build_pages(current: pl.DataFrame, history: list[pl.DataFrame], data_dir: Path | None = None,
                 output_dir: Path | None = None) -> dict[str, dict]:
     """Payload per page key; with ``output_dir`` also each page's batch population plan notes resolve against."""
-    snapshot = report.EXCEL_EPOCH + timedelta(days=current.item(0, 'report_date'))
+    snapshot = current.select(parse_date('report_date')).item(0, 0)
     saved = pl.concat([saved_report(f) for f in history], how='vertical_relaxed')
     plans, lm_date = previous_month_plans(saved, snapshot)
     regions, cases = shelf_life_facts(data_dir)
@@ -126,10 +165,10 @@ def _page(page: Page, current: pl.DataFrame, saved: pl.DataFrame, plans: pl.Data
         'cases_missing': int(rows['cs'].null_count()),
         'categories': [{'c': c, 'status': st} for c, st in PLAN_CATEGORIES],
         'lots': lots(rows, regions),
+        'outcome_method': dict(OUTCOME_METHOD),
         'trend': [{'m': r['cm_date'].strftime('%b'), 'date': r['cm_date'].isoformat(), 'batches': r['batches'],
-                   'lm': _pair(r['lm_kl'], r['lm_bdt']), 'cm': _pair(r['cm_kl'], r['cm_bdt'])}
-                  for r in trend.iter_rows(named=True)],
+                   **outcome_values(r)} for r in trend.iter_rows(named=True)],
         'outcomes': {'window': [d.strftime('%b') for d in window],
-                     'rows': [{'c': r['category'], 'n': r['batches'], 'lm': _pair(r['lm_kl'], r['lm_bdt']),
-                               'cm': _pair(r['cm_kl'], r['cm_bdt'])} for r in outcomes.iter_rows(named=True)]},
+                     'rows': [{'c': r['category'], 'n': r['batches'], **outcome_values(r)}
+                              for r in outcomes.iter_rows(named=True)]},
     }

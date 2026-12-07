@@ -17,7 +17,7 @@ from server.runs import (
 )
 
 
-def test_snapshot_inherits_first_non_null_labels_by_batch_key(tmp_path):
+def test_snapshot_does_not_synthesize_labels_from_ambiguous_prior_pairs(tmp_path):
     stock = pl.DataFrame({
         "report_date": [date(2026, 8, 30)] * 3,
         "Expiry Date": [date(2027, 1, 1)] * 3,
@@ -39,9 +39,10 @@ def test_snapshot_inherits_first_non_null_labels_by_batch_key(tmp_path):
     counts = {}
     snapshot(source, "2026-08-30", tmp_path / "history", tmp_path / "report.xlsx", [old], label_counts=counts)
     result = pl.read_excel(tmp_path / "history" / "snapshot.xlsx")
-    assert result["mitigation_status"].to_list() == ["Actionable", "Actionable", None]
-    assert result["action_plan"].to_list() == ["Sell", "Sell", None]
-    assert counts == {"mitigation_carried_batches": 2, "mitigation_unlabelled_batches": 1}
+    assert result["mitigation_status"].to_list() == [None, None, None]
+    assert result["action_plan"].to_list() == [None, None, None]
+    assert all("Ambiguous" in value for value in result["planning_issue"].head(2))
+    assert counts == {"mitigation_carried_batches": 0, "mitigation_unlabelled_batches": 3}
 
 
 def test_invalid_uploads_are_rejected_without_replacing_previous_files(tmp_path):

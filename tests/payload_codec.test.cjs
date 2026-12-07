@@ -55,7 +55,7 @@ test('FSNECodec lazily decodes Python-packed STATUS, SERIES and DOH pairs bit-fo
         kids: [{ name: 'Dhaka', id: 't0', level: 0, m: stKl1, kids: [{ name: 'BrandA', id: 'b0', level: 1, town: 'Dhaka', m: stKl1, kids: [] }] }],
       },
       facets: [
-        { town: 'Dhaka', brand: 'BrandA', parent: '101', pdesc: 'Alpha', category: 'Good stock', material: '9001', m: stM1, m_kl: stKl1 },
+        { town: 'Dhaka', brand: 'BrandA', parent: '101', pdesc: 'Alpha', category: 'Good stock', material: '9001', m: stM1, m_kl: stKl1, coverage: [{rows: 2, units: {bdt: {missing_rows: 1}}}, null] },
         { town: '', brand: 'BrandB', parent: '102', pdesc: '', category: 'Actionable', m: stM2, m_kl: stKl2 },
       ],
     },

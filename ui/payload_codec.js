@@ -44,6 +44,7 @@ function decodeStatusFacets(st){
       m_kl:mk,
     };
     if(mi>=0)row.material=M[mi];
+    if(st.facet_coverage?.[i]!=null)row.coverage=st.facet_coverage[i];
     facets[i]=row;
   }
   return facets;
@@ -140,7 +141,7 @@ function install(status,series){
       get(){
         const facets=decodeStatusFacets(status);
         Object.defineProperty(status,'facets',{value:facets,writable:true,configurable:true,enumerable:true});
-        delete status.f;delete status.bdt;delete status.kl;delete status.dict;
+        delete status.f;delete status.bdt;delete status.kl;delete status.dict;delete status.facet_coverage;
         return facets;
       },
     });

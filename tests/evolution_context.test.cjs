@@ -81,5 +81,5 @@ test('refchart legend and tooltip kind labels use domain measure names instead o
   ctx.isRslGroupLens=()=>false;
   assert.equal(ctx.nodeKindLabel({kind:'category'}),'Mitigation category');
   assert.equal(ctx.nodeKindLabel({kind:'added'}),'Exposure increase');
-  assert.equal(ctx.nodeKindLabel({kind:'resolved'}),'Resolved/Reduced');
+  assert.equal(ctx.nodeKindLabel({kind:'resolved'}),'Observed reduction');
 });
