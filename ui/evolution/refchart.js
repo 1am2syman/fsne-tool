@@ -114,11 +114,13 @@
       if (kind === 'category') return isRslGroupLens() ? 'RSL group' : 'Mitigation category';
       if (kind === 'added') return `${activeMeasureLabel()} increase`;
       if (kind === 'scope_entry') return 'Entered selected scope';
+      if (kind === 'prior_unavailable') return 'Earlier amount unavailable';
       if (kind === 'scope_exit') return 'Left selected scope';
       if (kind === 'sec_sales') return 'Sec Sales';
       if (kind === 'rotated_adjusted') return 'Other/unattributed reduction';
       if (kind === 'sales_unavailable') return 'Sales unavailable';
-      if (kind === 'resolved') return isRslGroupLens() ? 'Reduced/Exited' : 'Resolved/Reduced';
+      if (kind === 'amount_unavailable') return 'Next amount unavailable';
+      if (kind === 'resolved') return isRslGroupLens() ? 'Reduced/Exited' : 'Observed reduction';
       if (kind === 'rsl_downgrade') return RSL_DOWNGRADE_LABEL;
       return kind || '';
     }
@@ -477,17 +479,17 @@
       const rslCategoryItems = includeRslOver10M
         ? [['>10M', '>10M'], ['6M–10M', '6M–10M'], ['3M–6M', '3M–6M'], ['<3M', '<3M'], ['Unknown', 'Unknown']]
         : [[RSL_DOWNGRADE_CATEGORY, RSL_DOWNGRADE_LABEL], ['6M–10M', '6M–10M'], ['3M–6M', '3M–6M'], ['<3M', '<3M'], ['Unknown', 'Unknown']];
-      const mitigationExitItems = splitExitLens ? [['sec_sales', 'Sec Sales'], ['rotated_adjusted', 'Other/unattributed reduction']] : [['resolved', 'Resolved/Reduced']];
-      const extraCategories = [['good_stock', 'Good stock'], ['unclassified', 'Unclassified']]
+      const mitigationExitItems = splitExitLens ? [['sec_sales', 'Sec Sales'], ['rotated_adjusted', 'Other/unattributed reduction']] : [['resolved', 'Observed reduction']];
+      const extraCategories = [['good_stock', 'Good stock'], ['classification_conflict', 'Classification conflict'], ['unclassified', 'Unclassified']]
         .filter(([key]) => (DATA.nodes || []).some(node => node.category === key));
       const increaseLabel = `${activeMeasureLabel()} increase`;
       const items = rslLens
         ? [['month', 'Month total hub'], ...rslCategoryItems, ['added', increaseLabel], ...(splitExitLens ? mitigationExitItems : [['resolved', 'Reduced/Exited']])]
         : [['month', 'Month total hub'], ['sales_push', 'Sales push'], ['rotation', 'Rotation'], ['strategic_misc', 'Strategic Misc'], ['incorrect_stock', 'Incorrect stock'], ['tbc', 'TBC'], ['not_actionable', 'Not actionable'], ...extraCategories, ['added', increaseLabel], ...mitigationExitItems];
-      for (const [kind,label] of [['scope_entry','Entered selected scope'],['scope_exit','Left selected scope']]) {
+      for (const [kind,label] of [['scope_entry','Entered selected scope'],['prior_unavailable','Earlier amount unavailable'],['scope_exit','Left selected scope'],['amount_unavailable','Next amount unavailable']]) {
         if ((DATA.nodes || []).some(node => node.kind === kind)) items.push([kind,label]);
       }
-      const color = {scope_entry:'#eb5757',scope_exit:'#7c6f9b',month:'#23395d', sales_push:'#2f80ed', rotation:'#9b51e0', incorrect_stock:'#f2994a', tbc:'#f2c94c', strategic_misc:'#8b5cf6', not_actionable:'#27ae60', good_stock:'#059669', unclassified:'#64748B', added:'#eb5757', resolved:'#00a896', sec_sales:'#00A896', rotated_adjusted:'#64748B', sales_unavailable:'#94A3B8', ...RSL_COLORS};
+      const color = {amount_unavailable:'#94A3B8',prior_unavailable:'#94A3B8',scope_entry:'#eb5757',scope_exit:'#7c6f9b',month:'#23395d', sales_push:'#2f80ed', rotation:'#9b51e0', incorrect_stock:'#f2994a', tbc:'#f2c94c', strategic_misc:'#8b5cf6', not_actionable:'#27ae60', good_stock:'#059669', classification_conflict:'#9a7428', unclassified:'#64748B', added:'#eb5757', resolved:'#00a896', sec_sales:'#00A896', rotated_adjusted:'#64748B', sales_unavailable:'#94A3B8', ...RSL_COLORS};
       if ((DATA.nodes || []).some(node => node.kind === 'sales_unavailable')) items.push(['sales_unavailable', 'Sales unavailable']);
       d3.select(host.legend).selectAll('span').data(items).join('span')
         .html(d => `<i class="swatch${d[0] === 'sales_unavailable' ? ' hatch' : ''}" style="background:${color[d[0]]}"></i>${d[1]}`);
@@ -631,7 +633,7 @@
       });
 
       function contributionMonthKey(d) {
-        if (d.kind === 'added' || d.kind === 'scope_entry' || d.kind === 'rsl_downgrade') {
+        if (d.kind === 'added' || d.kind === 'scope_entry' || d.kind === 'prior_unavailable' || d.kind === 'rsl_downgrade') {
           const intakeLink = DATA.links.find(link => link.source === d.id && (nodeMetaById.get(link.target) || {}).kind === 'month');
           if (intakeLink) return nodeMetaById.get(intakeLink.target).month_key;
         }

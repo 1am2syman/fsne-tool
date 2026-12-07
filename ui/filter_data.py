@@ -10,18 +10,23 @@ import polars as pl
 
 from src.movement import (
     BRAND,
-    KEY,
     PARENT,
     RSL,
-    batch_key,
     normalise,
     transform_parent_series,
     transform_series,
 )
-from src.rescue import PAGES, _cohorts, category, monthly, saved_report
+from src.rescue import (
+    PAGES,
+    _cohorts,
+    category,
+    monthly,
+    outcome_aggregations,
+    saved_report,
+)
 from ui.movement_data import METHOD, SCOPE
 from ui.movement_data import payload as movement_payload
-from ui.rescue_data import shelf_life_facts
+from ui.rescue_data import OUTCOME_METHOD, outcome_values, shelf_life_facts
 
 _FIELDS = {'lm': 'lm_stock_bdt', 'o': 'cm_no_new_bdt', 'n': 'cm_new_bdt', 'r': 'reduced_bdt'}
 
@@ -43,19 +48,13 @@ def _materials(current: pl.DataFrame) -> dict:
 
 
 def _action_plan_filters(pages: dict, raw_history: Sequence[pl.DataFrame]) -> dict:
-    """Attach each cohort to its LM dimensions without changing cohort matching.
+    """Attach allocated exact LM row contributions to their own LM dimensions.
 
-    A movement key can have multiple exact batch rows. Use the largest LM LND
-    row for its dimensions, matching the plan selection inside rescue._cohorts;
-    never join cohort values to every batch and multiply the frozen measures.
+    Physical matching/allocation happens before filtering. Filtering a planned
+    member can therefore never pull in an unplanned member's opening amount.
     """
     saved = pl.concat([saved_report(frame) for frame in raw_history], how='vertical_relaxed')
-    dimensions = pl.concat([
-        normalise(frame).with_columns(
-            frame['lnd_fc_kl'].cast(pl.Float64, strict=False).fill_null(0.0).alias('_lnd'),
-        ) for frame in raw_history
-    ], how='vertical_relaxed').with_columns(
-        batch_key(),
+    dimensions = pl.concat([normalise(frame) for frame in raw_history], how='vertical_relaxed').with_columns(
         pl.col(BRAND).alias('brand'),
         pl.coalesce(pl.col(PARENT).replace('', None), 'material_code').fill_null('').alias('parent'),
     )
@@ -72,32 +71,30 @@ def _action_plan_filters(pages: dict, raw_history: Sequence[pl.DataFrame]) -> di
             ('filter_trend', (page.band,), None),
             ('filter_outcomes', page.outcome_bands, 'c'),
         ]:
-            lm = (dimensions.filter(pl.col(RSL).is_in(bands) & (pl.col('_lnd') > 0))
-                  .sort('_lnd', descending=True).group_by('_i', KEY)
-                  .agg(pl.col('brand', 'parent', 'town', 'material_code').first()))
+            lm = dimensions.select('_i', 'batch_index', 'brand', 'parent', 'town', 'material_code',
+                                   pl.lit(True).alias('_dimensioned'))
             cohorts = _cohorts(saved, bands).with_columns(category()).join(
-                lm, on=['_i', KEY], how='left', validate='1:1',
+                lm, on=['_i', 'batch_index'], how='left', validate='1:1',
             )
+            if cohorts['_dimensioned'].null_count():
+                raise ValueError('Action plan cohort rows must resolve to their own LM dimensions')
             by = ['brand', 'parent', 'town', 'material_code', 'cm_date'] + (['category'] if category_field else [])
-            grouped = cohorts.group_by(by).agg(
-                pl.col('lm_bdt', 'lm_kl', 'cm_bdt', 'cm_kl').sum(), pl.len().alias('n'),
-            ).sort(by)
+            grouped = cohorts.group_by(by).agg(outcome_aggregations()).sort(by)
             records = []
             for row in grouped.iter_rows(named=True):
                 record = {k: row[k] for k in ('brand', 'parent', 'town')}
                 record['material'] = row['material_code']
                 record.update({
                     'date': row['cm_date'].isoformat(),
-                    'lm': {'bdt': row['lm_bdt'], 'kl': row['lm_kl']},
-                    'cm': {'bdt': row['cm_bdt'], 'kl': row['cm_kl']},
+                    **outcome_values(row),
                 })
                 if category_field:
-                    record.update(c=row['category'], n=row['n'])
+                    record.update(c=row['category'], n=row['batches'])
                 else:
-                    record.update(m=row['cm_date'].strftime('%b'), batches=row['n'])
+                    record.update(m=row['cm_date'].strftime('%b'), batches=row['batches'])
                 records.append(record)
             filters[field] = records
-        result[key] = {**original, **filters}
+        result[key] = {**original, 'outcome_method': dict(OUTCOME_METHOD), **filters}
     return result
 
 

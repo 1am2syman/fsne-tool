@@ -25,6 +25,7 @@ def render(payload: dict | None = None, run: dict | None = None, *, global_filte
                 .replace("/*DIAGNOSTICS*/", (UI / "diagnostics.js").read_text(encoding="utf-8"))
                 .replace("/*DIAGNOSTIC_VIEWER*/", (UI / "diagnostic_viewer.js").read_text(encoding="utf-8"))
                 .replace("/*DOH_OVERLAY*/", (UI / "doh_overlay.js").read_text(encoding="utf-8"))
+                .replace("/*PLAN_REVIEW*/", (UI / "plan_review.js").read_text(encoding="utf-8") if (UI / "plan_review.js").is_file() else "")
                 .replace("/*ONBOARDING*/", (UI / "onboarding.js").read_text(encoding="utf-8"))
                 .replace("/*STORAGE*/", (UI / "storage.js").read_text(encoding="utf-8"))
                 .replace("/*HISTORY_INSPECTOR*/", (UI / "history_inspector.js").read_text(encoding="utf-8"))

@@ -1,0 +1,272 @@
+"""Tagged return validation and explicit classification decisions.
+
+Excel is an untrusted proposal. Only the two entry columns can become accepted
+facts; every comparison and diagnostic uses the immutable server export and the
+run's frozen report. Keeping a classification still accepts routine plan edits.
+"""
+from __future__ import annotations
+
+import json
+import math
+import re
+from datetime import date, datetime
+from pathlib import Path
+
+import polars as pl
+from openpyxl import load_workbook
+from openpyxl.utils.datetime import from_excel
+
+from src.classification import STATUS_VALUES, annotate, canonical_status
+
+from .errors import RunError
+from .plan_publication import digest
+
+FORMAT = 3
+POLICY_VERSION = 1
+TAG_SHEET = "_fsne_identity"
+ENTRIES = ("action_plan", "mitigation_status")
+IDENTITIES = {
+    "batch_index", "batch_key", "report_date", "Town", "Brand Name", "parent_material_code",
+    "Material Code", "material_desc", "Batch", "Batch code", "Expiry Date",
+    "Distributor Code", "Distributor code",
+}
+
+
+def audit_value(value):
+    """Portable audit JSON, retaining nonfinite source values explicitly."""
+    if isinstance(value, dict):
+        return {key: audit_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [audit_value(item) for item in value]
+    if isinstance(value, float) and not math.isfinite(value):
+        return {"nonfinite": str(value)}
+    if isinstance(value, (date, datetime)):
+        return value.isoformat()
+    return value
+
+
+def text(value):
+    return None if value is None or not str(value).strip() else str(value)
+
+
+def cell(value, column):
+    if column == "mitigation_status":
+        return canonical_status(value)
+    if value is None or isinstance(value, str) and not value.strip():
+        return None
+    if column in {"report_date", "Expiry Date"}:
+        if isinstance(value, (int, float)):
+            try:
+                return from_excel(value).date().isoformat()
+            except (ValueError, OverflowError, AttributeError):
+                return str(value)
+        if isinstance(value, (date, datetime)):
+            return value.isoformat()[:10]
+        return str(value)[:10]
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    return value
+
+
+def signature(run: Path, notes_stamp: str) -> dict:
+    snapshot = run / "history/snapshot.parquet"
+    if not snapshot.exists():
+        snapshot = run / "history/snapshot.xlsx"
+    snapshot_digest = digest(snapshot) if snapshot.exists() else "none"
+    meta = json.loads((run / "meta.json").read_text())
+    return {"report_digest": digest(run / "output/inferred_report.parquet"),
+            "snapshot_revision": meta.get("accepted_revision") or snapshot_digest,
+            "snapshot_digest": snapshot_digest,
+            "notes_stamp": notes_stamp, "policy_version": POLICY_VERSION, "format": FORMAT}
+
+
+def tag_workbook(path: Path, identity: dict) -> None:
+    book = load_workbook(path)
+    try:
+        sheet = book.create_sheet(TAG_SHEET)
+        sheet.append(["identity", json.dumps(identity, sort_keys=True)])
+        sheet.sheet_state = "veryHidden"
+        book.save(path)
+    finally:
+        book.close()
+
+
+def read_return(path: Path, run: Path, run_id: str, expected_signature: dict) -> tuple[pl.DataFrame, dict, list[dict], dict]:
+    try:
+        book = load_workbook(path, read_only=True, data_only=False)
+        try:
+            if TAG_SHEET not in book.sheetnames:
+                raise RunError("Untagged action plan; download a fresh workbook from this run")
+            identity_text = book[TAG_SHEET].cell(1, 2).value
+            if not isinstance(identity_text, str):
+                raise RunError("Invalid action plan export identity")
+            identity = json.loads(identity_text)
+            if not isinstance(identity, dict) or identity.get("run_id") != run_id:
+                raise RunError("Action plan belongs to a different run")
+            export_id = identity.get("export_id", "")
+            if not isinstance(export_id, str) or not re.fullmatch(r"[0-9a-f]{32}", export_id):
+                raise RunError("Invalid action plan export identity")
+            root = run / "exports" / export_id
+            stored = json.loads((root / "baseline.json").read_text())
+            if identity != stored["identity"]:
+                raise RunError("Action plan identity was changed")
+            if any(identity.get(key) != value for key, value in expected_signature.items()):
+                raise RunError("Stale action plan; download a fresh workbook and check it again")
+            baseline_path = root / "baseline.parquet"
+            if digest(baseline_path) != stored["baseline_digest"]:
+                raise RunError("Server export baseline is damaged")
+            baseline = pl.read_parquet(baseline_path)
+            sheet = book["Sheet1"]
+            rows = iter(sheet.values)
+            headers = next(rows)
+            if len(set(headers)) != len(headers) or set(headers) != set(baseline.columns):
+                raise RunError("Returned columns differ from the exported workbook")
+            returned = []
+            for values in rows:
+                if not any(v is not None for v in values):
+                    continue
+                returned.append(dict(zip(headers, values, strict=True)))
+        finally:
+            book.close()
+    except RunError:
+        raise
+    except Exception as exc:
+        raise RunError("Could not validate this tagged action plan. Download a fresh workbook.") from exc
+    exported = {str(row["batch_index"]): row for row in baseline.to_dicts()}
+    keys = [str(row["batch_index"]) if row.get("batch_index") is not None else "" for row in returned]
+    if any(not k.strip() for k in keys) or len(set(keys)) != len(keys):
+        raise RunError("batch_index must be nonempty and unique")
+    if set(keys) != set(exported):
+        raise RunError("Batch mismatch: returned batch_index identities differ from the export")
+    protected = []
+    entries = []
+    for key, row in zip(keys, returned, strict=True):
+        base = exported[key]
+        for column in baseline.columns:
+            if column in ENTRIES:
+                if isinstance(row[column], str) and row[column].startswith("="):
+                    raise RunError("Entry formulas are not accepted; return literal status and plan text")
+                continue
+            before_cell = cell(base[column], column)
+            returned_cell = cell(row[column], column)
+            # Excel stores only 15 significant digits; compare its own roundtrip
+            # precision for protected numeric cells, not binary float noise.
+            if isinstance(before_cell, float) and isinstance(returned_cell, (int, float)):
+                before_cell = float(format(before_cell, '.15g'))
+                returned_cell = float(format(returned_cell, '.15g'))
+            if returned_cell != before_cell:
+                if column in IDENTITIES:
+                    raise RunError(f"Immutable identity changed: {key} / {column}")
+                protected.append({"batch_index": key, "column": column,
+                                  "before": cell(base[column], column), "returned": cell(row[column], column)})
+        entries.append({"batch_index": key, "action_plan": text(row["action_plan"]),
+                        "mitigation_status": canonical_status(row["mitigation_status"]),
+                        "original_status": text(row["mitigation_status"])})
+    frame = pl.DataFrame(entries, schema={"batch_index": pl.String, "action_plan": pl.String,
+                                         "mitigation_status": pl.String, "original_status": pl.String})
+    return frame, identity, protected, exported
+
+
+def review_proposal(accepted: pl.DataFrame, proposed: pl.DataFrame, exported: dict, protected: list[dict]) -> dict:
+    """Include all affected rows, including inherited conflicts and draft prefills."""
+    proposals = {r["batch_index"]: r for r in proposed.to_dicts()}
+    facts = accepted.drop([c for c in ("action_plan", "mitigation_status", "original_status") if c in accepted.columns])
+    checked = annotate(facts.join(proposed, on="batch_index", validate="1:1", maintain_order="left"))
+    diagnostics = {r["batch_index"]: r for r in checked.to_dicts()}
+    review, routine = [], []
+    unknown = sorted({v for v in proposed["mitigation_status"].drop_nulls() if v not in STATUS_VALUES})
+    for before in annotate(accepted).to_dicts():
+        key = before["batch_index"]
+        proposal, export, diag = proposals[key], exported[key], diagnostics[key]
+        old_status, new_status = canonical_status(before.get("mitigation_status")), proposal["mitigation_status"]
+        old_plan, new_plan = text(before.get("action_plan")), proposal["action_plan"]
+        changed = old_status != new_status
+        status_returned = cell(export.get("mitigation_status"), "mitigation_status") != new_status
+        plan_returned = text(export.get("action_plan")) != new_plan
+        conflict = bool(before.get("classification_conflict") or diag.get("classification_conflict"))
+        unknown_row = new_status is not None and new_status not in STATUS_VALUES
+        required = changed or conflict or unknown_row
+        note_issue = export.get("planning_issue")
+        note_proposal = export.get("note_proposed_status") is not None or export.get("note_proposed_plan") is not None
+        if old_plan != new_plan:
+            routine.append({"batch_index": key, "before_plan": old_plan, "proposed_plan": new_plan})
+        if required or old_plan != new_plan or status_returned or plan_returned or note_proposal or note_issue:
+            source = "returned" if status_returned or plan_returned else export.get("planning_source") or "accepted"
+            issue = diag.get("classification_issue") or before.get("classification_issue") or note_issue
+            review.append({"batch_index": key, "before_status": old_status, "proposed_status": new_status,
+                           "before_plan": old_plan, "proposed_plan": new_plan, "source": source,
+                           "issue": issue, "exposure_bdt": cell(before.get("exposure_bdt"), "exposure_bdt"),
+                           "exposure_kl": cell(before.get("exposure_kl"), "exposure_kl"),
+                           "requires_resolution": required, "classification_conflict": conflict,
+                           "change_kind": "cleared" if changed and new_status is None else "classification" if changed else "conflict" if conflict else "plan",
+                           "note_proposed_status": export.get("note_proposed_status"),
+                           "note_proposed_plan": export.get("note_proposed_plan")})
+    return {"batches_matched": accepted.height, "blank_remarks": proposed["action_plan"].null_count(),
+            "blank_statuses": proposed["mitigation_status"].null_count(),
+            "unrecognised_statuses": sum(v is not None and v not in STATUS_VALUES for v in proposed["mitigation_status"]),
+            "unrecognised_values": unknown, "review": review,
+            "conflicts": sum(row["classification_conflict"] for row in review),
+            "protected_changes": len(protected), "protected_changes_list": protected,
+            "routine_plan_edits": {"count": len(routine), "rows": routine}}
+
+
+def resolve_decisions(accepted: pl.DataFrame, proposals: list[dict], review: list[dict], decisions: dict | None) -> tuple[pl.DataFrame, list[dict]]:
+    """Resolve all classifications together; a failure publishes nothing.
+
+    keep preserves the accepted status, while plan edits are always independent.
+    Existing unknowns can be explicitly retained as Unclassified with original
+    text in the audit. set and retaining an existing Good conflict need a reason.
+    A new inconsistent Good label cannot be confirmed through any choice.
+    """
+    if decisions is None:
+        decisions = {}
+    if not isinstance(decisions, dict):
+        raise RunError("decisions must be an object keyed by batch_index")
+    before = {row["batch_index"]: row for row in annotate(accepted).to_dicts()}
+    reviews = {row["batch_index"]: row for row in review}
+    if set(decisions) - set(before):
+        raise RunError("Decision refers to an unknown batch_index")
+    result, audit = [], []
+    for proposal in proposals:
+        key = proposal["batch_index"]
+        old = before[key]
+        status = canonical_status(proposal["mitigation_status"])
+        decision = decisions.get(key)
+        required = reviews.get(key, {}).get("requires_resolution", False)
+        if required and decision is None:
+            raise RunError(f"Explicit classification decision required: {key}")
+        choice, reason = "use", "Reviewed returned classification"
+        if decision is not None:
+            if not isinstance(decision, dict) or decision.get("choice") not in {"keep", "use", "set"}:
+                raise RunError(f"Invalid classification decision: {key}")
+            choice = decision["choice"]
+            reason = str(decision.get("reason") or "").strip()
+            if choice == "set":
+                if "status" not in decision or not reason:
+                    raise RunError(f"An explicit status and reason are required: {key}")
+                status = canonical_status(decision["status"])
+            elif choice == "keep":
+                status = canonical_status(old.get("mitigation_status"))
+                if status is not None and status not in STATUS_VALUES:
+                    status = None
+                if old.get("classification_conflict") and not reason:
+                    raise RunError(f"A reason is required to retain a classification conflict: {key}")
+            reason = reason or "Reviewed returned classification"
+        if status is not None and status not in STATUS_VALUES:
+            raise RunError(f"Unknown classification must be resolved: {key}")
+        accepted_row = {**old, "action_plan": proposal["action_plan"], "mitigation_status": status,
+                        "original_status": old.get("original_status", old.get("mitigation_status")) if choice == "keep"
+                        else proposal.get("original_status") if choice == "use" else status,
+                        "planning_source": "accepted", "planning_issue": None,
+                        "note_proposed_status": None, "note_proposed_plan": None}
+        result.append(accepted_row)
+        if key in reviews or decision is not None:
+            audit.append({"batch_index": key, "before": old, "proposed": proposal,
+                          "accepted_status": status, "accepted_plan": proposal["action_plan"],
+                          "source": reviews.get(key, {}).get("source", "accepted"), "choice": choice, "reason": reason})
+    frame = annotate(pl.DataFrame(result, schema=accepted.schema, strict=False))
+    for row in frame.filter(pl.col("classification_conflict")).to_dicts():
+        key = row["batch_index"]
+        if decisions.get(key, {}).get("choice") != "keep" or not before[key].get("classification_conflict"):
+            raise RunError(f"Good stock conflicts with frozen risk facts; choose another classification: {key}")
+    return frame, audit

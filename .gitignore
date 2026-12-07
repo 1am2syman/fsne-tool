@@ -31,6 +31,7 @@ output/*
 
 # Local agent state and validation evidence
 .pi/
+.unlazy/
 validation-artifacts/
 
 # Per-run uploads and results written by the app server

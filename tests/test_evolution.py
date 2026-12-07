@@ -431,7 +431,7 @@ class EvolutionSelectionTests(unittest.TestCase):
         self.assert_totals(payload, [400, 1000, 600, 600])
         self.assertEqual(self.category_value(payload, 2, 'sales_push'), 500)
         self.assertEqual(self.category_value(payload, 2, 'rotation'), 500)
-        self.assertEqual(self.category_value(payload, 4, 'good_stock'), 600)
+        self.assertEqual(self.category_value(payload, 4, 'classification_conflict'), 600)
         self.assertEqual(payload['metadata']['lens']['category_dimension'], 'mitigation_category')
         self.assertEqual(payload['metadata']['lens']['included_good_stock_policy'], 'included')
         self.assertEqual(payload['selection_path'], path)

@@ -16,7 +16,7 @@ import sys
 import polars as pl
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
-from src import evolution
+from src import evolution, movement
 from src.movement import normalise, read_raw_reports
 from ui.filter_data import enrich_payload
 from ui.movement_data import payload as movement_payload
@@ -25,7 +25,7 @@ from ui.render import render
 from ui.rescue_data import build_pages as action_plan_pages
 from ui.run_rate_data import build_current
 from ui.sales_push_data import build_payload as sales_push_payload
-from ui.status_data import build_payload, with_categories
+from ui.status_data import build_payload, finalize_snapshot
 from ui.transfer_data import build_payload as transfer_payload
 
 d = pathlib.Path(__file__).parent
@@ -35,8 +35,11 @@ _ap.add_argument('--history-dir', type=pathlib.Path, default=d.parent / 'history
 _ap.add_argument('--output-dir', type=pathlib.Path, default=d.parent / 'output')
 _ap.add_argument('--html', type=pathlib.Path, default=d / 'index.html')
 _ap.add_argument('--frozen', action='store_true', help='reuse this run’s frozen report, rates and DOH data')
+_ap.add_argument('--finalize-snapshot', action='store_true', help='new unpublished runs only: finalize current snapshot from final inference')
 _ap.add_argument('--payload', type=pathlib.Path, default=None, help='write run data instead of a full HTML page')
 _args = _ap.parse_args()
+if _args.frozen and _args.finalize_snapshot:
+    _ap.error('--frozen and --finalize-snapshot are mutually exclusive')
 DATA, HIST, OUT, HTML = (p.resolve() for p in (_args.data_dir, _args.history_dir, _args.output_dir, _args.html))
 raw_history = read_raw_reports(HIST)
 history = pl.concat([normalise(f) for f in raw_history], how='vertical_relaxed')
@@ -54,11 +57,9 @@ if _args.frozen:
         status = existing['STATUS']
     except (OSError, ValueError, KeyError) as exc:
         raise SystemExit('Frozen dashboard data could not be read; accepted results are unchanged') from exc
-    # All-stock totals stay frozen; category facts follow accepted plan statuses.
-    if (status['labels'] != [m.strftime('%b %Y') for m in status_months]
-            or not {'groups', 'total', 'total_kl'} <= status.keys()):
-        status = build_payload(HIST, status_months)
-    status = with_categories(status, raw_history, current=pl.read_parquet(OUT / 'inferred_report.parquet'))
+    # Legacy derived totals may differ from history. Reconcile the read payload
+    # to immutable accepted snapshots without recalculating any frozen amounts.
+    status = build_payload(HIST, status_months)
     payload = {**existing, 'SERIES': series, 'STATUS': status}
     # The action plan pages depend only on this run's frozen report, last month's saved plans and
     # its shelf-life file, so rebuilding them here is idempotent and upgrades older runs.
@@ -75,11 +76,18 @@ else:
     if latest_saved is None:
         raise ValueError('Latest movement snapshot is absent from saved reports')
     current, refreshed, doh, impact = build_current(DATA, latest_saved, months[-1], OUT)
+    if _args.finalize_snapshot:
+        finalize_snapshot(current, HIST)
+        raw_history = read_raw_reports(HIST)
+        history = pl.concat([normalise(f) for f in raw_history], how='vertical_relaxed')
+        series = movement_payload(history)
+        movement.build_series(history_dir=HIST).write_parquet(OUT / 'movement_series.parquet')
+        movement.build_parent_series(history_dir=HIST).write_parquet(OUT / 'movement_parents.parquet')
     (OUT / 'run_rate_impact.json').write_text(json.dumps(impact, indent=2) + '\n')
     (OUT / 'current_measures.json').write_text(json.dumps(impact['measures_after'], indent=2) + '\n')
     series['doh'] = doh
     batch = current.sort('total_closing_stock_bdt', descending=True, nulls_last=True).head(400).to_dicts()
-    status = build_payload(HIST, status_months, current=refreshed)
+    status = build_payload(HIST, status_months)
     transfer = transfer_payload(current, DATA, OUT)
     sales_push = sales_push_payload(DATA, current)
     action_plans = action_plan_pages(current, raw_history, DATA, OUT)

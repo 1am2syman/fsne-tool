@@ -41,10 +41,10 @@ def check_stock_inclusion(unit,scale):
     assert [total(graph,j) for j in (1,2,3)]==[1000*scale]*3
     assert graph['metadata']['lens']['included_good_stock_policy']=='included'
     assert not any(x['kind']=='added' for x in graph['nodes'])
-    assert {x.get('category') for x in graph['nodes'] if x['kind']=='category'}=={'good_stock','sales_push','unclassified'}
+    assert {x.get('category') for x in graph['nodes'] if x['kind']=='category'}=={'classification_conflict','sales_push','unclassified'}
     exposure=evo.build_lens(prep,evo.LENS_BY_ID['exposure'],unit)
-    assert [total(exposure,j) for j in (1,2,3)]==[0,500*scale,0]
-    selected=evo.build_selection_path(prep,evo.LENS_BY_ID['stock'],unit,{},[{'node':'category:M1:good_stock'}])
+    assert [total(exposure,j) for j in (1,2,3)]==[500*scale]*3
+    selected=evo.build_selection_path(prep,evo.LENS_BY_ID['stock'],unit,{},[{'node':'category:M1:classification_conflict'}])
     assert total(selected,1)==1000*scale
 
 
@@ -87,8 +87,8 @@ def test_historical_details_include_months_outside_dashboard_window():
 def test_canonical_history_current_fields_unknown_labels_and_monthly_cutoff():
     prep=prepared([stock(6,status='Good stock',mitigation_status_category='Actionable',action_plan='Rotation',action_plan_remarks='Sales push'),
                    stock(7,status='unknown not actionable label')])
-    assert prep.frame['mit'].to_list()==['good_stock',None]
-    assert prep.frame['category'].to_list()==['Good stock','Unclassified']
+    assert prep.frame['mit'].to_list()==['classification_conflict','unclassified']
+    assert prep.frame['category'].to_list()==['Classification conflict','Unclassified']
     current=prepared([stock(6,plan='Rotation',action_plan_remarks='Sales push')])
     assert current.frame['mit'][0]=='rotation'
     rows=[stock(6,amount=100,report_date=dt.date(2026,6,15)),stock(6,amount=200)]
@@ -198,7 +198,7 @@ def test_snapshot_attributes_use_current_rsl_and_exposure():
 
 
 def test_snapshot_mixes_preserve_split_physical_rows_and_category_context():
-    prep=prepared([stock(rsl='>10M',amount=400,status='Good stock',exposure_bdt=0),
+    prep=prepared([stock(rsl='>10M',amount=400,status='Good stock',exposure_bdt=0,exposure_kl=0,lnd_fc_bdt=0,lnd_fc_kl=0),
                    stock(rsl='3M–6M',amount=600,exposure_bdt=300)])
     rsl=evo.build_lens(prep,evo.LENS_BY_ID['rsl'],'bdt')
     high=next(n for n in rsl['nodes'] if n['id']=='category:M1:rsl:>10M')
@@ -291,20 +291,20 @@ def test_unfiltered_exposure_and_lnd_do_not_emit_scope_nodes_for_good_stock_tran
         stock(8,batch='b1',status='Actionable',rsl='>10M',exposure_bdt=500,lnd_fc_bdt=250),
     ]
     prep=prepared(rows)
-    for lens_id, expected in [('exposure', 500), ('lnd', 250), ('cohort', 500)]:
+    for lens_id, expected in [('exposure', 0), ('lnd', 0), ('cohort', 500)]:
         graph=evo.build_lens(prep,evo.LENS_BY_ID[lens_id],'bdt')
         assert not any(n['kind'] in ('scope_entry','scope_exit') for n in graph['nodes']),lens_id
         assert sum(x['value'] for x in graph['links'] if x['target'].endswith(':resolved'))==expected
         assert sum(x['value'] for x in graph['links'] if x['source'].endswith(':added'))==expected
 
-    # With an explicit RSL filter, Good stock transitions stay resolved/added while RSL aging goes to scope_exit.
+    # Ordinary Good-label transfers retain totals; explicit RSL aging is a scope exit.
     mixed=prepared(rows+[
         stock(6,batch='b2',status='Actionable',rsl='>10M',exposure_bdt=300),
         stock(7,batch='b2',status='Actionable',rsl='6M–10M',exposure_bdt=300),
     ])
     graph=evo.build_lens(mixed.scoped({'rsl':['>10M']}),evo.LENS_BY_ID['exposure'],'bdt')
     assert sum(x['value'] for x in graph['links'] if x['target'].endswith(':scope_exit'))==300
-    assert sum(x['value'] for x in graph['links'] if x['target'].endswith(':resolved'))==500
+    assert sum(x['value'] for x in graph['links'] if x['target'].endswith(':resolved'))==0
     assert not any(n['kind']=='scope_entry' for n in graph['nodes'])
 
 

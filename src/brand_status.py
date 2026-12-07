@@ -6,18 +6,20 @@ Percentages are calculated from summed BDT, never averaged from batch percentage
 """
 import polars as pl
 
+from .classification import annotate, report_category
 from .io import date as parse_date
-from .stock_categories import category, status_column
 
 ORDER = ['< 3M', '3M - 6M', '6M - 10M', '> 10M']
 METRICS = ['stock', 'exposure', 'lnd']
 KEYS = ['month', 'town', 'brand', 'parent', 'description', 'rsl', 'category']
+COVERAGE = ['rows', 'conflict_rows', 'unclassified_rows', 'unknown_status_rows', 'incomplete_input_rows', 'missing_rows', 'conflict_known_total', 'unclassified_known_total']
 
 
 def normalise(frame: pl.DataFrame, unit: str = "bdt") -> pl.DataFrame:
     def text(name: str) -> pl.Expr:
         return pl.col(name).cast(pl.String).str.strip_chars().replace('', None)
 
+    frame = annotate(frame)
     return frame.select(
         parse_date('report_date').alias('date'),
         text('Town').fill_null('Unknown town').alias('town'),
@@ -26,10 +28,21 @@ def normalise(frame: pl.DataFrame, unit: str = "bdt") -> pl.DataFrame:
         text('Material Code').alias('material'),
         text('material_desc').alias('description'),
         text('rsl_group').fill_null('Unknown').alias('rsl'),
-        category(status_column(frame)),
-        *[pl.col(source).cast(pl.Float64, strict=True).fill_null(0).alias(target)
+        report_category(frame),
+        'classification_conflict', 'classification_issue', 'exposure_bdt_missing', 'exposure_kl_missing',
+        pl.col('classification_unknown_status').cast(pl.Int64).alias('unknown_status_rows'),
+        pl.col('classification_incomplete_inputs').cast(pl.Int64).alias('incomplete_input_rows'),
+        *[pl.when(pl.col(source).cast(pl.Float64, strict=target == 'stock').is_finite())
+          .then(pl.col(source).cast(pl.Float64, strict=target == 'stock')).otherwise(None).alias(target)
           for source, target in zip([f'total_closing_stock_{unit}', f'exposure_{unit}', f'lnd_fc_{unit}'], METRICS, strict=True)],
-    ).filter(pl.col('date').is_not_null())
+    ).filter(pl.col('date').is_not_null()).with_columns(
+        pl.lit(1).alias('rows'),
+        pl.col('classification_conflict').cast(pl.Int64).alias('conflict_rows'),
+        (pl.col('category') == 'Unclassified').cast(pl.Int64).alias('unclassified_rows'),
+        pl.col(f'exposure_{unit}_missing').cast(pl.Int64).alias('missing_rows'),
+        pl.when(pl.col('classification_conflict')).then(pl.col('exposure')).otherwise(0).alias('conflict_known_total'),
+        pl.when(pl.col('category') == 'Unclassified').then(pl.col('exposure')).otherwise(0).alias('unclassified_known_total'),
+    )
 
 
 def aggregate(history: pl.DataFrame, *, materials: bool = False) -> pl.DataFrame:
@@ -41,6 +54,6 @@ def aggregate(history: pl.DataFrame, *, materials: bool = False) -> pl.DataFrame
         pl.col('description').drop_nulls().first().alias('fallback'),
     ).select('brand', 'parent', pl.coalesce('own', 'fallback', 'parent').alias('description'))
     return (h.drop('description').join(descriptions, on=['brand', 'parent'])
-            .group_by([*KEYS, *(['material'] if materials else [])]).agg(pl.col(METRICS).sum()).sort(KEYS))
+            .group_by([*KEYS, *(['material'] if materials else [])]).agg(pl.col([*METRICS, *[c for c in COVERAGE if c in h.columns]]).sum()).sort(KEYS))
 
 

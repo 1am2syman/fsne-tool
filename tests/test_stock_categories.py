@@ -39,13 +39,17 @@ def test_legacy_and_current_statuses_partition_both_units_without_losing_stock()
         before = copy.deepcopy(status)
         data = with_categories(status, [frame])
         assert status == before
-        assert {k: v for k, v in data.items() if k not in {'categories', 'facets'}} == before
+        assert data['total'] == before['total']
+        assert data['total_kl'] == before['total_kl']
+        assert data['reporting_schema'] == 2
+        assert data['coverage'][0]['conflict_rows'] == 1
         assert data['categories'] == CATEGORIES
         for field, source in [('m', 'bdt'), ('m_kl', 'kl')]:
             for j, metric in enumerate(['total_closing_stock', 'exposure', 'lnd_fc']):
                 assert total(data['facets'], field, 0, j) == pytest.approx(frame[f'{metric}_{source}'].sum())
         stock = {c: total([r for r in data['facets'] if r['category'] == c], 'm_kl', 0) for c in CATEGORIES}
-        assert stock == {'Actionable': 3, 'Non actionable': 3, 'Incorrect stock': 4, 'Good stock': 5, 'Unclassified': 30}
+        assert stock == {'Actionable': 3, 'Non actionable': 3, 'Incorrect stock': 4,
+                         'Good stock': 0, 'Classification conflict': 5, 'Unclassified': 30}
         assert {r['pdesc'] for r in data['facets']} == {'Parent SKU'}
         assert len({(r['town'], r['brand'], r['parent']) for r in data['facets']}) == 1
 
@@ -65,7 +69,7 @@ def test_latest_whole_snapshot_selected_before_categories_and_missing_months_sta
     assert data['total']['m'][1] is None
 
 
-def test_frozen_latest_measures_use_saved_prices_and_private_accepted_statuses():
+def test_frozen_latest_measures_use_private_snapshot_amounts_and_accepted_statuses():
     july = saved(date(2026, 7, 31), ['Actionable'])
     august = saved(date(2026, 8, 31), ['Not actionable'])
     # The frozen calculation uses a different price and deliberately has no planning labels.
@@ -79,12 +83,13 @@ def test_frozen_latest_measures_use_saved_prices_and_private_accepted_statuses()
     assert data['total'] == before['total']
     assert total(data['facets'], 'm', 0, 1) == 80
     assert total(data['facets'], 'm', 1, 0) == 100
-    assert total(data['facets'], 'm', 1, 1) == 40
-    assert total(data['facets'], 'm', 1, 2) == 20
-    assert total(data['facets'], 'm_kl', 1, 1) == .4
+    assert total(data['facets'], 'm', 1, 1) == august['exposure_bdt'].sum()
+    assert total(data['facets'], 'm', 1, 2) == august['lnd_fc_bdt'].sum()
+    assert total(data['facets'], 'm_kl', 1, 1) == august['exposure_kl'].sum()
     assert next(r for r in data['facets'] if r['m'][1])['category'] == 'Non actionable'
-    with pytest.raises(ValueError, match='identities'):
-        with_categories(status, [july, august], current=current.with_columns(pl.lit('wrong').alias('batch_index')))
+    # An obsolete report overlay is irrelevant to the accepted snapshot basis.
+    ignored = with_categories(status, [july, august], current=current.with_columns(pl.lit('wrong').alias('batch_index')))
+    assert ignored == data
 
 
 def test_builder_uses_authoritative_parquet_and_default_facets_conserve_tree(tmp_path):

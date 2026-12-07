@@ -37,9 +37,10 @@ from openpyxl.worksheet.table import Table
 
 from src.saved_reports import copy_saved_report, read_saved_report
 
-from . import plan_notes
+from . import plan_import, plan_notes, plan_publication
 from .action_plans import STATUSES, ActionPlanCycle, decorate, previous_month
 from .errors import RunError
+from .plan_baseline import build_baseline
 
 ROOT = Path(__file__).resolve().parent.parent
 BUNDLED_HISTORY = ROOT / "history"
@@ -214,6 +215,7 @@ class Store:
             self._job_operations = {}
             self.process = None
             self.process_run: str | None = None
+            self.recover_publications()
             self._recover_interrupted()
             self.worker = threading.Thread(target=self._worker, daemon=True, name="fsne-runs")
             if start_worker:
@@ -303,6 +305,7 @@ class Store:
         if self._private_cache:
             self.cache_dir = self.dir / ".fsne-cache"
         try:
+            self.recover_publications()
             self._recover_interrupted()
             replacement.verify_roots()
             if save is not None:
@@ -427,7 +430,16 @@ class Store:
     def path(self, run_id: str) -> Path:
         if not RUN_ID.fullmatch(run_id):
             raise RunError("Unknown run")
-        return self.dir / run_id
+        with self.lock:
+            run = self.dir / run_id
+            plan_publication.recover(run)
+            return run
+
+    def recover_publications(self) -> None:
+        with self.lock:
+            for run in self.dir.glob("RUN-*"):
+                if run.is_dir() and RUN_ID.fullmatch(run.name):
+                    plan_publication.recover(run)
 
     def _write(self, meta: dict) -> None:
         with self.lock:
@@ -452,10 +464,11 @@ class Store:
                                         "mitigation_unlabelled_batches": len(statuses) - labelled})
 
     def get(self, run_id: str) -> dict:
-        try:
-            return decorate(json.loads((self.path(run_id) / "meta.json").read_text()))
-        except FileNotFoundError:
-            raise RunError("Unknown run") from None
+        with self.lock:
+            try:
+                return decorate(json.loads((self.path(run_id) / "meta.json").read_text()))
+            except FileNotFoundError:
+                raise RunError("Unknown run") from None
 
     def update(self, run_id: str, **fields: object) -> dict:
         with self.lock:
@@ -465,13 +478,15 @@ class Store:
             return decorate(meta)
 
     def list(self) -> list[dict]:
-        metas = []
-        for p in sorted(self.dir.glob("RUN-*/meta.json"), reverse=True):
-            try:
-                metas.append(decorate(json.loads(p.read_text())))
-            except (OSError, ValueError):
-                continue
-        return sorted(metas, key=lambda m: int(m["id"][4:]), reverse=True)
+        with self.lock:
+            self.recover_publications()
+            metas = []
+            for p in sorted(self.dir.glob("RUN-*/meta.json"), reverse=True):
+                try:
+                    metas.append(decorate(json.loads(p.read_text())))
+                except (OSError, ValueError):
+                    continue
+            return sorted(metas, key=lambda m: int(m["id"][4:]), reverse=True)
 
     # ---- lifecycle -----------------------------------------------------
     def create(self, label: str, *, archive_previous: bool = False, started_by: str = "local") -> dict:
@@ -732,42 +747,64 @@ class Store:
                             copy.replace(link)
 
     def action_plan_path(self, run_id: str) -> Path:
-        """Build or upgrade an older export from its frozen private history."""
+        """Export the final frozen facts and retain a server-owned tagged baseline."""
         with self.lock:
             meta = self.get(run_id)
             if meta["status"] != "ok":
                 raise RunError("That run has no completed report")
+            run = self.path(run_id)
+            target = run / "output/action_plan.xlsx"
+            parquet = run / "output/inferred_report.parquet"
+            if not parquet.is_file():
+                raise RunError("This run's source report is missing; calculate it again to export an action plan.")
+            plans = plan_notes.read(run)
+            noted = plan_notes.stamp(plans)
+            signature = plan_import.signature(run, noted)
             run_date = meta.get("run_date")
             if not run_date:
                 started = datetime.fromisoformat(meta.get("started") or meta["created"])
                 run_date = started.astimezone().date().isoformat()
-            run = self.path(run_id)
-            target = run / "output" / "action_plan.xlsx"
-            plans = plan_notes.read(run)
-            noted = plan_notes.stamp(plans)
-            # Rebuilt when the format is old or the page notes changed since the last export.
-            if not target.exists() or meta.get("action_plan_format") != 2 or meta.get("action_plan_notes", "") != noted:
-                import polars as pl
+            if (target.exists() and meta.get("action_plan_format") == plan_import.FORMAT
+                    and meta.get("action_plan_signature") == signature):
+                if not meta.get("run_date"):
+                    self.update(run_id, run_date=run_date)
+                return target
+            import polars as pl
 
-                parquet = run / "output" / "inferred_report.parquet"
-                if not parquet.is_file():
-                    raise RunError("This run's source report is missing; calculate it again to export an action plan.")
-                paths = sorted((run / "history").glob("saved-*.xlsx"))
-                with tempfile.TemporaryDirectory(prefix=".export-", dir=target.parent) as directory:
-                    staged = Path(directory) / target.name
-                    write_action_plan(pl.read_parquet(parquet), meta["report_date"], staged,
-                                      {} if meta.get("history_override") else history_by_date(paths),
-                                      entries=plan_notes.entries(run, plans))
-                    op = getattr(self._request, "operation", None)
-                    if op is not None:
-                        op.enter_publication()
-                    staged.replace(target)
-                    self.update(run_id, run_date=run_date, action_plan_format=2, action_plan_notes=noted)
-            elif not meta.get("run_date"):
+            paths = sorted((run / "history").glob("saved-*.xlsx"))
+            accepted = (read_saved_report(run / "history/snapshot.xlsx")
+                        if meta.get("plan_upload") and (run / "history/snapshot.xlsx").exists() else None)
+            identity = {**signature, "run_id": run_id, "export_id": uuid.uuid4().hex}
+            exports = run / "exports"
+            exports.mkdir(exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix=".export-", dir=exports) as directory:
+                staged = Path(directory)
+                frame = write_action_plan(
+                    pl.read_parquet(parquet), meta["report_date"], staged / "workbook.xlsx",
+                    {} if meta.get("history_override") else history_by_date(paths),
+                    entries=plan_notes.entries(run, plans), accepted=accepted,
+                )
                 op = getattr(self._request, "operation", None)
+                if op is not None and op.cancel_event.is_set():
+                    # Do not validate, tag or retain a workbook from a cancelled export.
+                    raise InterruptedError("operation cancelled before publication")
+                frame.write_parquet(staged / "baseline.parquet")
+                plan_publication.atomic_json(staged / "baseline.json", {
+                    "identity": identity, "baseline_digest": plan_publication.digest(staged / "baseline.parquet"),
+                })
+                plan_import.tag_workbook(staged / "workbook.xlsx", identity)
+                plan_publication.sync_tree(staged)
                 if op is not None:
                     op.enter_publication()
-                self.update(run_id, run_date=run_date)
+                baseline = exports / identity["export_id"]
+                staged.replace(baseline)
+                plan_publication.sync_dir(exports)
+                temporary = target.with_suffix(".tmp")
+                shutil.copyfile(baseline / "workbook.xlsx", temporary)
+                temporary.replace(target)
+                self.update(run_id, run_date=run_date, action_plan_format=plan_import.FORMAT,
+                            action_plan_notes=noted, action_plan_signature=signature,
+                            action_plan_export_id=identity["export_id"])
             return target
 
     def plan_notes(self, run_id: str) -> dict:
@@ -920,7 +957,7 @@ class Store:
                 sorted((run / "history-source").glob("*.xlsx")),
                 label_counts=label_counts, carry_labels=not self.get(run_id).get("history_override", False),
             )
-        self.update(run_id, action_plan_format=2, summary={**self.get(run_id).get("summary", {}), **label_counts})
+        self.update(run_id, action_plan_format=0, summary={**self.get(run_id).get("summary", {}), **label_counts})
 
         self._step(run_id, 4, total, "building the stock-movement history")
         for query, name in (("movement_series", "movement_series"), ("movement_parents", "movement_parents")):
@@ -929,7 +966,7 @@ class Store:
         self._step(run_id, 5, total, "building the dashboard")
         self._sh(
             run_id, "ui/build.py", "--data-dir", str(data), "--history-dir", str(hist),
-            "--output-dir", str(out), "--payload", str(run / "data.json"),
+            "--output-dir", str(out), "--payload", str(run / "data.json"), "--finalize-snapshot",
         )
         self.update(run_id, summary={**self.get(run_id).get("summary", {}), **run_summary(out, hist, report_date)})
         return rows
@@ -1137,43 +1174,17 @@ def history_by_date(paths: list[Path]) -> dict[str, Path]:
     return result
 
 
-def write_action_plan(frame, report_date: str, target: Path, by_date: dict[str, Path], entries=None) -> None:
-    """Exact left join to the previous calendar month; current entry cells blank
-    unless ``entries`` (action plan page notes, exact ``batch_index``) pre-fill them.
+def previous_plan(report_date: str, by_date: dict[str, Path]):
+    candidates = [dt for dt in by_date if dt[:7] == previous_month(report_date)]
+    return read_saved_report(by_date[max(candidates)]) if candidates else None
 
-    Movement's shortened-key label inheritance stays in snapshot(), separately.
-    Legacy history spellings are accepted at this input boundary.
-    """
-    import polars as pl
 
-    month = (date.fromisoformat(report_date).replace(day=1) - timedelta(days=1)).isoformat()[:7]
-    candidates = [dt for dt in by_date if dt[:7] == month]
+def write_action_plan(frame, report_date: str, target: Path, by_date: dict[str, Path], entries=None, *, accepted=None):
+    """Use the same exact/fallback pair as snapshots; notes are draft prefills."""
     columns = ("action_plan", "mitigation_status")
     planning = [f"lm_{c}" for c in columns] + list(columns)
-    frame = frame.drop([c for c in planning if c in frame.columns])
-    if candidates:
-        path = by_date[max(candidates)]
-        previous = read_saved_report(path)
-        if "batch_index" not in previous.columns:
-            raise RunError(f"Saved history {path.name} has no batch_index column")
-        keys = previous["batch_index"].cast(pl.String)
-        if keys.null_count() or (keys == "").any() or keys.n_unique() != previous.height:
-            raise RunError(f"Saved history {path.name}: batch_index must be nonempty and unique")
-        aliases = {"action_plan": "action_plan_remarks", "mitigation_status": "mitigation_status_category"}
-        labels = previous.select(
-            pl.col("batch_index").cast(pl.String),
-            *[(pl.col(c if c in previous.columns else aliases[c]).cast(pl.String)
-               if c in previous.columns or aliases[c] in previous.columns else pl.lit(None, dtype=pl.String)
-               ).alias(f"lm_{c}") for c in columns],
-        )
-        frame = frame.join(labels, on="batch_index", how="left", validate="m:1", maintain_order="left")
-    else:
-        frame = frame.with_columns(pl.lit(None, dtype=pl.String).alias(f"lm_{c}") for c in columns)
-    if entries is None:
-        frame = frame.with_columns(pl.lit(None, dtype=pl.String).alias(c) for c in columns)
-    else:
-        frame = frame.join(entries.select("batch_index", *columns), on="batch_index", how="left",
-                           validate="m:1", maintain_order="left")
+    frame = build_baseline(frame, previous_plan(report_date, by_date), accepted=accepted, notes=entries)
+    frame = frame.select(*[c for c in frame.columns if c not in planning], *planning)
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target.parent) as staging:
         temporary = Path(staging) / target.name
@@ -1205,6 +1216,7 @@ def write_action_plan(frame, report_date: str, target: Path, by_date: dict[str, 
         workbook.save(temporary)
         workbook.close()
         temporary.replace(target)
+    return frame
 
 
 def snapshot(
@@ -1213,8 +1225,8 @@ def snapshot(
 ) -> int:
     """Freeze prior settled months and inherit only previous-calendar-month labels.
 
-    The export uses exact batch identities; snapshot inheritance follows the
-    movement key. An explicit gap override leaves both kinds of labels empty.
+    Snapshot and export share exact identities and unambiguous fallback pairs.
+    An explicit gap override leaves inherited labels empty.
     """
     import polars as pl
 
@@ -1227,23 +1239,7 @@ def snapshot(
     saved = frame.with_columns(
         (epoch + pl.duration(days=pl.col(c))).cast(pl.Date).alias(c) for c in ("report_date", "Expiry Date")
     )
-    manual = {"mitigation_status": "mitigation_status_category", "action_plan": "action_plan_remarks"}
-    candidates = [dt for dt in by_date if dt[:7] == previous_month(report_date)] if carry_labels else []
-    if candidates:
-        from src.movement import KEY, batch_key
-
-        previous = read_saved_report(by_date[max(candidates)])
-        labels = previous.select(
-            batch_key(), *[
-                pl.col(c if c in previous.columns else legacy).cast(pl.String).alias(c)
-                for c, legacy in manual.items()
-            ]
-        ).group_by(KEY, maintain_order=True).agg(pl.col(c).drop_nulls().first() for c in manual)
-        saved = saved.with_columns(batch_key()).join(
-            labels, on=KEY, how="left", validate="m:1", maintain_order="left"
-        ).drop(KEY)
-    else:
-        saved = saved.with_columns(pl.lit(None, dtype=pl.String).alias(c) for c in manual)
+    saved = build_baseline(saved, previous_plan(report_date, by_date) if carry_labels else None)
     if label_counts is not None:
         labelled = saved["mitigation_status"].is_not_null().sum()
         label_counts.update(

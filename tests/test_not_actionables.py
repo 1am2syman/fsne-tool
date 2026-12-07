@@ -18,6 +18,7 @@ from desktop.contracts import ChildResult
 from server.app import make_server
 from server.runs import Store
 from src.not_actionables import cohort, monthly
+from tests.test_plan_import import returned as tagged_return
 from ui.not_actionables_data import COLS, build_payload
 from ui.render import extract_legacy
 
@@ -157,9 +158,9 @@ class RunLifecycleTests(unittest.TestCase):
         for name in ('movement_series', 'movement_parents'):
             pl.DataFrame({'placeholder': [1]}).write_parquet(self.run_dir / 'output' / (name + '.parquet'))
         original = (self.run_dir / 'output/inferred_report.parquet').read_bytes()
-        returned = self.august.with_columns(pl.Series('mitigation_status', ['Actionable', ' Not actionable ']))
-        returned.write_excel(self.root / 'returned.xlsx')
-        content = (self.root / 'returned.xlsx').read_bytes()
+        content = tagged_return(self.store, self.run_id,
+                                {0: {'mitigation_status': 'Actionable'},
+                                 1: {'mitigation_status': ' Not actionable '}})
         checked = self.store.cycle.check(self.run_id, 'returned.xlsx', io.BytesIO(content), len(content))
         real_run = self.store.child_owner.run
 
@@ -176,7 +177,9 @@ class RunLifecycleTests(unittest.TestCase):
             return ChildResult(0, b'', b'')
 
         with patch.object(self.store.child_owner, 'run', side_effect=calculate):
-            meta = self.store.cycle.accept(self.run_id, checked['token'], 'test')
+            meta = self.store.cycle.accept(self.run_id, checked['token'], 'test', decisions={
+                row['batch_index']: {'choice': 'use'} for row in checked['review'] if row['requires_resolution']
+            })
         result = json.loads((self.run_dir / 'data.json').read_text())
         data = result['NOTACTIONABLES']
         # Status filters refresh at acceptance using the same private statuses.

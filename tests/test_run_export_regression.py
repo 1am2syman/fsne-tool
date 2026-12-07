@@ -87,6 +87,14 @@ def download(port, run_id):
     return headers, rows[0], rows[1:]
 
 
+STABLE_DOWNLOAD_HEADERS = ("Content-Type", "Content-Length", "Cache-Control", "Content-Disposition")
+
+
+def stable(headers):
+    # Date and X-FSNE-Request-ID are per-response diagnostics, not export identity.
+    return {name: headers.get(name) for name in STABLE_DOWNLOAD_HEADERS}
+
+
 def naming():
     with app() as (store, server):
         port = server.server_port
@@ -102,11 +110,12 @@ def naming():
             code, _, content = request(port, "POST", f"/api/runs/{run_id}/start", {"override_unsettled": True})
         assert code == 200, content
         store.update(run_id, status="ok")
-        first, _, _ = download(port, run_id)
+        first, first_header, first_rows = download(port, run_id)
         assert first["Content-Disposition"] == 'attachment; filename="action_plan_to_tm_2026_11_10.xlsx"'
         store.update(run_id, created="2027-02-01T00:00:00+00:00", report_date="2026-08-30")
-        second, _, _ = download(port, run_id)
-        assert first == second
+        second, second_header, second_rows = download(port, run_id)
+        assert stable(first) == stable(second), (first, second)
+        assert (first_header, first_rows) == (second_header, second_rows)
         # Old metadata acquires a stable local run date from its saved start time.
         old_id, _ = seed(store)
         download(port, old_id)
@@ -127,33 +136,34 @@ def export():
         history(folder, "saved-0000.xlsx", "2026-06-30", ["new"], ["Too old"])
         history(folder, "saved-0001.xlsx", "2026-07-01", ["exact-1-2"], ["Earlier July"])
         history(folder, "saved-0002.xlsx", "2026-07-31", ["exact-1-2", "similar-1-2", "history-only"],
-                ["Last month plan", "Must not match shortened key", "Old batch"], ["Actionable", "Other", None])
+                ["Last month plan", "Unique fallback plan", "Old batch"], ["Actionable", "Other", None])
         history(folder, "saved-0003.xlsx", "2026-08-30", ["exact-1-2"], ["Same month"])
         history(folder, "saved-0004.xlsx", "2026-09-30", ["exact-1-2"], ["Future"])
         _, headers, rows = download(port, run_id)
         planning = ("lm_action_plan", "lm_mitigation_status", "action_plan", "mitigation_status")
         assert headers[-4:] == planning and len(set(headers)) == len(headers)
         assert len(rows) == 3 and [row[0] for row in rows] == ["exact-1-2", "similar-3-4", "new"]
-        assert rows[0][-4:] == ("Last month plan", "Actionable", None, None)
-        assert rows[1][-4:] == rows[2][-4:] == (None, None, None, None)
+        assert rows[0][-4:] == ("Last month plan", "Actionable", "Last month plan", "Actionable")
+        assert rows[1][-4:] == ("Unique fallback plan", "Other", "Unique fallback plan", "Other")
+        assert rows[2][-4:] == (None, None, None, None)
         assert all(row[3] == 3.5 for row in rows)
         for period, previous in [("2027-01-15", "2026-12-31"), ("2026-03-01", "2026-02-28")]:
             ident, path = seed(store, period)
             history(path, "saved-0000.xlsx", previous, ["exact-1-2"], ["Previous year/month"], legacy=True)
-            assert download(port, ident)[2][0][-4:] == ("Previous year/month", "Actionable", None, None)
+            assert download(port, ident)[2][0][-4:] == ("Previous year/month", "Actionable", "Previous year/month", "Actionable")
         missing, path = seed(store)
         history(path, "saved-0000.xlsx", "2026-06-30", ["exact-1-2"], ["Never use June"])
         assert all(row[-4:] == (None,) * 4 for row in download(port, missing)[2])
         duplicate, path = seed(store)
         history(path, "saved-0000.xlsx", "2026-07-31", ["exact-1-2", "exact-1-2"])
         code, _, content = request(port, "GET", f"/api/runs/{duplicate}/report.xlsx")
-        assert code == 400 and b"unique" in content, content
+        assert code == 400 and b"duplicate batch_index" in content, content
         assert not (path / "output" / "action_plan.xlsx").exists()
         # A rejected duplicate can be corrected and retried without a partial file.
         # Rewriting Excel does not invalidate its authoritative frozen Parquet.
         (path / "history" / "saved-0000.parquet").unlink(missing_ok=True)
         history(path, "saved-0000.xlsx", "2026-07-31", ["exact-1-2"])
-        assert download(port, duplicate)[2][0][-4:] == ("Sell", "Actionable", None, None)
+        assert download(port, duplicate)[2][0][-4:] == ("Sell", "Actionable", "Sell", "Actionable")
     print("EXPORT_REGRESSION_PASSED")
 
 

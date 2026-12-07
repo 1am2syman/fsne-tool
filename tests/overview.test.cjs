@@ -160,9 +160,9 @@ test('Plan clearance card parses evolution links, computes monthly & avg rates, 
   };
   const parsed = ctx.parseOverviewPlans(evo, 'bdt');
   const html = ctx.overviewPlansCard({state: 'ready', data: parsed}, 3, 2, 'exposure');
-  assert.match(html, /Did July’s plans clear it\?/);
+  assert.match(html, /Observed change since July/);
   assert.match(html, /data-overview-plan-lens="exposure" aria-pressed="true"/);
-  assert.match(html, /<b>Rotation<\/b> clears slowest: 12% this month and 14% a month since March, against 24% for Sales push\./);
+  assert.match(html, /<b>Rotation<\/b> has the lowest observed reduction: 12% this month and 14% a month since March, against 24% for Sales push\./);
   assert.match(html, /Sales push<\/span><b>23\.5<\/b>.*<b class="rt">23%<\/b><b class="av">24%<\/b>/);
   assert.match(html, /Rotation<\/span><b>8\.04<\/b>.*<b class="rt">12%<\/b><b class="av">14%<\/b>/);
   assert.match(html, /Not actionable<\/span><b>1\.27<\/b>.*<b class="rt">78%<\/b><b class="av">78%<\/b>/);
@@ -170,7 +170,7 @@ test('Plan clearance card parses evolution links, computes monthly & avg rates, 
 
   // Feb 2026 has M1 (January) as previous snapshot, which has no category links.
   const febHtml = ctx.overviewPlansCard({state: 'ready', data: parsed}, 0, null, 'exposure');
-  assert.match(febHtml, /Did January’s plans clear it\?/);
+  assert.match(febHtml, /Observed change since January/);
   assert.match(febHtml, /January’s saved report has no action plans, so plan outcomes start in March\./);
 
   // KL unit divides evolution litres by 1000.
@@ -202,10 +202,10 @@ test('Plan category exclusions change the headline denominator and drill rows wi
   const entry = {state: 'ready', data: parsed};
   const before = JSON.stringify(parsed);
   const all = ctx.overviewPlansCard(entry, 1, 0, 'exposure');
-  assert.match(all, /<b>61%<\/b>.*with a plan \(18\.0\)/);
+  assert.match(all, /<b>25%<\/b>.*planned Exposure \(8\.00\).*Planned coverage: 44% of all categories \(18\.0\)/);
   vm.runInContext("overviewPlanExcluded.add('not_actionable')", ctx);
   const filtered = ctx.overviewPlansCard(entry, 1, 0, 'exposure');
-  assert.match(filtered, /<b>25%<\/b>.*with a plan \(8\.00\)/);
+  assert.match(filtered, /<b>25%<\/b>.*planned Exposure \(8\.00\).*Planned coverage: 44%/);
   assert.deepEqual(parseDrills(filtered).map(d => d.cat), ['sales_push']);
   assert.match(filtered, /Categories: 1 of 2 included/);
   assert.match(filtered, /data-overview-plan-category="not_actionable"><i/);
@@ -243,9 +243,39 @@ test('Plan exclusions survive a category disappearing in another month and apply
       assert.match(html, /Categories: 1 of 2 included/);
       assert.deepEqual(parseDrills(html).map(d => d.cat), ['rotation']);
       assert.match(html, /<b>25%<\/b>/);
-      if (unit === 'kl') assert.match(html, /with a plan \(8\.00\)/);
+      if (unit === 'kl') assert.match(html, /planned (Exposure|LND FC) \(8\.00\)/);
     }
   }
+});
+
+test('Observed reduction uses exact flows, planned subset and explicit scope exits', () => {
+  const ctx = makeContext();
+  const data = ctx.parseOverviewPlans({
+    months: [{key:'M1',date:'2026-07-31'}, {key:'M2',date:'2026-08-31'}],
+    links: [{source:'category:M1:sales_push',target:'outcome:M1:resolved',value:999}],
+    outcome_flows: [
+      {source:'category:M1:sales_push',target:'outcome:M1:observed_reduction',value:2e6},
+      {source:'category:M1:sales_push',target:'outcome:M1:scope_exit',value:3e6},
+      {source:'category:M1:sales_push',target:'month:M2',value:5e6},
+      {source:'category:M1:classification_conflict',target:'outcome:M1:resolved',value:90e6},
+    ],
+  }, 'bdt');
+  assert.equal(data.bySource.M1.sales_push.resolved, 2e6);
+  assert.equal(data.bySource.M1.sales_push.carried, 5e6);
+  assert.equal(data.bySource.M1.sales_push.scope, 3e6);
+  const html=ctx.overviewPlansCard({state:'ready',data},1,0,'exposure');
+  assert.match(html, /<b>20%<\/b> observed reduction/);
+  assert.match(html, /Planned coverage: 10% of all categories/);
+  assert.match(html, /Classification conflict/);
+  assert.doesNotMatch(html, /Resolved\/Reduced|plans clear it/);
+});
+
+test('Coverage notice exposes both missing units and conflicts', () => {
+  const ctx=makeContext();
+  ctx.STATUS.coverage=[{conflict_rows:2,unclassified_rows:3,units:{bdt:{missing_rows:4},kl:{missing_rows:5}}}];
+  assert.match(ctx.classificationNotice(0), /2 classification conflict/);
+  assert.match(ctx.classificationNotice(0), /4 BDT \/ 5 KL/);
+  assert.match(ctx.classificationNotice(0), /Missing amounts are not zero risk/);
 });
 
 test('Overview visuals emit exact drilldown specs across hero cells, RSL cards, brand rows, trends, and plans', () => {

@@ -413,9 +413,10 @@ class ServerTests(unittest.TestCase):
         self.store.update(run["id"], status="ok", report_date="2026-08-30")
         before = (folder / "meta.json").read_bytes()
 
-        def cancelled_export(frame, report_date, target, history, entries):
+        def cancelled_export(frame, report_date, target, history, entries, **kwargs):
             target.write_bytes(b"partial")
             self.store.lifecycle.request_stop(confirm_active=True)
+            return frame
 
         with (self.store.operation("export", run_id=run["id"]),
               patch("server.runs.write_action_plan", side_effect=cancelled_export),

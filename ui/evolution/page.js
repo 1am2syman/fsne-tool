@@ -8,8 +8,8 @@
   const RSL_ORDER = ['>10M', '6M–10M', '3M–6M', '<3M', 'Unknown'];
   const GAP = { min: 160, max: 420, start: 240 };
   const LENSES = [
-    { id: 'exposure', key: 'exposure_bdt', short: 'Exposure', measure: 'Exposure', label: 'Exposure — Mitigation Categories', dimension: 'mitigation_category', policy: 'excluded' },
-    { id: 'lnd', key: 'lnd_fc_bdt', short: 'L&D FC', measure: 'L&D FC', label: 'L&D FC — Mitigation Categories', dimension: 'mitigation_category', policy: 'excluded' },
+    { id: 'exposure', key: 'exposure_bdt', short: 'Exposure', measure: 'Exposure', label: 'Exposure — Mitigation Categories', dimension: 'mitigation_category', policy: 'included' },
+    { id: 'lnd', key: 'lnd_fc_bdt', short: 'L&D FC', measure: 'L&D FC', label: 'L&D FC — Mitigation Categories', dimension: 'mitigation_category', policy: 'included' },
     { id: 'stock', key: 'total_closing_stock_bdt', short: 'Closing stock', measure: 'Closing stock', label: 'Total Closing Stock — Mitigation Categories', dimension: 'mitigation_category', policy: 'included' },
     { id: 'rsl', key: 'rsl_group_total_closing_stock_bdt', short: 'RSL', measure: 'Closing stock', label: 'RSL Group — Total Closing Stock', dimension: 'rsl_group', policy: 'included' },
     { id: 'cohort', key: 'over_10m_exposure_cohort_bdt', short: '>10M cohort', measure: 'Exposure', label: 'Exposure Originating in >10M Cohort', dimension: 'mitigation_category', policy: 'excluded' },
@@ -334,7 +334,7 @@
     const last = payload.excluded[payload.excluded.length - 1] || {};
     const shown = v => formatAmount(v, host.unit.div);
     if (drill) parts.push('Selected stock only; later increases excluded');
-    else if (lens.id === 'cohort') parts.push(`outside the cohort ${shown(last.outside || 0)}`);
+    else if (lens.id === 'cohort') parts.push(`outside the cohort ${shown(last.outside || 0)} · Good-labelled ${shown(last.good || 0)} and unclassified ${shown(last.unclassified || 0)} excluded by cohort definition`);
     else if (lens.policy === 'excluded') parts.push(`left out: good stock ${shown(last.good || 0)} · unclassified ${shown(last.unclassified || 0)}`);
     else parts.push('All stock categories included within the selected report scope');
     if (!drill && lens.id === 'rsl' && state.hide10) parts.push('>10M hidden, shown only where it moved into a lower bucket');
@@ -342,6 +342,11 @@
     if (state.unit === 'bdt') parts.push(hasForecast ? 'Changes include snapshot price and forecast effects' : 'Changes include snapshot price effects');
     else if (hasForecast) parts.push('Changes include forecast effects');
     if (payload.sales_unavailable_months.length) parts.push(`no secondary sales for exits after ${payload.sales_unavailable_months.join(', ')}`);
+    const latest = payload.months?.at(-1), coverage = latest?.coverage;
+    if (latest?.known_total != null) parts.push(`Latest known total ${shown(latest.known_total)} ${unit}`);
+    if (latest?.negative_rows) parts.push(`${latest.negative_rows} negative rows (${shown(latest.negative_total)} ${unit}) not drawn`);
+    if (coverage) parts.push(`${coverage.conflict_rows || 0} classification conflicts · ${coverage.unclassified_rows || 0} unclassified · exposure unavailable: ${coverage.units?.bdt?.missing_rows || 0} BDT / ${coverage.units?.kl?.missing_rows || 0} KL rows; missing is not zero risk`);
+    if (payload.drawing_note) parts.push(payload.drawing_note);
     $('#evNote').textContent = parts.join(' · ');
   }
 

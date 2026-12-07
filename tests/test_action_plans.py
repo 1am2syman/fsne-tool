@@ -2,7 +2,6 @@
 
 import io
 import json
-import shutil
 import tempfile
 import threading
 import unittest
@@ -16,6 +15,7 @@ import polars as pl
 from desktop.contracts import ChildResult
 from server.action_plans import STATUSES, check_plan
 from server.runs import RunError, Store
+from tests.test_plan_import import returned, seed
 
 
 class ActionPlanStatusTests(unittest.TestCase):
@@ -69,21 +69,16 @@ class ActionPlanStatusTests(unittest.TestCase):
         self.assertEqual(entries["batch_index"].to_list(), ["batch-0", "batch-1", "batch-2"])
 
     def test_acceptance_saves_trimmed_statuses_in_both_snapshot_formats(self):
-        frame = self.write_plan(["\u00a0RSL>10M_Good stock \t", " Actionable ", " Needs review "])
         store = Store(self.root / "runs", self.root / "shared-history", start_worker=False)
         self.addCleanup(store.close)
-        run_id = store.create("Status normalization")["id"]
-        store.update(run_id, status="ok", report_date=self.report_date)
-        run = store.path(run_id)
-        (run / "history").mkdir()
-        (run / "output").mkdir()
-        frame.write_excel(run / "history" / "snapshot.xlsx")
-        shutil.copyfile(self.report, run / "output" / "inferred_report.parquet")
-        for name in ("movement_series", "movement_parents"):
-            pl.DataFrame({"placeholder": [1]}).write_parquet(run / "output" / f"{name}.parquet")
-        (run / "data.json").write_text("{}", encoding="utf-8")
+        run_id, run = seed(store, (None, None, None), exposure=0.0, volume=0.0)
+        content = returned(store, run_id, {
+            0: {"mitigation_status": "\u00a0RSL>10M_Good stock \t"},
+            1: {"mitigation_status": " Actionable "}, 2: {"mitigation_status": " Needs review "},
+        })
+        decisions = {"item-0-0-0": {"choice": "use"}, "item-1-0-0": {"choice": "use"},
+                     "item-2-0-0": {"choice": "set", "status": "Incorrect Stock", "reason": "Reviewed unknown label"}}
         original_report = (run / "output" / "inferred_report.parquet").read_bytes()
-        content = self.plan.read_bytes()
         reading, release_upload = threading.Event(), threading.Event()
 
         class PausedUpload:
@@ -111,7 +106,7 @@ class ActionPlanStatusTests(unittest.TestCase):
         self.assertEqual(checked["unrecognised_statuses"], 1)
         original_snapshot = (run / "history" / "snapshot.xlsx").read_bytes()
         with patch.object(store.child_owner, "run", side_effect=InterruptedError("cancelled")), self.assertRaises(InterruptedError):
-            store.cycle.accept(run_id, checked["token"], "test")
+            store.cycle.accept(run_id, checked["token"], "test", decisions=decisions)
         self.assertEqual((run / "history" / "snapshot.xlsx").read_bytes(), original_snapshot)
         self.assertTrue((run / "pending-plan.xlsx").exists())
         self.assertFalse((run / "accepted-plan.xlsx").exists())
@@ -122,7 +117,7 @@ class ActionPlanStatusTests(unittest.TestCase):
         original_replace = Path.replace
 
         def paused_replace(source, target):
-            if source.name == "movement_series.parquet" and source.parent.parent.name.startswith("tmp"):
+            if source.name == "snapshot.parquet.publishing":
                 entered.set()
                 if not release.wait(5):
                     raise TimeoutError("test did not release publication")
@@ -130,7 +125,7 @@ class ActionPlanStatusTests(unittest.TestCase):
 
         def accept():
             with store.operation("accept", run_id=run_id):
-                return store.cycle.accept(run_id, checked["token"], "test")
+                return store.cycle.accept(run_id, checked["token"], "test", decisions=decisions)
 
         with (patch.object(store.child_owner, "run", return_value=ChildResult(0, b"", b"")),
               patch.object(Path, "replace", paused_replace), ThreadPoolExecutor(1) as pool):
@@ -143,7 +138,7 @@ class ActionPlanStatusTests(unittest.TestCase):
                 release.set()
             meta = future.result(timeout=5)
         self.assertTrue(store.lifecycle.wait_drained(0))
-        expected = ["RSL>10M_Good stock", "Actionable", "Needs review"]
+        expected = ["RSL>10M_Good stock", "Actionable", "Incorrect Stock"]
         for name, read in (("snapshot.xlsx", pl.read_excel), ("snapshot.parquet", pl.read_parquet)):
             with self.subTest(snapshot=name):
                 self.assertEqual(read(run / "history" / name)["mitigation_status"].to_list(), expected)
@@ -151,6 +146,99 @@ class ActionPlanStatusTests(unittest.TestCase):
         self.assertEqual(meta["plan_state"], "plan_uploaded")
         self.assertEqual((run / "output" / "inferred_report.parquet").read_bytes(), original_report)
         self.assertEqual(json.loads((run / "meta.json").read_text())["plan_upload"]["checks"]["unrecognised_statuses"], 1)
+
+
+class CachedOutcomeSchemaTests(unittest.TestCase):
+    """Cached pages from before planned/coverage outcomes rebuild from frozen facts."""
+
+    def setUp(self):
+        from tests.test_current_action_plans import frozen, previous, snapshot
+
+        temp = tempfile.TemporaryDirectory(prefix="fsne-outcome-schema-")
+        self.addCleanup(temp.cleanup)
+        self.store = Store(Path(temp.name) / "runs", Path(temp.name) / "settled", start_worker=False)
+        self.addCleanup(self.store.close)
+        self.run_id = self.store.create("October plans")["id"]
+        self.store.update(self.run_id, status="ok", report_date="2026-10-31", plan_state="plan_uploaded",
+                          plan_upload={"revision": "accepted-october"})
+        self.run = self.store.path(self.run_id)
+        (self.run / "history").mkdir()
+        (self.run / "output").mkdir()
+        frozen(snapshot()).write_parquet(self.run / "output/inferred_report.parquet")
+        for name, frame in (("saved-0000", previous()), ("snapshot", snapshot())):
+            frame.write_parquet(self.run / f"history/{name}.parquet")
+            frame.write_excel(self.run / f"history/{name}.xlsx")
+        from src.movement import read_raw_reports
+        from ui.filter_data import enrich_payload
+        from ui.rescue_data import build_pages
+
+        series = {"labels": ["Sep", "Oct"], "year": 2026, "groups": ["3M - 6M", "6M - 10M", "> 10M"], "brands": []}
+        current = pl.read_parquet(self.run / "output/inferred_report.parquet")
+        self.fresh = enrich_payload({"ACTIONPLANS": build_pages(current, read_raw_reports(self.run / "history")),
+                                     "SERIES": series, "NOTACTIONABLES": {}, "STATUS": {"labels": ["Oct 2026"]}},
+                                    read_raw_reports(self.run / "history"), current)
+
+    def serve(self, data):
+        import http.client
+
+        from server.app import make_server
+        from ui.render import extract_legacy
+
+        (self.run / "data.json").write_text(json.dumps(data))
+        server = make_server(self.store, port=0)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=20)
+        self.addCleanup(conn.close)
+        conn.request("GET", "/?run=" + self.run_id)
+        response = conn.getresponse()
+        html = response.read().decode()
+        self.assertEqual(response.status, 200, html[-500:])
+        return conn, extract_legacy(html)
+
+    def stale(self, *, method_present):
+        data = json.loads(json.dumps(self.fresh))
+        for page in data["ACTIONPLANS"].values():
+            if not method_present:
+                page.pop("outcome_method")
+            for row in [*page["trend"], *page["outcomes"]["rows"], *page["filter_trend"], *page["filter_outcomes"]]:
+                row.pop("planned")
+                row.pop("coverage")
+        return data
+
+    def test_stale_outcome_pages_rebuild_from_frozen_facts_once(self):
+        from server.app import stale_outcomes
+        from ui.rescue_data import OUTCOME_METHOD
+
+        self.assertFalse(stale_outcomes(self.fresh["ACTIONPLANS"]))
+        # The fixture must exercise nonempty unfiltered and filtered outcome rows.
+        self.assertTrue(all(page[field] for page in self.fresh["ACTIONPLANS"].values()
+                            for field in ("trend", "filter_trend", "filter_outcomes")))
+        frozen_files = {p: p.read_bytes() for p in self.run.rglob("*") if p.is_file() and p.name != "meta.json"}
+        for method_present in (False, True):
+            with self.subTest(method_present=method_present):
+                data = self.stale(method_present=method_present)
+                self.assertTrue(stale_outcomes(data["ACTIONPLANS"]))
+                conn, served = self.serve(data)
+                pages = served["ACTIONPLANS"]
+                self.assertEqual(set(pages), set(self.fresh["ACTIONPLANS"]))
+                for key, page in pages.items():
+                    fresh = self.fresh["ACTIONPLANS"][key]
+                    self.assertEqual(page["outcome_method"], OUTCOME_METHOD)
+                    for field in ("trend", "outcomes", "filter_trend", "filter_outcomes", "rows", "cols"):
+                        self.assertEqual(page[field], fresh[field], (key, field))
+                self.assertFalse(stale_outcomes(pages))
+                self.assertEqual(json.loads((self.run / "data.json").read_text())["ACTIONPLANS"], pages)
+                for path, content in frozen_files.items():
+                    if path.name != "data.json":
+                        self.assertEqual(path.read_bytes(), content, path)
+                self.assertEqual(sorted(p.name for p in (self.run / "output").iterdir()), ["inferred_report.parquet"])
+                with patch("server.app.action_plan_pages", side_effect=AssertionError("Already upgraded")):
+                    conn.request("GET", "/?run=" + self.run_id)
+                    response = conn.getresponse()
+                    response.read()
+                    self.assertEqual(response.status, 200)
 
 
 if __name__ == "__main__":

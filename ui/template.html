@@ -1019,6 +1019,7 @@ tbody td.hmc:hover .hm{filter:brightness(.95)}
 #sT td.hmc.sp{width:92px}#sT tbody td:not(.name):not(.rn){cursor:pointer}
 @media(max-width:700px){#sT td.name{min-width:190px}}
 
+.classification-note{margin:6px 0 0;padding:5px 9px;color:#765b2d;background:#faf7ef;border:1px solid #e7dfcc;border-radius:5px;font-size:11px;line-height:1.4;flex:none}
 /* overview: national stock first, then each RSL group, then Exposure, LND FC and the change
    since the previous saved month. One viewport without scrolling from 720p to 1080p: every
    vertical size follows the viewport height; tall screens give extra room to the trends. */
@@ -1756,6 +1757,13 @@ button.doh-value:focus-visible{outline:2px solid var(--accent);outline-offset:3p
 #diagnosticDialog .app-control-actions{margin-top:10px}
 #appQuit:hover{color:var(--bad)}
 #appUpdate:disabled,#appQuit:disabled{opacity:.5;cursor:default}
+/* Returned classifications: wide review ledger, with one decision per batch. */
+.cycle-dialog.is-review{width:min(1320px,calc(100vw - 64px));max-width:none;max-height:calc(100vh - 64px);padding:24px;overflow:auto}
+.cycle-dialog.is-review .dialog-actions{position:sticky;bottom:-24px;padding:16px 0 20px;background:var(--surface);border-top:1px solid var(--line);z-index:3}
+.plan-review-summary{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0}.pr-chip{padding:5px 10px;border:1px solid var(--line2);border-radius:6px;background:var(--sunken);font-size:12px;font-weight:600}.pr-chip.is-conflict,.plan-blocker{color:#8d3c24;background:#fff3e9;border-color:#ebc6b3}
+.plan-review .pr-file{font:12px var(--mono);color:var(--ink2)}.plan-review .pr-lede{max-width:100ch;color:var(--ink2)}.plan-notice{padding:10px 12px;border:1px solid var(--line2);border-radius:7px;font-size:12px;margin:10px 0}.plan-notice summary{cursor:pointer}.plan-notice.is-warn{background:#fff8eb;color:#7c541b;border-color:#e8d6b0}.pr-list{max-height:160px;overflow:auto;padding-left:20px}.plan-blocker{padding:14px;border:1px solid #ebc6b3;border-radius:9px;font-size:13px}
+.plan-review-tools{display:flex;align-items:flex-end;gap:12px;margin-top:20px}.plan-review-tools label{display:flex;flex-direction:column;gap:5px;font-size:11px;font-weight:600;color:var(--ink2)}.pr-search{flex:1}.plan-review input[type=search],.plan-review select,.pr-reason{padding:8px 9px;border:1px solid var(--line2);border-radius:6px;background:var(--surface);color:var(--ink);font:12px var(--font)}.plan-review input:focus-visible,.plan-review select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}.plan-review .pr-pending{margin:12px 0;font-size:12px;font-weight:600}.pr-pending.is-pending{color:#8a5e1e}
+.plan-review-scroll{max-height:440px;overflow:auto;border:1px solid var(--line2);border-radius:8px}.plan-review-table{width:100%;min-width:1120px;border-collapse:collapse;table-layout:fixed;font-size:12px;line-height:1.45}.plan-review-table th,.plan-review-table td{padding:12px 10px;text-align:left;vertical-align:top;white-space:normal;border-bottom:1px solid var(--line);overflow-wrap:anywhere}.plan-review-table thead th{position:sticky;top:0;background:var(--sunken);color:var(--ink2);font-size:10px;letter-spacing:.04em;text-transform:uppercase;z-index:1}.plan-review-table th:first-child{width:13%}.plan-review-table th:nth-child(2),.plan-review-table th:nth-child(3){width:12%}.plan-review-table th:nth-child(4){width:10%}.plan-review-table th:nth-child(5){width:11%}.plan-review-table th:nth-child(6){width:16%}.plan-review-table th:last-child{width:26%}.plan-review-table tbody th{font-weight:500}.plan-review-table small{display:block;margin-top:5px;font-size:10.5px;font-weight:400;color:var(--ink2)}.plan-review-table tr.is-conflict{background:#fffaf5}.pr-batch{font:11px var(--mono)}.pr-issue{font-size:11px}.pr-issue.is-conflict{color:#94482c}.pr-issue.is-none,.pr-none,.is-blank{color:var(--ink2)}.pr-amounts{font-variant-numeric:tabular-nums}.pr-amounts span{display:block;white-space:nowrap}.pr-amounts small{display:inline;font-size:10px}.pr-choice{margin:0;padding:0;border:0;min-width:0}.pr-options{display:flex;flex-wrap:wrap;gap:6px 12px}.pr-option{display:flex;align-items:center;gap:4px;font-size:11px;cursor:pointer}.pr-option input{margin:0;accent-color:var(--accent)}.pr-option.is-disabled{opacity:.5;cursor:default}.pr-choice select,.pr-reason{width:100%;margin-top:8px}.pr-row-note.is-problem,.pr-missing{color:#a3442d}.pr-choice.is-decided{border-left:2px solid #65917c;padding-left:8px}.plan-review-pager{display:flex;justify-content:flex-end;align-items:center;gap:12px;margin-top:12px}.pr-page-info{font-size:11px;color:var(--ink2)}
 </style>
 </head>
 <body>
@@ -2506,6 +2514,7 @@ function table({t,cols,rows,sort,onSort,foot,emptyMsg,onSelect,groups}){
 const cmp=(k,d)=>(a,b)=>{const x=a[k],y=b[k];if(x==null&&y==null)return 0;if(x==null)return 1;if(y==null)return -1;return (typeof x==='string'?x.localeCompare(y):x-y)*d};
 
 /*SAVE_BARRIER*/
+/*PLAN_REVIEW*/
 /*ONBOARDING*/
 /*STORAGE*/
 /*HISTORY_INSPECTOR*/
@@ -3248,7 +3257,7 @@ const OVERVIEW_RSL=['> 10M','6M - 10M','3M - 6M','< 3M'].filter(g=>(STATUS.group
 const OVERVIEW_SWATCH={'> 10M':'#dde2ec','6M - 10M':'#a7b3cc','3M - 6M':'#61749c','< 3M':'#1b2a4a'};
 const OVERVIEW_MONTH_LIST=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 const OVERVIEW_MONTH_NAMES={Jan:'January',Feb:'February',Mar:'March',Apr:'April',May:'May',Jun:'June',Jul:'July',Aug:'August',Sep:'September',Oct:'October',Nov:'November',Dec:'December'};
-const OVERVIEW_PLAN_CATS={sales_push:['Sales push','#2f80ed'],rotation:['Rotation','#9b51e0'],strategic_misc:['Strategic Misc','#8b5cf6'],incorrect_stock:['Incorrect stock','#f2994a'],tbc:['TBC','#f2c94c'],not_actionable:['Not actionable','#27ae60'],good_stock:['Good stock','#059669'],unclassified:['Unclassified','#64748b']};
+const OVERVIEW_PLAN_CATS={sales_push:['Sales push','#2f80ed'],rotation:['Rotation','#9b51e0'],strategic_misc:['Strategic Misc','#8b5cf6'],incorrect_stock:['Incorrect stock','#f2994a'],tbc:['TBC','#f2c94c'],not_actionable:['Not actionable','#27ae60'],good_stock:['Good stock','#059669'],classification_conflict:['Classification conflict','#9a7428'],unclassified:['Unclassified','#64748b']};
 const OVERVIEW_PLAN_RES='#00a896';
 const OVERVIEW_PLAN_MEAS={exposure:'Exposure',lnd:'LND FC'};
 // One entry per month label: per-RSL facts and their national sums, or null without a snapshot.
@@ -3486,11 +3495,14 @@ function overviewRslCard(facts,m,p,g,plot){
 // Normalize inventory-evolution category links into base units (BDT or KL) keyed by source snapshot.
 function parseOverviewPlans(data,unit){
   const scale=unit==='kl'?1/1000:1,bySource={};
-  for(const link of data?.links||[]){
+  for(const link of data?.outcome_flows||data?.links||[]){
     if(!String(link.source||'').startsWith('category:'))continue;
     const [,srcKey,cat]=link.source.split(':');
-    const slot=(bySource[srcKey] ||= {})[cat] ||= {resolved:0,carried:0};
-    slot[String(link.target||'').includes('resolved')?'resolved':'carried']+=(Number(link.value)||0)*scale;
+    const slot=(bySource[srcKey] ||= {})[cat] ||= {resolved:0,carried:0,scope:0,unavailable:0};
+    const target=String(link.target||''),kind=target.split(':').at(-1);
+    const field=target.startsWith('month:')?'carried':kind==='scope_exit'?'scope':
+      ['resolved','observed_reduction','sec_sales','rotated_adjusted'].includes(kind)?'resolved':'unavailable';
+    slot[field]+=(Number(link.value)||0)*scale;
   }
   return {months:data?.months||[],bySource};
 }
@@ -3504,27 +3516,29 @@ function overviewPlanStats(parsed,m){
   if(!cur)return {prevSnap,curSnap,firstOutcome,cats:[]};
   const start=firstPlanIdx>=0?firstPlanIdx:0;
   const cats=Object.keys(cur).map(k=>{
-    const x=cur[k],tot=x.resolved+x.carried,hist=[];let hr=0,ht=0;
+    const x=cur[k],tot=x.resolved+x.carried+(x.scope||0)+(x.unavailable||0),hist=[];let hr=0,ht=0;
     for(let t=start;t<=idx-1;t++){
       const y=parsed.bySource[months[t].key]?.[k];
       if(!y)continue;
-      const yt=y.resolved+y.carried;
+      const yt=y.resolved+y.carried+(y.scope||0)+(y.unavailable||0);
       if(yt>0){hist.push({mon:ovIsoMon(months[t+1]?.date),r:y.resolved/yt});hr+=y.resolved;ht+=yt}
     }
     const [name,color]=OVERVIEW_PLAN_CATS[k]||[k,'#999'];
     return {k,name,color,res:x.resolved,tot,rate:tot>0?x.resolved/tot:null,hist,avg:ht>0?hr/ht:null};
-  }).filter(c=>c.tot>1e-9).sort((a,b)=>b.tot-a.tot);
+  }).filter(c=>c.tot>0).sort((a,b)=>b.tot-a.tot);
   return {prevSnap,curSnap,firstOutcome,cats};
 }
 function overviewPlansHeadline(stats,lens){
   const lm=ovIsoLong(stats.prevSnap.date),cm=ovIsoLong(stats.curSnap.date),meas=OVERVIEW_PLAN_MEAS[lens]||'Exposure';
-  const total=stats.cats.reduce((s,c)=>s+c.tot,0),res=stats.cats.reduce((s,c)=>s+c.res,0);
-  const act=stats.cats.filter(c=>['sales_push','rotation','strategic_misc'].includes(c.k)&&c.tot>=.1*total);
+  const planned=stats.cats.filter(c=>['sales_push','rotation','strategic_misc'].includes(c.k));
+  const all=(stats.allCats||stats.cats).reduce((s,c)=>s+c.tot,0);
+  const total=planned.reduce((s,c)=>s+c.tot,0),res=planned.reduce((s,c)=>s+c.res,0);
+  const act=planned.filter(c=>c.tot>=.1*total);
   const big=act[0],slow=[...act].sort((a,b)=>(a.avg??1)-(b.avg??1))[0];
-  let t='<b>'+ovPlanPct(total>0?res/total:null)+'</b> of '+esc(lm)+'’s '+meas+' with a plan ('+ovNum(total)+') was resolved or reduced by '+esc(cm)+'.';
+  let t='<b>'+ovPlanPct(total>0?res/total:null)+'</b> observed reduction in '+esc(lm)+'’s planned '+meas+' ('+ovNum(total)+') by '+esc(cm)+'. Planned coverage: '+ovPlanPct(all>0?total/all:null)+' of all categories ('+ovNum(all)+').';
   if(slow&&big&&slow!==big){
     const since=stats.firstOutcome?ovIsoLong(stats.firstOutcome.date):cm;
-    t+=' <b>'+esc(slow.name)+'</b> clears slowest: '+ovPlanPct(slow.rate)+' this month and '+ovPlanPct(slow.avg)+' a month since '+esc(since)+', against '+ovPlanPct(big.avg)+' for '+esc(big.name)+'.';
+    t+=' <b>'+esc(slow.name)+'</b> has the lowest observed reduction: '+ovPlanPct(slow.rate)+' this month and '+ovPlanPct(slow.avg)+' a month since '+esc(since)+', against '+ovPlanPct(big.avg)+' for '+esc(big.name)+'.';
   }
   return t;
 }
@@ -3543,16 +3557,16 @@ function overviewPlansCard(entry,m,p,lens){
     +'<button type="button" data-overview-plan-lens="lnd" aria-pressed="'+(lens==='lnd')+'">LND FC</button></div>';
   const fallbackPrev=p!=null?ovMonthName(p):'last month';
   if(!entry||entry.state==='loading'){
-    return '<section class="ov-card ov-pl-card"><div class="ov-card-h"><b>Did '+esc(fallbackPrev)+'’s plans clear it?</b>'+toggle+'</div>'
+    return '<section class="ov-card ov-pl-card"><div class="ov-card-h"><b>Observed change since '+esc(fallbackPrev)+'</b>'+toggle+'</div>'
       +'<div class="ov-pl-empty">Loading plan outcomes…</div></section>';
   }
   if(entry.state==='error'){
-    return '<section class="ov-card ov-pl-card"><div class="ov-card-h"><b>Did '+esc(fallbackPrev)+'’s plans clear it?</b>'+toggle+'</div>'
+    return '<section class="ov-card ov-pl-card"><div class="ov-card-h"><b>Observed change since '+esc(fallbackPrev)+'</b>'+toggle+'</div>'
       +'<div class="ov-pl-empty">Plan outcomes could not be loaded from inventory-evolution.</div></section>';
   }
   const stats=overviewPlanStats(entry.data,m);
   const prevLong=stats.prevSnap?ovIsoLong(stats.prevSnap.date):fallbackPrev;
-  const head='<div class="ov-card-h"><b>Did '+esc(prevLong)+'’s plans clear it?</b>'+toggle+'</div>';
+  const head='<div class="ov-card-h"><b>Observed change since '+esc(prevLong)+'</b>'+toggle+'</div>';
   if(!stats.cats.length){
     const firstLong=stats.firstOutcome?ovIsoLong(stats.firstOutcome.date):'the next month';
     const msg=stats.prevSnap
@@ -3564,7 +3578,7 @@ function overviewPlansCard(entry,m,p,lens){
   const lm=ovIsoMon(stats.prevSnap.date),cm=ovIsoMon(stats.curSnap.date),max=Math.max(...cats.map(c=>c.tot))||1;
   const sinceShort=stats.firstOutcome?ovIsoMon(stats.firstOutcome.date):cm;
   const rows=cats.map(c=>{
-    const tip=c.name+' · '+lm+' '+meas+' '+ovNum(c.tot)+' · resolved/reduced by '+cm+' '+ovNum(c.res)+' ('+ovPlanPct(c.rate)+')'
+    const tip=c.name+' · '+lm+' '+meas+' '+ovNum(c.tot)+' · observed reduction by '+cm+' '+ovNum(c.res)+' ('+ovPlanPct(c.rate)+')'
       +'\nEach month since '+sinceShort+': '+c.hist.map(x=>x.mon+' '+ovPlanPct(x.r)).join(', ')
       +'\nAverage '+ovPlanPct(c.avg)+'\nClick to open scoped inventory-evolution Sankey';
     const drill=ovDrillAttr({kind:'plan',lens,cat:c.k,node:'category:'+stats.prevSnap.key+':'+c.k,name:c.name,prevLabel:stats.prevSnap.label||lm,prevLong});
@@ -3573,12 +3587,12 @@ function overviewPlansCard(entry,m,p,lens){
       +'<b class="rt">'+ovPlanPct(c.rate)+'</b><b class="av">'+ovPlanPct(c.avg)+'</b></div>';
   }).join('');
   return '<section class="ov-card ov-pl-card">'+head
-    +'<p class="ov-pl-fd">'+(cats.length?overviewPlansHeadline({...stats,cats},lens):'No categories included.')+'</p>'
+    +'<p class="ov-pl-fd">'+(cats.length?overviewPlansHeadline({...stats,cats,allCats:stats.cats},lens):'No categories included.')+'</p>'
     +'<div class="ov-pls"><div class="ov-pl h"><span class="ov-pl-heading"><span>'+esc(lm)+' plan</span>'+overviewPlansFilter(stats.cats)+'</span><b>'+esc(lm)+'</b>'
-    +'<span class="ov-pl-lg"><i style="background:'+OVERVIEW_PLAN_RES+'"></i>resolved by '+esc(cm)+'</span>'
+    +'<span class="ov-pl-lg"><i style="background:'+OVERVIEW_PLAN_RES+'"></i>reduced by '+esc(cm)+'</span>'
     +'<b class="rt">'+esc(cm)+'</b><b class="av">Avg</b></div>'+rows
     +(cats.length?'':'<div class="ov-pl-empty">Select a category or choose All to show plan clearance.</div>')+'</div>'
-    +'<p class="ov-pl-foot">The Resolved/Reduced flows of <button type="button" class="ov-pl-link" data-overview-go="evolution">inventory-evolution ›</button>, summed per category ('+unitLabel()+'). Resolved = gone from the batch’s '+meas+' by the next snapshot, not proven sales.</p></section>';
+    +'<p class="ov-pl-foot">Observed reductions from <button type="button" class="ov-pl-link" data-overview-go="evolution">inventory-evolution ›</button> ('+unitLabel()+'). Planned subset: Sales push, Rotation and Strategic Misc. Other rows are outside that denominator. Scope exits are separate; reductions do not prove plan success or sales.</p></section>';
 }
 // Exposure (national, with the part that comes from >10M stock) and LND FC by month.
 function overviewTrends(facts,m,plot){
@@ -3588,6 +3602,11 @@ function overviewTrends(facts,m,plot){
   return '<div class="ov-trends">'+overviewTrendCard('Exposure trend',exposure,'trendExp',m,plot,{kind:'status',metric:1,title:'Exposure · all RSL'})
     +overviewTrendCard('LND FC trend',[{name:'LND FC',color:'var(--bad)',vals:at(x=>x.lnd)}],'trendLnd',m,plot,{kind:'status',metric:2,title:'LND FC · all RSL'})+'</div>';
 }
+function classificationNotice(m){
+  const c=STATUS.coverage?.[m];
+  if(!c)return '';
+  return '<p class="classification-note">Known amounts include every classification. '+(c.conflict_rows||0)+' classification conflict(s) · '+(c.unclassified_rows||0)+' unclassified · Exposure unavailable: '+(c.units?.bdt?.missing_rows||0)+' BDT / '+(c.units?.kl?.missing_rows||0)+' KL rows. Missing amounts are not zero risk.</p>';
+}
 function overviewMarkup(tree,facts,m,plots,planEntry){
   const p=ovPrev(facts,m),first=facts.findIndex(Boolean);
   const plot=(key,draw)=>{plots[key]=draw;return '<div class="ov-plot" data-ov-plot="'+key+'"></div>'};
@@ -3595,7 +3614,7 @@ function overviewMarkup(tree,facts,m,plots,planEntry){
     +'<div class="ov-rsl">'+OVERVIEW_RSL.map(g=>overviewRslCard(facts,m,p,g,plot)).join('')+'</div>'
     +'<div class="ov-cards">'+overviewBrandDriversCard(tree,m)
     +overviewPlansCard(planEntry,m,p,overviewPlanLens)
-    +overviewTrends(facts,m,plot)+'</div>';
+    +overviewTrends(facts,m,plot)+'</div>'+classificationNotice(m);
 }
 // Month buttons are rebuilt only when the saved months change, so keyboard focus survives redraws.
 function overviewMonthButtons(facts){

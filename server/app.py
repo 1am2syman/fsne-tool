@@ -15,7 +15,7 @@ Every URL is relative to the page, so the app works under a path prefix such as
     GET    api/runs/<id>/notes        plans of all pages (each carries its "page") by brand / SKU / town + whether they can change
     POST   api/runs/<id>/notes        {"page": rescue|rebalance|loading-watch (default rescue), "scope", "brand", "material"?, "town"?, "categories", "remarks"}; empty removes
     PUT    api/runs/<id>/action-plan/check  returned workbook -> counts + acceptance token
-    POST   api/runs/<id>/action-plan/accept  {"token"} -> rebuild downstream view
+    POST   api/runs/<id>/action-plan/accept  {"token", "decisions"} -> publish reviewed plan
     GET    api/runs/<id>/settlement-check   month, batches and blank statuses
     POST   api/runs/<id>/settle       confirmed local history export + commit
     POST   api/runs/<id>/reopen       confirmed export removal + dependent invalidation
@@ -57,7 +57,8 @@ from ui.movement_data import SCOPE as MOVEMENT_SCOPE
 from ui.not_actionables_data import COLS as NOT_ACTIONABLE_COLS
 from ui.not_actionables_data import build_payload as not_actionables_payload
 from ui.render import extract_legacy, render
-from ui.rescue_data import CURRENT_COLS, with_current_plans
+from ui.rescue_data import CURRENT_COLS, OUTCOME_METHOD, with_current_plans
+from ui.rescue_data import build_pages as action_plan_pages
 from ui.status_data import with_categories
 
 from . import global_filters, history_inspector, history_regeneration, storage
@@ -74,6 +75,18 @@ ASSET_TYPES = {".js": "text/javascript; charset=utf-8", ".css": "text/css; chars
 
 
 _GZIP_CACHE: dict[tuple[int, int], bytes] = {}
+
+
+def stale_outcomes(pages: dict) -> bool:
+    """Cached action-plan pages lacking the current outcome method or row schema."""
+    for page in pages.values():
+        if page.get('outcome_method') != OUTCOME_METHOD:
+            return True
+        rows = [*page.get('trend', []), *page.get('outcomes', {}).get('rows', []),
+                *page.get('filter_trend', []), *page.get('filter_outcomes', [])]
+        if any(not isinstance(row, dict) or not {'planned', 'coverage'} <= row.keys() for row in rows):
+            return True
+    return False
 
 
 def _gzipped(body: bytes) -> bytes:
@@ -375,6 +388,12 @@ def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770, *, list
                 return self._boot(method, path)
             try:
                 with store.lifecycle.write_request(method in {"POST", "PUT"}), store.operation(f"HTTP {method}"):
+                    if method in {"GET", "HEAD"}:
+                        # Lock through response sending so no multi-file reader
+                        # can observe a journal halfway through publication.
+                        with store.lock:
+                            store.recover_publications()
+                            return self._dispatch_admitted(method)
                     return self._dispatch_admitted(method)
             except ContractError as exc:
                 return self._error(503, str(exc))
@@ -707,6 +726,20 @@ def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770, *, list
                     except (OSError, ValueError) as exc:
                         raise RunError("Could not read this run's dashboard data") from exc
                 changed = converting
+                pages = data.get('ACTIONPLANS') or ({'rescue': data['RESCUE']} if 'RESCUE' in data else {})
+                if pages and stale_outcomes(pages):
+                    # Cached pages predate the planned/coverage outcome schema. Rebuild
+                    # them from this run's frozen report and private history, as the
+                    # --frozen build does; no batch files or calculations are rewritten.
+                    data['ACTIONPLANS'] = action_plan_pages(
+                        pl.read_parquet(run / 'output' / 'inferred_report.parquet'),
+                        read_raw_reports(run / 'history'),
+                        run / 'input' if (run / 'input').is_dir() else None,
+                    )
+                    data.pop('RESCUE', None)
+                    changed = rebuilt = True
+                else:
+                    rebuilt = False
                 if 'SERIES' in data and (
                     data['SERIES'].get('scope') != MOVEMENT_SCOPE
                     or data['SERIES'].get('method') != MOVEMENT_METHOD
@@ -725,7 +758,7 @@ def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770, *, list
                 pages = data.get('ACTIONPLANS', {})
                 if not pages and 'RESCUE' in data:
                     pages = {'rescue': data['RESCUE']}
-                if any(not set(CURRENT_COLS) <= set(page.get('cols', [])) for page in pages.values()):
+                if rebuilt or any(not set(CURRENT_COLS) <= set(page.get('cols', [])) for page in pages.values()):
                     # Read accepted entries from this run's private snapshot, never shared history.
                     data['ACTIONPLANS'] = with_current_plans(pages, read_saved_report(run / 'history/snapshot.xlsx'))
                     data.pop('RESCUE', None)
@@ -734,7 +767,9 @@ def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770, *, list
                     # Upgrade this derived view from private snapshots; preserve all frozen results.
                     data['NOTACTIONABLES'] = not_actionables_payload(read_raw_reports(run / 'history'))
                     changed = True
-                if data.get('STATUS', {}).get('total') and ('facets' not in data['STATUS']
+                if data.get('STATUS', {}).get('total') and (
+                        data['STATUS'].get('reporting_schema') != 2
+                        or 'facets' not in data['STATUS']
                         or any('material' not in row for row in data['STATUS'].get('facets', []))):
                     data['STATUS'] = with_categories(
                         data['STATUS'], read_raw_reports(run / 'history'),
@@ -755,7 +790,7 @@ def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770, *, list
             return self._send(200, render(data, meta, global_filters=rules).encode(), "text/html; charset=utf-8")
 
         def _run_route(self, method: str, run_id: str, rest: str, query: str = "") -> None:
-            body = self._body_json() if method == "POST" else {}
+            body = self._body_json(limit=32 << 20 if rest == "action-plan/accept" else 1 << 16) if method == "POST" else {}
             store.get(run_id)
             if method == "POST" and rest not in {"start", "action-plan/accept", "settle", "reopen"}:
                 store._request.operation.enter_publication()
@@ -799,7 +834,7 @@ def make_server(store: Store, host: str = "127.0.0.1", port: int = 8770, *, list
                 ))
             if rest == "action-plan/accept" and method == "POST":
                 with self._watch_disconnect():
-                    return self._json(store.cycle.accept(run_id, str(body.get("token", "")), self._user()))
+                    return self._json(store.cycle.accept(run_id, str(body.get("token", "")), self._user(), decisions=body.get("decisions")))
             if rest == "settlement-check" and method == "GET":
                 with store.lock:
                     return self._json(store.cycle.settlement_check(run_id))
