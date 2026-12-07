@@ -12,6 +12,8 @@ Every URL is relative to the page, so the app works under a path prefix such as
     GET    api/runs/<id>              one run
     GET    api/runs/<id>/log          pipeline log (text)
     GET    api/runs/<id>/report.xlsx  protected action plan input workbook (action plan page notes pre-filled)
+    GET    api/runs/<id>/export.xlsx  global Excel workbook containing every report as a sheet
+    GET    api/export.xlsx            global Excel workbook for the bundled sample report
     GET    api/runs/<id>/notes        plans of all pages (each carries its "page") by brand / SKU / town + whether they can change
     POST   api/runs/<id>/notes        {"page": rescue|rebalance|loading-watch (default rescue), "scope", "brand", "material"?, "town"?, "categories", "remarks"}; empty removes
     PUT    api/runs/<id>/action-plan/check  returned workbook -> counts + acceptance token
@@ -580,6 +582,8 @@ def make_handler(store: Store, *, diagnostics: Diagnostics | None = None,
                     return self._sample_download(unquote(url[len("/api/samples/"):]))
                 if method in {"GET", "HEAD"} and url.startswith("/api/data/"):
                     return self._sample_slice(unquote(url[len("/api/data/"):]))
+                if method in {"GET", "HEAD"} and url == "/api/export.xlsx":
+                    return self._export_xlsx(None)
                 if method in {"GET", "HEAD"} and url.startswith("/api/evolution/"):
                     return self._evolution(None, url[len("/api/evolution/"):], query)
                 m = ROUTE.match(url)
@@ -898,6 +902,66 @@ def make_handler(store: Store, *, diagnostics: Diagnostics | None = None,
                 return self._error(404, "Results data not found")
             return self._cached(cache_dir / f"{name}.json", "application/json")
 
+        def _export_xlsx(self, run_id: str | None) -> None:
+            """Build and send a multi-sheet .xlsx workbook covering every report."""
+            from ui.export_xlsx import (
+                build_workbook,
+                collect_evolution_flows,
+                export_filename,
+                load_payload_from_cache,
+            )
+
+            rules = storage.load_global_filters()
+            meta: dict | None = None
+            plan_notes_map: dict | None = None
+            if run_id is not None:
+                meta, cache_dir = self._ensure_run_wire(run_id, rules)
+                if cache_dir is None:
+                    return self._error(404, "Results data not found")
+                run_dir = store.path(run_id)
+                parquet_path = run_dir / "output/inferred_report.parquet"
+                history_dir, data_dir, evo_out = run_dir / "history", run_dir / "input", run_dir / "output/evolution"
+                from . import plan_notes
+
+                plan_notes_map = plan_notes.read(run_dir)
+            else:
+                cache_dir = self._ensure_sample_wire(rules)
+                if cache_dir is None:
+                    return self._error(404, "No report data available to export")
+                parquet_path = ROOT / "output/inferred_report.parquet"
+                history_dir, data_dir, evo_out = store.history_dir, ROOT / "sample_input", store.cache_dir / "evolution"
+
+            payload = load_payload_from_cache(cache_dir)
+            batch_frame = None
+            if parquet_path.is_file():
+                import polars as pl
+
+                batch_frame = pl.read_parquet(parquet_path)
+                if rules:
+                    batch_frame = global_filters.frame_scope(batch_frame, rules)
+
+            evolution_flows: list[dict] = []
+            try:
+                evolution_flows = collect_evolution_flows(history_dir, data_dir, evo_out, rules)
+            except (FileNotFoundError, ValueError, OSError):
+                evolution_flows = []
+
+            content = build_workbook(
+                payload,
+                batch_frame=batch_frame,
+                meta=meta,
+                global_filters=rules,
+                plan_notes=plan_notes_map,
+                evolution_flows=evolution_flows,
+            )
+            filename = export_filename(meta, payload)
+            return self._send(
+                200,
+                content,
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                {"Content-Disposition": f'attachment; filename="{filename}"'},
+            )
+
         def _page(self, query: str) -> None:
             run_id = parse_qs(query).get("run", [None])[0]
             if run_id:
@@ -952,6 +1016,8 @@ def make_handler(store: Store, *, diagnostics: Diagnostics | None = None,
                     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     f"action_plan_to_tm_{run_date}.xlsx",
                 )
+            if rest == "export.xlsx" and method in {"GET", "HEAD"}:
+                return self._export_xlsx(run_id)
             if rest == "notes" and method == "GET":
                 return self._json(store.plan_notes(run_id))
             if rest == "notes" and method == "POST":

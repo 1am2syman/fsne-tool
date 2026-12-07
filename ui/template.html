@@ -90,7 +90,7 @@ svg{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.6;stroke
 .app.rail{grid-template-columns:var(--rail) 1fr}
 
 /* sidebar */
-aside{background:var(--surface);border-right:1px solid var(--line);display:flex;flex-direction:column;padding:14px 9px 12px;overflow:hidden}
+aside{background:var(--surface);border-right:1px solid var(--line);display:flex;flex-direction:column;padding:14px 9px 12px;overflow-x:hidden;overflow-y:auto}
 .brand{display:flex;align-items:center;gap:8px;height:40px;padding:0 4px;margin-bottom:14px;white-space:nowrap}
 .brand-mark{width:28px;height:28px;border-radius:8px;flex:none;display:block;box-shadow:0 2px 6px rgba(18,21,40,.18),inset 0 1px 0 rgba(255,255,255,.14)}
 [data-theme=dark] .brand-mark{box-shadow:0 0 0 1px rgba(255,255,255,.12),0 4px 10px rgba(0,0,0,.4)}
@@ -1033,6 +1033,7 @@ main:has(#v-reports.on #r-overview:not([hidden])){min-width:0;overflow:hidden}
 .page:has(#globalScopeBanner:not([hidden])):has(#v-reports.on #r-overview:not([hidden])){padding-bottom:12px}
 .page:has(#globalScopeBanner:not([hidden])) #r-overview .ov-hero{min-height:calc(64vh - 294px);padding-top:clamp(12px,2vh,20px);padding-bottom:calc(var(--ov-overlap) + clamp(6px,1vh,14px))}
 .page:has(#globalScopeBanner:not([hidden])) #r-overview .ov-rsl{height:clamp(112px,calc(20vh - 8px),220px)}
+#navExportAll:disabled{opacity:.5;cursor:default}
 #v-reports:has(#r-overview:not([hidden])) :is(#exportBtn,#qfGuideBtn){display:none}
 #overviewMonths{display:none}
 #v-reports:has(#r-overview:not([hidden])) #overviewMonths{display:inline-flex}
@@ -1871,6 +1872,7 @@ button.doh-value:focus-visible{outline:2px solid var(--accent);outline-offset:3p
   <button class="item subitem" data-view="reports" data-r="loading-watch">loading-watch<small>&gt;10M</small></button>
   <div class="grow"></div>
   <div class="foot">
+    <button class="item" id="navExportAll" type="button" data-global-export title="Export every report as sheets in one Excel (.xlsx) workbook"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5M8 13h8M8 17h8M12 13v4"/></svg><span>Export all (.xlsx)</span></button>
     <button class="item" data-view="storage" title="Settings and global filters"><svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M8 13h8"/></svg><span>Settings</span><i class="st-nav-dot" id="storageNavDot" aria-hidden="true"></i></button>
     <button class="item" id="appLog" type="button" title="Diagnostic log"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l4 4v14H6V3zM14 3v5h4M9 12h6M9 16h6"/></svg><span>Log</span></button>
     <button class="item" id="appUpdate" title="Check for updates"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6.1 7a7 7 0 0 1 11.6-2L20 8M4 16l2.3 3A7 7 0 0 0 17.9 17"/></svg><span>Update</span></button>
@@ -5186,6 +5188,7 @@ if(WIRE_SLICES){
 <!--SCRIPT:STORAGE-->
 <!--SCRIPT:HISTORY_INSPECTOR-->
 <!--SCRIPT:GLOBAL_FILTER_UI-->
+<!--SCRIPT:GLOBAL_EXPORT-->
 <!--SCRIPT:APP_CONTROLS-->
 <!--SCRIPT:DOH_OVERLAY-->
 <script>
