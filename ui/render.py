@@ -24,6 +24,7 @@ UI_SCRIPTS: dict[str, str] = {
     "STORAGE": "storage.js",
     "HISTORY_INSPECTOR": "history_inspector.js",
     "GLOBAL_FILTER_UI": "global_filters.js",
+    "GLOBAL_EXPORT": "global_export.js",
     "APP_CONTROLS": "app_controls.js",
     "DOH_OVERLAY": "doh_overlay.js",
 }
