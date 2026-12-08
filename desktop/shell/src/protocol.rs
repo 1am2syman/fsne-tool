@@ -23,6 +23,21 @@ pub struct AppSnapshot {
     pub state: String,
     pub updating: bool,
     pub desktop_ready: bool,
+    pub pid: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackendExitKind {
+    Clean,
+    Crashed(u32),
+}
+
+pub fn classify_backend_exit(exit_code: Option<u32>) -> BackendExitKind {
+    match exit_code {
+        Some(0) => BackendExitKind::Clean,
+        Some(code) => BackendExitKind::Crashed(code),
+        None => BackendExitKind::Crashed(1),
+    }
 }
 
 pub fn loopback_http(
@@ -165,12 +180,16 @@ pub fn parse_app_snapshot(json: &str) -> Option<AppSnapshot> {
     let state = extract_json_string(json, "state")?;
     let updating = extract_json_bool(json, "updating").unwrap_or(false);
     let desktop_ready = extract_json_bool(json, "desktop_ready").unwrap_or(false);
+    let pid = extract_json_i64(json, "pid")
+        .filter(|&v| v > 0)
+        .and_then(|v| u32::try_from(v).ok());
     Some(AppSnapshot {
         app,
         instance,
         state,
         updating,
         desktop_ready,
+        pid,
     })
 }
 
@@ -312,13 +331,22 @@ mod tests {
             }
         );
 
-        let app_json = r#"{"app":"fsne","instance":"abc123","state":"ready","updating":false,"desktop_ready":true,"storage":{"state":"nested"}}"#;
+        let app_json = r#"{"app":"fsne","instance":"abc123","state":"ready","updating":false,"desktop_ready":true,"pid":20536,"storage":{"state":"nested","pid":999}}"#;
         let app = parse_app_snapshot(app_json).unwrap();
         assert_eq!(app.app, "fsne");
         assert_eq!(app.instance, "abc123");
         assert_eq!(app.state, "ready");
         assert!(!app.updating);
         assert!(app.desktop_ready);
+        assert_eq!(app.pid, Some(20536));
+    }
+
+    #[test]
+    fn classifies_clean_and_unexpected_backend_exits() {
+        assert_eq!(classify_backend_exit(Some(0)), BackendExitKind::Clean);
+        assert_eq!(classify_backend_exit(Some(1)), BackendExitKind::Crashed(1));
+        assert_eq!(classify_backend_exit(Some(3221225477)), BackendExitKind::Crashed(3221225477));
+        assert_eq!(classify_backend_exit(None), BackendExitKind::Crashed(1));
     }
 
     #[test]

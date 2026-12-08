@@ -282,6 +282,28 @@ class Wave1StartupTests(unittest.TestCase):
             self.assertTrue(is_valid(dir_b, data_path, rules_b))
             self.assertFalse(is_valid(dir_a, data_path, rules_b))
 
+    def test_wire_cache_swap_retries_transient_permission_error(self):
+        with tempfile.TemporaryDirectory(prefix="fsne-w1-retry-") as temp:
+            root = Path(temp)
+            data_path = root / "data.json"
+            payload = _upgrade_ready_payload()
+            data_path.write_text(json.dumps(payload), encoding="utf-8")
+            base_wire = root / "wire"
+            write_wire_cache(payload, data_path, base_wire)
+            real_rename = Path.rename
+            failures = {"count": 0}
+
+            def flaky_rename(self_path, target):
+                if failures["count"] < 2:
+                    failures["count"] += 1
+                    raise PermissionError(13, "OneDrive sync lock")
+                return real_rename(self_path, target)
+
+            with patch.object(Path, "rename", flaky_rename), patch("ui.wire_cache.time.sleep"):
+                out = write_wire_cache(payload, data_path, base_wire)
+            self.assertEqual(failures["count"], 2)
+            self.assertTrue(is_valid(out, data_path))
+
     def test_ensure_packages_compiles_bytecode_and_external_pycache_works_under_dash_B(self):
         with tempfile.TemporaryDirectory(prefix="fsne-w1-pyc-") as temp:
             root = Path(temp)

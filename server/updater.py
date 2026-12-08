@@ -222,6 +222,7 @@ class AppControl:
         state, _, operations = self.lifecycle.snapshot()
         return {
             "app": "fsne", "instance": self.instance, "build": self.build, "state": state,
+            "pid": os.getpid(),
             "updating": self.started, "update_available": self.enabled,
             "revision": self.lifecycle.revision(), "desktop_ready": self.desktop_ready(),
             "operations": [{"kind": op.kind, "phase": op.phase, "progress": op.progress} for op in operations],

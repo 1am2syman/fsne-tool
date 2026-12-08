@@ -22,8 +22,10 @@ use crate::win_util::{
     append_log, current_process_created, register_window_message, shell_open_target, wide,
     OwnedIcon,
 };
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
+use std::time::Duration;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CAPTION_COLOR};
@@ -72,6 +74,7 @@ struct AppWindow {
     webview_revealed: bool,
     hidden_to_tray: bool,
     exiting: bool,
+    exiting_flag: Arc<AtomicBool>,
     is_fullscreen: bool,
     saved_style: i32,
     saved_ex_style: i32,
@@ -116,9 +119,21 @@ impl AppWindow {
         let pid = unsafe { GetCurrentProcessId() };
         let created = self.process_created.clone();
         let shell_log = self.paths.shell_log.clone();
+        let exiting = Arc::clone(&self.exiting_flag);
         thread::spawn(move || {
-            let ok = post_window_ready(port, APP_PATH, &nonce, hwnd_raw, pid, &created);
-            if !ok {
+            // Retry briefly in case the backend is transiently busy with a first-load upgrade.
+            for attempt in 0..12 {
+                if exiting.load(Ordering::SeqCst) {
+                    return;
+                }
+                if post_window_ready(port, APP_PATH, &nonce, hwnd_raw, pid, &created) {
+                    return;
+                }
+                if attempt + 1 < 12 {
+                    thread::sleep(Duration::from_millis(500));
+                }
+            }
+            if !exiting.load(Ordering::SeqCst) {
                 append_log(&shell_log, "Warning: backend did not confirm /api/app/window-ready.");
             }
         });
@@ -252,11 +267,15 @@ impl AppWindow {
         ));
     }
 
-    fn begin_exit(&mut self) {
+    /// Tear down owned resources before `DestroyWindow`; caller invokes `DestroyWindow`
+    /// after releasing its `&mut AppWindow` borrow so re-entrant `WM_DESTROY`/`WM_NCDESTROY`
+    /// never aliases or frees an active Rust mutable reference.
+    fn prepare_exit(&mut self) -> bool {
         if self.exiting {
-            return;
+            return false;
         }
         self.exiting = true;
+        self.exiting_flag.store(true, Ordering::SeqCst);
         unsafe {
             let _ = KillTimer(Some(self.hwnd), REVEAL_FALLBACK_TIMER_ID);
             let _ = KillTimer(Some(self.hwnd), SPLASH_ANIMATION_TIMER_ID);
@@ -266,12 +285,10 @@ impl AppWindow {
         if let Some(mut mon) = self.monitor.take() {
             mon.stop();
         }
-        unsafe {
-            let _ = DestroyWindow(self.hwnd);
-        }
+        true
     }
 
-    fn handle_backend_events(&mut self) {
+    fn handle_backend_events(&mut self) -> bool {
         for event in self.queue.drain() {
             match event {
                 BackendEvent::Progress(text) => {
@@ -312,11 +329,11 @@ impl AppWindow {
                     }
                 }
                 BackendEvent::BackendExited => {
-                    self.begin_exit();
-                    return;
+                    return self.prepare_exit();
                 }
             }
         }
+        false
     }
 }
 
@@ -435,6 +452,7 @@ pub fn run_main_window(paths: RuntimePaths) -> Result<i32, String> {
         webview_revealed: false,
         hidden_to_tray: false,
         exiting: false,
+        exiting_flag: Arc::new(AtomicBool::new(false)),
         is_fullscreen: false,
         saved_style: WS_OVERLAPPEDWINDOW.0 as i32,
         saved_ex_style: 0,
@@ -462,14 +480,10 @@ pub fn run_main_window(paths: RuntimePaths) -> Result<i32, String> {
 
     // Start WebView2 init and Python backend monitor in parallel (never blocking Frame 1).
     ensure_shortcuts_background(&paths);
+    let monitor = BackendMonitor::start(paths, hwnd.0 as isize, queue);
     unsafe {
-        let app = &mut *state_ptr;
-        app.webview.start_init();
-        app.monitor = Some(BackendMonitor::start(
-            paths,
-            hwnd.0 as isize,
-            queue,
-        ));
+        (*state_ptr).monitor = Some(monitor);
+        (*state_ptr).webview.start_init();
     }
 
     let mut msg = MSG::default();
@@ -500,7 +514,11 @@ unsafe extern "system" fn wnd_proc(
         return LRESULT(0);
     }
     if msg == app.exit_msg && app.exit_msg != 0 {
-        app.begin_exit();
+        let should_destroy = app.prepare_exit();
+        let _ = app;
+        if should_destroy {
+            let _ = DestroyWindow(hwnd);
+        }
         return LRESULT(0);
     }
     if msg == app.taskbar_created_msg && app.taskbar_created_msg != 0 {
@@ -608,7 +626,11 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_APP_BACKEND_EVENT => {
-            app.handle_backend_events();
+            let should_destroy = app.handle_backend_events();
+            let _ = app;
+            if should_destroy {
+                let _ = DestroyWindow(hwnd);
+            }
             LRESULT(0)
         }
         WM_APP_WV2_READY => {
@@ -654,8 +676,10 @@ unsafe extern "system" fn wnd_proc(
                 let _ = SetTimer(Some(hwnd), SPLASH_ANIMATION_TIMER_ID, SPLASH_FRAME_MS, None);
                 let _ = InvalidateRect(Some(hwnd), None, false);
                 app.webview.start_init();
-            } else {
+            } else if app.navigated {
                 app.webview.reload();
+            } else {
+                app.try_navigate_if_ready();
             }
             LRESULT(0)
         }
@@ -702,7 +726,11 @@ unsafe extern "system" fn wnd_proc(
             // Clicking X hides the window to the system tray while keeping the backend and
             // long-running calculations alive. If startup failed, closing X exits cleanly.
             if app.splash.error_text.is_some() || app.exiting {
-                app.begin_exit();
+                let should_destroy = app.prepare_exit();
+                let _ = app;
+                if should_destroy {
+                    let _ = DestroyWindow(hwnd);
+                }
             } else {
                 app.hide_to_tray();
             }
@@ -711,6 +739,8 @@ unsafe extern "system" fn wnd_proc(
         WM_DESTROY => {
             let _ = KillTimer(Some(hwnd), REVEAL_FALLBACK_TIMER_ID);
             let _ = KillTimer(Some(hwnd), SPLASH_ANIMATION_TIMER_ID);
+            app.exiting = true;
+            app.exiting_flag.store(true, Ordering::SeqCst);
             app.tray = None;
             app.webview.close();
             if let Some(mut mon) = app.monitor.take() {

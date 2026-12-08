@@ -935,7 +935,14 @@ def make_handler(store: Store, *, diagnostics: Diagnostics | None = None,
                     store._request.operation.enter_publication()
                     tmp = run / 'data.json.tmp'
                     tmp.write_text(encoded, encoding="utf-8")
-                    tmp.replace(payload_path)
+                    for attempt in range(10):
+                        try:
+                            tmp.replace(payload_path)
+                            break
+                        except OSError as exc:
+                            if not (getattr(exc, "winerror", None) in (5, 32, 33) or isinstance(exc, PermissionError)) or attempt == 9:
+                                raise
+                            time.sleep(0.15 * (attempt + 1))
                     if converting:
                         legacy.unlink()
                 target_payload = data

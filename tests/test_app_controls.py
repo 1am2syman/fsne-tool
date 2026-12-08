@@ -54,6 +54,7 @@ class AppControlTests(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(status["operations"], [])
         self.assertEqual(status["instance"], "test-instance")
+        self.assertEqual(status["pid"], os.getpid())
         self.control.quit(False)
         self.assertEqual(self.request()[1]["state"], "stopping")
         self.assertEqual(self.request("/api/runs")[0], 503)

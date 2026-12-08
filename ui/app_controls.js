@@ -218,9 +218,16 @@
     session = current;
     quit.disabled = update.disabled = false;
     update.title = current.update_available ? 'Check for updates' : 'Windows updates · click for details';
-    const ready = () => requestAnimationFrame(() => {
-      void request('/page-ready', {}).catch(() => { /* A failed handshake cannot certify desktop readiness. */ });
-    });
+    const sendPageReady = (remaining = 5) => {
+      void request('/page-ready', {}).catch(() => {
+        if (remaining > 1) setTimeout(() => sendPageReady(remaining - 1), 1000);
+      });
+    };
+    const ready = () => {
+      // Avoid rAF inside WebView2 because Chromium throttles rAF while IsVisible=false.
+      if (window.chrome && window.chrome.webview) sendPageReady();
+      else requestAnimationFrame(() => sendPageReady());
+    };
     if (document.readyState !== 'loading') ready();
     else if (typeof document.addEventListener === 'function') document.addEventListener('DOMContentLoaded', ready, {once: true});
     else window.addEventListener('load', ready, {once: true});

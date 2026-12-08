@@ -366,12 +366,17 @@ impl WebViewHost {
 
     pub fn close(&mut self) {
         self.initializing = false;
-        if let Ok(mut guard) = self.shared.lock() {
+        // Release the mutex before invoking COM `Close()`, which may synchronously
+        // re-enter `wnd_proc` (e.g. `WM_SIZE` / focus) on this UI thread.
+        let controller = if let Ok(mut guard) = self.shared.lock() {
             guard.webview = None;
-            if let Some(ctrl) = guard.controller.take() {
-                unsafe {
-                    let _ = ctrl.Close();
-                }
+            guard.controller.take()
+        } else {
+            None
+        };
+        if let Some(ctrl) = controller {
+            unsafe {
+                let _ = ctrl.Close();
             }
         }
     }

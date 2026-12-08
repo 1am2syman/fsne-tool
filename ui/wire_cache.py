@@ -18,6 +18,7 @@ import hashlib
 import json
 import shutil
 import tempfile
+import time
 from pathlib import Path
 
 from ui.payload_codec import _brand_risk_from_tree, pack_payload
@@ -138,6 +139,22 @@ def read_overview(cache_dir: Path) -> dict:
     return json.loads((cache_dir / "overview.json").read_text(encoding="utf-8"))
 
 
+def _is_transient_windows_lock(exc: OSError) -> bool:
+    return getattr(exc, "winerror", None) in (5, 32, 33) or isinstance(exc, PermissionError)
+
+
+def _rename_with_retry(src: Path, dst: Path, *, attempts: int = 10, delay: float = 0.15) -> None:
+    """Retry transient Windows/OneDrive/Defender locks during atomic directory swaps."""
+    for attempt in range(attempts):
+        try:
+            src.rename(dst)
+            return
+        except OSError as exc:
+            if not _is_transient_windows_lock(exc) or attempt + 1 >= attempts:
+                raise
+            time.sleep(delay * (attempt + 1))
+
+
 def _swap_dir(staging: Path, target: Path, *, publish=None) -> None:
     """Atomically replace target directory with staging on both POSIX and Windows."""
     backup: Path | None = None
@@ -148,13 +165,13 @@ def _swap_dir(staging: Path, target: Path, *, publish=None) -> None:
             if target.exists():
                 backup = Path(tempfile.mkdtemp(prefix=f".{target.name}-old-", dir=target.parent))
                 backup.rmdir()
-                target.rename(backup)
-            staging.rename(target)
+                _rename_with_retry(target, backup)
+            _rename_with_retry(staging, target)
             swapped = True
     except BaseException:
         if backup is not None and backup.exists() and not target.exists():
             with contextlib.suppress(OSError):
-                backup.rename(target)
+                _rename_with_retry(backup, target, attempts=3, delay=0.1)
         raise
     finally:
         if staging.exists():

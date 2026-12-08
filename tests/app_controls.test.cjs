@@ -151,3 +151,39 @@ test('the page announces readiness once it has loaded', async () => {
   const a = app({readyState: 'complete'}); await tick();
   assert.ok(a.requests.some(r => r.url.endsWith('/page-ready')));
 });
+
+test('WebView2 skips rAF throttling and retries transient /page-ready failures', async () => {
+  const selectors = ['#appQuit', '#appUpdate', '#appControlDialog', '#app', 'h2', '[data-app-summary]',
+    '[data-app-detail]', '[data-app-error]', '[data-app-backup-row]', '[data-app-backup]', '[data-app-confirm]', '[data-app-cancel]'];
+  const els = Object.fromEntries(selectors.map(key => [key, new Element()]));
+  const $ = key => els[key];
+  $('#appControlDialog').querySelector = $;
+  const session = {app: 'fsne', instance: 'one', state: 'ready', revision: 7, build: '111111111111', update_available: true, operations: []};
+  let pageReadyCalls = 0;
+  let rafCalled = false;
+  const timers = [];
+  const context = {
+    document: {querySelector: $, activeElement: new Element(), title: '', readyState: 'complete'},
+    window: {addEventListener() {}, chrome: {webview: {postMessage() {}}}},
+    requestAnimationFrame: () => { rafCalled = true; },
+    location: {origin: 'https://example.test', pathname: '/fsne/', reload: () => {}},
+    AbortSignal,
+    setTimeout: fn => { timers.push(fn); },
+    fetch: async (url, config) => {
+      if (url.endsWith('/page-ready')) {
+        pageReadyCalls++;
+        if (pageReadyCalls === 1) throw new Error('server briefly busy');
+        return {ok: true, json: async () => ({accepted: true})};
+      }
+      return {ok: true, json: async () => session};
+    },
+  };
+  vm.runInNewContext(fs.readFileSync('ui/app_controls.js', 'utf8'), context);
+  await tick();
+  assert.equal(rafCalled, false);
+  assert.equal(pageReadyCalls, 1);
+  assert.equal(timers.length, 1);
+  timers.shift()();
+  await tick();
+  assert.equal(pageReadyCalls, 2);
+});

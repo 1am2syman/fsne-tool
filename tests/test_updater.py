@@ -5,6 +5,7 @@ import os
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -479,6 +480,68 @@ class UpdateFinishTests(unittest.TestCase):
         self.assertEqual(result["status"], "failed")
         self.assertIn("did not close within two minutes", result["message"])
         warn.assert_called_once_with("FSNE update needs attention", result["message"], self.job)
+
+    def test_restart_fails_fast_when_spawned_process_exits_nonzero(self):
+        port = self._start_health_server([{"app": "fsne", "state": "starting"}])
+        config = {
+            "repo": str(self.repo),
+            "target": "target-sha",
+            "instance": "old-instance",
+            "desktop": True,
+            "host": "127.0.0.1",
+            "port": port,
+            "runsDir": "/data/runs",
+            "historyDir": "/data/history",
+            "launchArgs": [],
+        }
+        (self.job / "config.json").write_text(json.dumps(config), encoding="utf-8")
+        crashed = Mock()
+        crashed.poll.return_value = 3221225477
+        started = time.monotonic()
+        with (patch("server.update_finish.subprocess.Popen", return_value=crashed),
+              patch("server.update_finish.show_warning") as warn):
+            exit_code = update_finish.main([], job=self.job)
+        elapsed = time.monotonic() - started
+        self.assertEqual(exit_code, 1)
+        self.assertLess(elapsed, 2.0)
+        result = json.loads((self.job / "result.json").read_text(encoding="utf-8"))
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("exited unexpectedly on restart (code 3221225477)", result["message"])
+        diag = json.loads((self.job / "restart-diagnostics.json").read_text(encoding="utf-8"))
+        self.assertEqual(diag["exit_code"], 3221225477)
+        self.assertIn("3221225477", diag["reason"])
+        warn.assert_called_once()
+
+    def test_restart_records_diagnostics_on_desktop_ready_timeout(self):
+        not_ready = {
+            "app": "fsne",
+            "build": "target-sha",
+            "instance": "new-instance",
+            "state": "ready",
+            "desktop_ready": False,
+            "storage": {"runs_dir": "/data/runs", "history_dir": "/data/history"},
+        }
+        port = self._start_health_server([not_ready])
+        config = {
+            "repo": str(self.repo),
+            "target": "target-sha",
+            "instance": "old-instance",
+            "desktop": True,
+            "host": "127.0.0.1",
+            "port": port,
+            "runsDir": "/data/runs",
+            "historyDir": "/data/history",
+            "launchArgs": [],
+        }
+        alive = Mock()
+        alive.poll.return_value = None
+        with patch("server.update_finish.subprocess.Popen", return_value=alive):
+            with self.assertRaises(RuntimeError) as ctx:
+                update_finish.restart_and_verify(self.job, config, timeout=0.1, poll_interval=0.02)
+        self.assertIn("did not confirm a successful restart", str(ctx.exception))
+        diag = json.loads((self.job / "restart-diagnostics.json").read_text(encoding="utf-8"))
+        self.assertEqual(diag["reason"], "desktop_ready is false")
+        self.assertEqual(diag["last_health"]["state"], "ready")
 
 
 if __name__ == "__main__":

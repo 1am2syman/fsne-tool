@@ -82,43 +82,77 @@ def clean_restart_env(env: dict[str, str]) -> dict[str, str]:
     }
 
 
-def is_expected_health(health: object, config: dict) -> bool:
+def diagnose_health_mismatch(health: object, config: dict) -> str | None:
     if not isinstance(health, dict):
-        return False
+        return "non-dict health payload"
     storage = health.get("storage")
     if not isinstance(storage, dict):
-        return False
+        return "missing storage block"
     if health.get("app") != "fsne":
-        return False
+        return f"unexpected app={health.get('app')!r}"
     if health.get("build") != config["target"]:
-        return False
+        return f"build mismatch (got {health.get('build')!r}, want {config['target']!r})"
     if health.get("instance") == config["instance"]:
-        return False
+        return "still observing pre-update instance"
     if health.get("state") != "ready":
-        return False
+        return f"state={health.get('state')!r}"
     if storage.get("runs_dir") != config["runsDir"]:
-        return False
+        return f"runs_dir mismatch (got {storage.get('runs_dir')!r})"
     if storage.get("history_dir") != config["historyDir"]:
-        return False
-    return not config.get("desktop") or bool(health.get("desktop_ready"))
+        return f"history_dir mismatch (got {storage.get('history_dir')!r})"
+    if config.get("desktop") and not health.get("desktop_ready"):
+        return "desktop_ready is false"
+    return None
 
 
-def wait_for_restart(config: dict, *, timeout: float = 90.0, poll_interval: float = 0.25) -> bool:
+def is_expected_health(health: object, config: dict) -> bool:
+    return diagnose_health_mismatch(health, config) is None
+
+
+def wait_for_restart(
+    config: dict,
+    *,
+    timeout: float = 90.0,
+    poll_interval: float = 0.25,
+    process: subprocess.Popen | None = None,
+    diagnostics: dict[str, object] | None = None,
+) -> bool:
     url = f"http://{config['host']}:{config['port']}/fsne/api/app"
     # Bypass corporate system proxies for loopback health polling.
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     deadline = time.monotonic() + timeout
+    last_reason = "no response yet"
+    last_health: object = None
     while time.monotonic() < deadline:
+        if process is not None:
+            code = process.poll()
+            if isinstance(code, int) and code != 0:
+                last_reason = f"restarted process exited with code {code}"
+                if diagnostics is not None:
+                    diagnostics["reason"] = last_reason
+                    diagnostics["exit_code"] = code
+                    diagnostics["last_health"] = last_health
+                return False
         try:
             with opener.open(url, timeout=2) as response:
                 if response.status == 200:
                     health = json.loads(response.read().decode("utf-8"))
-                    if is_expected_health(health, config):
+                    last_health = health
+                    mismatch = diagnose_health_mismatch(health, config)
+                    if mismatch is None:
                         return True
-        except (OSError, ValueError, urllib.error.URLError):
+                    last_reason = mismatch
+                else:
+                    last_reason = f"HTTP {response.status}"
+        except (OSError, ValueError, urllib.error.URLError) as exc:
             # Startup can briefly refuse connections while the server binds.
-            pass
+            last_reason = f"{type(exc).__name__}: {exc}"
         time.sleep(poll_interval)
+    if diagnostics is not None:
+        diagnostics["reason"] = last_reason
+        diagnostics["last_health"] = last_health
+        if process is not None:
+            diagnostics["exit_code"] = process.poll()
     return False
 
 
@@ -133,7 +167,7 @@ def restart_and_verify(job: Path, config: dict, *, timeout: float = 90.0, poll_i
         raise RuntimeError("The updater configuration is missing launch arguments.")
     child_env = clean_restart_env(dict(os.environ))
     with (job / "restart.log").open("wb") as out, (job / "restart-errors.log").open("wb") as err:
-        subprocess.Popen(
+        proc = subprocess.Popen(
             [str(executable), *launch_args],
             cwd=config["repo"],
             env=child_env,
@@ -144,7 +178,27 @@ def restart_and_verify(job: Path, config: dict, *, timeout: float = 90.0, poll_i
             # CREATE_NO_WINDOW + CREATE_NEW_PROCESS_GROUP survives helper exit.
             creationflags=0x08000200 if os.name == "nt" else 0,
         )
-    if not wait_for_restart(config, timeout=timeout, poll_interval=poll_interval):
+    diagnostics: dict[str, object] = {}
+    if not wait_for_restart(
+        config,
+        timeout=timeout,
+        poll_interval=poll_interval,
+        process=proc,
+        diagnostics=diagnostics,
+    ):
+        try:
+            (job / "restart-diagnostics.json").write_text(
+                json.dumps(diagnostics, ensure_ascii=True, indent=2) + "\n",
+                encoding="utf-8",
+            )
+        except OSError:
+            pass
+        exit_code = diagnostics.get("exit_code")
+        if isinstance(exit_code, int) and exit_code != 0:
+            raise RuntimeError(
+                f"The update was installed, but FSNE exited unexpectedly on restart (code {exit_code}). "
+                "Open FSNE from its shortcut or run start-fsne.bat."
+            )
         raise RuntimeError(RESTART_TIMEOUT_MESSAGE)
     write_result(job, "success", "FSNE updated and restarted successfully.")
 

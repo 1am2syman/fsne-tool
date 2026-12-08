@@ -13,12 +13,14 @@ use crate::config::{
     Action, CliOptions, APP_PATH, DEFAULT_HOST, DEFAULT_PORT,
 };
 use crate::protocol::{
-    get_app_status, get_boot_status, parse_startup_failure_line, wait_boot_change,
+    classify_backend_exit, get_app_status, get_boot_status, parse_startup_failure_line,
+    wait_boot_change, BackendExitKind,
 };
 use crate::win_util::{append_log, wide, OwnedHandle};
 use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
+use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -27,11 +29,16 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{HWND, LPARAM, WAIT_OBJECT_0, WPARAM};
-use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, WAIT_OBJECT_0, WPARAM};
+use windows::Win32::System::Threading::{
+    CreateEventW, GetExitCodeProcess, OpenProcess, WaitForSingleObject,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const STILL_ACTIVE: u32 = 259;
+const FALLBACK_MAX_HTTP_MISSES: u32 = 30;
 pub const WM_APP_BACKEND_EVENT: u32 = WM_APP + 10;
 
 #[derive(Debug, Clone)]
@@ -378,7 +385,7 @@ fn run_monitor(
                     instance_nonce: app.instance,
                 },
             );
-            watch_until_backend_exits(&paths, hwnd_raw, &queue, &stop, None);
+            watch_until_backend_exits(&paths, hwnd_raw, &queue, &stop, None, app.pid);
             return;
         }
     }
@@ -467,7 +474,7 @@ fn run_monitor(
                         instance_nonce: app.instance,
                     },
                 );
-                watch_until_backend_exits(&paths, hwnd_raw, &queue, &stop, child);
+                watch_until_backend_exits(&paths, hwnd_raw, &queue, &stop, child, app.pid);
                 return;
             }
             if app.state == "stopping" || app.state == "stopped" {
@@ -514,32 +521,125 @@ fn run_monitor(
     }
 }
 
+fn open_process_for_watch(pid: u32) -> Option<OwnedHandle> {
+    if pid == 0 {
+        return None;
+    }
+    let access = PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION;
+    let raw = unsafe { OpenProcess(access, false, pid) }.ok()?;
+    OwnedHandle::new(raw)
+}
+
+fn emit_observed_backend_exit(
+    paths: &RuntimePaths,
+    hwnd_raw: isize,
+    queue: &Arc<EventQueue>,
+    exit_code: Option<u32>,
+) {
+    match classify_backend_exit(exit_code) {
+        BackendExitKind::Clean => {
+            append_log(&paths.shell_log, "Backend exited cleanly (code=0); exiting shell.");
+            queue.push_and_notify(hwnd_raw, BackendEvent::BackendExited);
+        }
+        BackendExitKind::Crashed(code) => {
+            let detail = read_last_failure_line(&paths.backend_log).unwrap_or_else(|| {
+                format!("FSNE backend stopped unexpectedly (exit code {code}). Click Retry to restart.")
+            });
+            append_log(
+                &paths.shell_log,
+                &format!("Backend exited unexpectedly (code={code}): {detail}"),
+            );
+            queue.push_and_notify(hwnd_raw, BackendEvent::StartupFailed(detail));
+        }
+    }
+}
+
+fn wait_on_owned_process_handle(
+    paths: &RuntimePaths,
+    hwnd_raw: isize,
+    queue: &Arc<EventQueue>,
+    stop: &Arc<AtomicBool>,
+    handle: OwnedHandle,
+) {
+    while !stop.load(Ordering::SeqCst) {
+        let wait = unsafe { WaitForSingleObject(handle.raw(), 250) };
+        if wait == WAIT_OBJECT_0 {
+            let mut raw_code: u32 = 1;
+            let exit_code = if unsafe { GetExitCodeProcess(handle.raw(), &mut raw_code) }.is_ok()
+                && raw_code != STILL_ACTIVE
+            {
+                Some(raw_code)
+            } else {
+                None
+            };
+            emit_observed_backend_exit(paths, hwnd_raw, queue, exit_code);
+            return;
+        }
+    }
+}
+
+/// Observe backend process liveness via its OS process handle so heavy Python work (e.g.
+/// wire-cache upgrades or Excel parsing under GIL contention) can never trigger a false exit.
 fn watch_until_backend_exits(
     paths: &RuntimePaths,
     hwnd_raw: isize,
     queue: &Arc<EventQueue>,
     stop: &Arc<AtomicBool>,
     mut child: Option<Child>,
+    observed_pid: Option<u32>,
 ) {
+    // 1. Primary path: we spawned the backend directly and own its Child process handle.
+    if let Some(ref mut proc) = child {
+        let raw_handle = HANDLE(proc.as_raw_handle());
+        while !stop.load(Ordering::SeqCst) {
+            let wait = unsafe { WaitForSingleObject(raw_handle, 250) };
+            if wait == WAIT_OBJECT_0 {
+                let exit_code = proc
+                    .try_wait()
+                    .ok()
+                    .flatten()
+                    .and_then(|s| s.code())
+                    .map(|c| c as u32);
+                emit_observed_backend_exit(paths, hwnd_raw, queue, exit_code);
+                return;
+            }
+        }
+        return;
+    }
+
+    // 2. Reused backend path: wait on an OS handle opened by the reported backend PID.
+    if let Some(handle) = observed_pid.and_then(open_process_for_watch) {
+        wait_on_owned_process_handle(paths, hwnd_raw, queue, stop, handle);
+        return;
+    }
+
+    // 3. Defensive fallback (e.g. older backend without `pid` in /api/app):
+    // tolerate transient stalls and immediately upgrade to an OS handle once `pid` appears.
     let mut consecutive_misses = 0u32;
     while !stop.load(Ordering::SeqCst) {
-        thread::sleep(Duration::from_millis(800));
+        thread::sleep(Duration::from_millis(1000));
         if stop.load(Ordering::SeqCst) {
             return;
         }
-        if let Some(ref mut proc) = child {
-            if let Ok(Some(_)) = proc.try_wait() {
-                child = None;
-            }
-        }
         match get_app_status(paths.port, APP_PATH) {
-            Some(app) if app.app == "fsne" && app.state != "stopped" => {
+            Some(app) if app.app == "fsne" && app.state == "stopped" => {
+                emit_observed_backend_exit(paths, hwnd_raw, queue, Some(0));
+                return;
+            }
+            Some(app) if app.app == "fsne" => {
                 consecutive_misses = 0;
+                if let Some(handle) = app.pid.and_then(open_process_for_watch) {
+                    wait_on_owned_process_handle(paths, hwnd_raw, queue, stop, handle);
+                    return;
+                }
             }
             _ => {
                 consecutive_misses += 1;
-                if consecutive_misses >= 2 {
-                    append_log(&paths.shell_log, "Backend is no longer running; exiting shell.");
+                if consecutive_misses >= FALLBACK_MAX_HTTP_MISSES {
+                    append_log(
+                        &paths.shell_log,
+                        "Backend stopped responding (no OS handle available); exiting shell.",
+                    );
                     queue.push_and_notify(hwnd_raw, BackendEvent::BackendExited);
                     return;
                 }
