@@ -1,4 +1,4 @@
-/* Global multi-sheet Excel export: downloads every report as sheets in one .xlsx workbook. */
+/* Global reports workbook download. */
 (() => {
   function apiBase(loc = window.location) {
     const pathname = (loc?.pathname || '/').replace(/\/index\.html$/, '').replace(/\/?$/, '/');
@@ -48,14 +48,14 @@
           btn.title = 'Complete a run to export reports';
         } else if (!isHttp) {
           btn.disabled = true;
-          btn.title = 'Open the live FSNE app to export all reports to Excel';
+          btn.title = 'Open the live FSNE app to export reports to Excel';
         } else {
           btn.disabled = busy;
           btn.setAttribute('aria-busy', String(busy));
           if (label) label.textContent = busy ? 'Exporting…' : defaultLabels.get(btn);
           btn.title = busy
             ? 'Building Excel workbook…'
-            : 'Export every report as sheets in one Excel (.xlsx) workbook';
+            : 'Download the reports workbook (.xlsx)';
         }
       }
     }
@@ -67,12 +67,12 @@
         return false;
       }
       if (!isHttp) {
-        toast('Open the live FSNE app to export all reports to Excel');
+        toast('Open the live FSNE app to export reports to Excel');
         return false;
       }
       busy = true;
       syncState();
-      toast('Building Excel workbook for all reports…');
+      toast('Building the reports workbook…');
       try {
         if (saves?.flush) {
           try { await saves.flush(); } catch { /* Export still proceeds with saved server state. */ }
@@ -97,7 +97,7 @@
         } finally {
           urlApi.revokeObjectURL(href);
         }
-        toast(`Exported all reports to ${filename}`);
+        toast(`Exported reports to ${filename}`);
         return true;
       } catch (error) {
         toast(error?.message || 'Could not export Excel workbook');

@@ -979,10 +979,9 @@ def make_handler(store: Store, *, diagnostics: Diagnostics | None = None,
             return self._cached(cache_dir / f"{name}.json", "application/json")
 
         def _export_xlsx(self, run_id: str | None) -> None:
-            """Build and send a multi-sheet .xlsx workbook covering every report."""
+            """Build and send the scoped reports workbook."""
             from ui.export_xlsx import (
                 build_workbook,
-                collect_evolution_flows,
                 export_filename,
                 load_payload_from_cache,
             )
@@ -996,7 +995,6 @@ def make_handler(store: Store, *, diagnostics: Diagnostics | None = None,
                     return self._error(404, "Results data not found")
                 run_dir = store.path(run_id)
                 parquet_path = run_dir / "output/inferred_report.parquet"
-                history_dir, data_dir, evo_out = run_dir / "history", run_dir / "input", run_dir / "output/evolution"
                 from . import plan_notes
 
                 plan_notes_map = plan_notes.read(run_dir)
@@ -1005,7 +1003,6 @@ def make_handler(store: Store, *, diagnostics: Diagnostics | None = None,
                 if cache_dir is None:
                     return self._error(404, "No report data available to export")
                 parquet_path = ROOT / "output/inferred_report.parquet"
-                history_dir, data_dir, evo_out = store.history_dir, ROOT / "sample_input", store.cache_dir / "evolution"
 
             payload = load_payload_from_cache(cache_dir)
             batch_frame = None
@@ -1016,19 +1013,12 @@ def make_handler(store: Store, *, diagnostics: Diagnostics | None = None,
                 if rules:
                     batch_frame = global_filters.frame_scope(batch_frame, rules)
 
-            evolution_flows: list[dict] = []
-            try:
-                evolution_flows = collect_evolution_flows(history_dir, data_dir, evo_out, rules)
-            except (FileNotFoundError, ValueError, OSError):
-                evolution_flows = []
-
             content = build_workbook(
                 payload,
                 batch_frame=batch_frame,
                 meta=meta,
                 global_filters=rules,
                 plan_notes=plan_notes_map,
-                evolution_flows=evolution_flows,
             )
             filename = export_filename(meta, payload)
             return self._send(
