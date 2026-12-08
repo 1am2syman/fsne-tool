@@ -1,8 +1,13 @@
-"""Per-user Windows shortcut registration, sole-writer AUMID repair, and updater preflight.
+"""Per-user Windows shortcut registration and updater preflight.
 
-This module is stdlib-only (no server/Polars imports) so it can be called by C6
-after startup serialization is released and by update.bat as a short-lived
+This module is stdlib-only (no server/Polars imports) so it can be called by
+register-fsne.bat, FSNE.exe first-run setup, and update.bat as a short-lived
 detection client without provisioning or spawning a backend.
+
+Desktop and Start Menu Open shortcuts target `desktop/windows/FSNE.exe` with the
+static native AppUserModelID `FSNE.Tool.Desktop`. Quit FSNE continues targeting
+`runtime/windows-x64/pythonw.exe -B desktop/__main__.py --quit` so it never
+locks FSNE.exe during shutdown or updates.
 """
 from __future__ import annotations
 
@@ -21,8 +26,8 @@ from typing import Protocol
 from uuid import UUID
 
 from desktop import control
-from desktop.contracts import ContractError, RuntimeConfig, ShortcutSpec
-from desktop.instance import create_locks, runtime_config
+from desktop.contracts import ContractError, RuntimeConfig
+from desktop.instance import SHELL_AUMID, create_locks, runtime_config, shell_executable
 
 
 @dataclass(frozen=True)
@@ -38,11 +43,9 @@ class LinkInfo:
 class LinkBackend(Protocol):
     def desktop_dir(self) -> Path: ...
     def programs_dir(self) -> Path: ...
-    def pinned_taskbar_dir(self) -> Path: ...
     def read(self, path: Path) -> LinkInfo: ...
     def write(self, path: Path, *, target: Path, arguments: str, working_dir: Path,
               icon: Path, description: str, app_id: str = "") -> None: ...
-    def write_app_id(self, path: Path, app_id: str) -> None: ...
 
 
 class _Guid(ctypes.Structure):
@@ -96,11 +99,6 @@ class _WindowsLinkBackend:
 
     def programs_dir(self) -> Path:
         return self._known_folder("A77F5D77-2E2B-44C3-A6A2-ABA601054A51")
-
-    def pinned_taskbar_dir(self) -> Path:
-        return self._known_folder("3EB685DB-65F9-4CF6-A03A-E3EF65729F3D") / (
-            r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"
-        )
 
     def _com_call(self, fn):
         if sys.platform != "win32":
@@ -317,10 +315,6 @@ class _WindowsLinkBackend:
 
         self._com_call(_do)
 
-    def write_app_id(self, path: Path, app_id: str) -> None:
-        self._com_call(lambda ole: self._write_app_id_com(ole, path, app_id))
-
-
 def _default_backend() -> LinkBackend:
     return _WindowsLinkBackend()
 
@@ -338,6 +332,13 @@ def format_windows_args(args: tuple[str, ...]) -> str:
 
 
 def open_arguments(config: RuntimeConfig) -> tuple[str, ...]:
+    """Arguments passed to desktop/windows/FSNE.exe for Open shortcuts."""
+    if _is_default_desktop_state(config):
+        return ()
+    return ("--state-dir", str(config.state_dir), "--port", str(config.port))
+
+
+def _legacy_pythonw_open_arguments(config: RuntimeConfig) -> tuple[str, ...]:
     base = ("-B", str(config.checkout / "desktop" / "__main__.py"))
     if _is_default_desktop_state(config):
         return base
@@ -345,34 +346,35 @@ def open_arguments(config: RuntimeConfig) -> tuple[str, ...]:
 
 
 def quit_arguments(config: RuntimeConfig) -> tuple[str, ...]:
-    return (*open_arguments(config), "--quit")
+    return (*_legacy_pythonw_open_arguments(config), "--quit")
 
 
 def icon_path(config: RuntimeConfig) -> Path:
     return config.checkout / "desktop" / "assets" / "fsne.ico"
 
 
-def validate_observed_app_id(config: RuntimeConfig, app_id: str) -> str:
-    stem = f"MSEdge.{config.host}_{config.app_path}"
-    if not isinstance(app_id, str) or not app_id or not (app_id == stem or app_id.startswith(stem + ".")):
-        raise ContractError("invalid_request", f"Observed FSNE Edge AUMID is required (expected stem {stem}).")
-    return app_id
-
-
 def is_owned_link(info: LinkInfo, config: RuntimeConfig, *, kind: str = "any") -> bool:
     if not info.target or not info.working_dir:
         return False
-    if _norm_path(info.target) != _norm_path(config.pythonw):
-        return False
     if _norm_path(info.working_dir) != _norm_path(config.checkout):
         return False
+    target_norm = _norm_path(info.target)
+    shell_norm = _norm_path(shell_executable(config.checkout))
+    pythonw_norm = _norm_path(config.pythonw)
     open_arg_str = format_windows_args(open_arguments(config))
+    legacy_open_arg_str = format_windows_args(_legacy_pythonw_open_arguments(config))
     quit_arg_str = format_windows_args(quit_arguments(config))
+
+    is_open = (
+        (target_norm == shell_norm and info.arguments == open_arg_str)
+        or (target_norm == pythonw_norm and info.arguments == legacy_open_arg_str)
+    )
+    is_quit = target_norm == pythonw_norm and info.arguments == quit_arg_str
     if kind == "open":
-        return info.arguments == open_arg_str
+        return is_open
     if kind == "quit":
-        return info.arguments == quit_arg_str
-    return info.arguments in (open_arg_str, quit_arg_str)
+        return is_quit
+    return is_open or is_quit
 
 
 def _owned_link_paths(
@@ -388,36 +390,6 @@ def _owned_link_paths(
     return [desk / f"{link_name}.lnk", progs / f"{link_name}.lnk"], progs / f"{quit_name}.lnk"
 
 
-def _matching_links_in_dir(
-    backend: LinkBackend,
-    config: RuntimeConfig,
-    folder: Path,
-    *,
-    kind: str = "open",
-) -> list[LinkInfo]:
-    if not folder.is_dir():
-        return []
-    matches: list[LinkInfo] = []
-    for candidate in sorted(folder.glob("*.lnk")):
-        try:
-            info = backend.read(candidate)
-        except OSError:
-            continue
-        if is_owned_link(info, config, kind=kind):
-            matches.append(info)
-    return matches
-
-
-def _matching_pinned_links(
-    backend: LinkBackend,
-    config: RuntimeConfig,
-    *,
-    pinned_dir: Path | None = None,
-) -> list[LinkInfo]:
-    folder = pinned_dir if pinned_dir is not None else backend.pinned_taskbar_dir()
-    return _matching_links_in_dir(backend, config, folder, kind="open")
-
-
 def _is_transient_link_lock(exc: OSError) -> bool:
     if getattr(exc, "winerror", None) in (5, 32, 33):
         return True
@@ -425,93 +397,23 @@ def _is_transient_link_lock(exc: OSError) -> bool:
     return any(tok in text for tok in ("0x80070020", "-0x7ff8ffe0", "0x80070005", "-0x7ff8fffb"))
 
 
-def _write_app_id_with_retry(
-    adapter: LinkBackend,
-    path: Path,
-    app_id: str,
-    *,
-    timeout: float = 10.0,
-    step: float = 0.2,
-) -> None:
-    """Retry transient Explorer/shell sharing violations when updating a .lnk property store."""
-    deadline = time.monotonic() + max(0.0, timeout)
-    last_exc: OSError | None = None
-    while True:
-        try:
-            adapter.write_app_id(path, app_id)
-            return
-        except OSError as exc:
-            if not _is_transient_link_lock(exc):
-                raise
-            last_exc = exc
-            if time.monotonic() >= deadline:
-                raise ContractError(
-                    "internal_error",
-                    f"Shortcut {path} remained locked while updating AUMID: {last_exc}",
-                ) from last_exc
-            time.sleep(step)
-
-
-def repair_shortcuts(
-    config: RuntimeConfig,
-    spec: ShortcutSpec,
-    *,
-    backend: LinkBackend | None = None,
-    desktop_dir: Path | None = None,
-    programs_dir: Path | None = None,
-    pinned_dir: Path | None = None,
-) -> None:
-    """Sole shortcut writer called by C6 after startup serialization is released.
-
-    Name-agnostic: scans Desktop, Start Menu Programs, and User Pinned\\TaskBar
-    for already-existing verified-owned Open links (by target, cwd, and exact
-    arguments) and updates their observed AUMID in-place. Never creates new
-    links, never pins anything, and never touches foreign links.
-    """
-    app_id = validate_observed_app_id(config, spec.app_id)
-    if _norm_path(spec.target) != _norm_path(config.pythonw) or _norm_path(spec.working_dir) != _norm_path(config.checkout):
-        raise ContractError("invalid_request", "ShortcutSpec target or working directory does not match runtime config.")
-    adapter = backend if backend is not None else _default_backend()
-    desk = desktop_dir if desktop_dir is not None else adapter.desktop_dir()
-    progs = programs_dir if programs_dir is not None else adapter.programs_dir()
-    pinned = pinned_dir if pinned_dir is not None else adapter.pinned_taskbar_dir()
-    owned: list[LinkInfo] = []
-    seen: set[Path] = set()
-    for folder in (desk, progs, pinned):
-        for info in _matching_links_in_dir(adapter, config, folder, kind="open"):
-            if info.path not in seen:
-                seen.add(info.path)
-                owned.append(info)
-    errors: list[str] = []
-    for info in owned:
-        if info.app_id == app_id:
-            continue
-        try:
-            _write_app_id_with_retry(adapter, info.path, app_id)
-            verify = adapter.read(info.path)
-            if verify.app_id != app_id:
-                errors.append(f"Shortcut AUMID readback mismatch after repair: {info.path}")
-        except (OSError, ContractError) as exc:
-            errors.append(f"{info.path}: {exc}")
-    if errors:
-        raise ContractError("internal_error", "; ".join(errors))
-
-
 def register_shortcuts(
     config: RuntimeConfig,
     *,
-    app_id: str = "",
+    app_id: str = SHELL_AUMID,
     backend: LinkBackend | None = None,
     link_name: str = "FSNE",
     quit_name: str = "Quit FSNE",
     desktop_dir: Path | None = None,
     programs_dir: Path | None = None,
 ) -> dict[str, object]:
-    """Create or idempotently update owned Desktop/Start Open and Quit links."""
-    validated_id = validate_observed_app_id(config, app_id) if app_id else ""
+    """Create or idempotently update owned Desktop/Start Open (FSNE.exe) and Quit links."""
     ico = icon_path(config)
+    shell_exe = shell_executable(config.checkout)
     if not ico.is_file():
         raise ContractError("startup_failed", f"FSNE icon asset is missing: {ico}")
+    if not shell_exe.is_file():
+        raise ContractError("startup_failed", f"FSNE desktop shell is missing: {shell_exe}")
     if not config.pythonw.is_file():
         raise ContractError("startup_failed", f"Bundled PythonW is missing: {config.pythonw}")
     adapter = backend if backend is not None else _default_backend()
@@ -524,14 +426,15 @@ def register_shortcuts(
     )
     open_arg_str = format_windows_args(open_arguments(config))
     quit_arg_str = format_windows_args(quit_arguments(config))
+    effective_open_id = app_id or SHELL_AUMID
     targets = [
-        (open_links[0], "open", open_arg_str, "Open FSNE", validated_id),
-        (open_links[1], "open", open_arg_str, "Open FSNE", validated_id),
-        (quit_link, "quit", quit_arg_str, "Quit FSNE", ""),
+        (open_links[0], "open", shell_exe, open_arg_str, "Open FSNE", effective_open_id),
+        (open_links[1], "open", shell_exe, open_arg_str, "Open FSNE", effective_open_id),
+        (quit_link, "quit", config.pythonw, quit_arg_str, "Quit FSNE", ""),
     ]
     # Refuse before mutating anything if any path is occupied by a foreign link.
     existing_by_path: dict[Path, LinkInfo] = {}
-    for path, kind, _, _, _ in targets:
+    for path, kind, _, _, _, _ in targets:
         if path.exists():
             if not path.is_file():
                 raise ContractError("invalid_request", f"Refusing to overwrite non-file shortcut path: {path}")
@@ -541,36 +444,29 @@ def register_shortcuts(
             existing_by_path[path] = existing
 
     written: list[dict[str, str]] = []
-    for path, kind, args_str, desc, link_app_id in targets:
+    for path, kind, target_exe, args_str, desc, link_app_id in targets:
         prior = existing_by_path.get(path)
-        # Preserve an already-observed AUMID during repeat registration if none was passed.
-        effective_id = link_app_id
-        if kind == "open" and not effective_id and prior is not None and prior.app_id:
-            try:
-                effective_id = validate_observed_app_id(config, prior.app_id)
-            except ContractError:
-                effective_id = ""
         if (
             prior is not None
-            and _norm_path(prior.target) == _norm_path(config.pythonw)
+            and _norm_path(prior.target) == _norm_path(target_exe)
             and _norm_path(prior.working_dir) == _norm_path(config.checkout)
             and _norm_path(prior.icon) == _norm_path(ico)
             and prior.arguments == args_str
-            and prior.app_id == effective_id
+            and prior.app_id == link_app_id
         ):
             readback = prior
         else:
             adapter.write(
                 path,
-                target=config.pythonw,
+                target=target_exe,
                 arguments=args_str,
                 working_dir=config.checkout,
                 icon=ico,
                 description=desc,
-                app_id=effective_id,
+                app_id=link_app_id,
             )
             readback = adapter.read(path)
-            if not is_owned_link(readback, config, kind=kind) or readback.app_id != effective_id:
+            if not is_owned_link(readback, config, kind=kind) or readback.app_id != link_app_id:
                 raise ContractError("internal_error", f"Shortcut readback verification failed: {path}")
         written.append({
             "kind": kind,
@@ -633,9 +529,8 @@ def readback_shortcuts(
     quit_name: str = "Quit FSNE",
     desktop_dir: Path | None = None,
     programs_dir: Path | None = None,
-    pinned_dir: Path | None = None,
 ) -> dict[str, object]:
-    """Read back owned/candidate Desktop, Start, and TaskBar-pinned links."""
+    """Read back the owned Desktop and Start Menu links."""
     adapter = backend if backend is not None else _default_backend()
     open_links, quit_link = _owned_link_paths(
         adapter,
@@ -661,18 +556,7 @@ def readback_shortcuts(
             "icon": info.icon,
             "app_id": info.app_id,
         })
-    pinned = [
-        {
-            "path": str(info.path),
-            "target": info.target,
-            "arguments": info.arguments,
-            "working_dir": info.working_dir,
-            "icon": info.icon,
-            "app_id": info.app_id,
-        }
-        for info in _matching_pinned_links(adapter, config, pinned_dir=pinned_dir)
-    ]
-    return {"shortcuts": items, "pinned": pinned}
+    return {"shortcuts": items}
 
 
 def check_update_safe(config: RuntimeConfig) -> tuple[int, str]:
@@ -735,12 +619,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--checkout", type=Path, default=Path(__file__).resolve().parent.parent)
     parser.add_argument("--state-dir", type=Path, default=None)
     parser.add_argument("--port", type=int, default=None)
-    parser.add_argument("--app-id", default="", help=argparse.SUPPRESS)
     parser.add_argument("--link-name", default="FSNE")
     parser.add_argument("--quit-name", default="Quit FSNE")
     parser.add_argument("--desktop-dir", type=Path, default=None)
     parser.add_argument("--programs-dir", type=Path, default=None)
-    parser.add_argument("--pinned-dir", type=Path, default=None)
     args = parser.parse_args(argv)
 
     try:
@@ -776,12 +658,10 @@ def main(argv: list[str] | None = None) -> int:
                 quit_name=args.quit_name,
                 desktop_dir=args.desktop_dir,
                 programs_dir=args.programs_dir,
-                pinned_dir=args.pinned_dir,
             )
         else:
             result = register_shortcuts(
                 config,
-                app_id=args.app_id,
                 link_name=args.link_name,
                 quit_name=args.quit_name,
                 desktop_dir=args.desktop_dir,

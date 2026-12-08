@@ -242,30 +242,8 @@ class ForceTarget(Protocol):
 
 
 @dataclass(frozen=True)
-class BrowserIdentity:
-    executable: Path
-    profile: str
-    app_id: str
-
-
-@dataclass(frozen=True)
-class ShortcutSpec:
-    target: Path
-    arguments: tuple[str, ...]
-    working_dir: Path
-    icon: Path
-    app_id: str
-
-
-@dataclass(frozen=True)
 class LiveInstance:
     pid: int
     process_created: str
     nonce: str
     endpoint: str | None
-
-
-class BrowserAdapter(Protocol):
-    def activate(self, instance: LiveInstance, identity: BrowserIdentity) -> bool: ...
-    def open(self, url: str) -> BrowserIdentity: ...
-    def shortcut_spec(self, config: RuntimeConfig, identity: BrowserIdentity) -> ShortcutSpec: ...

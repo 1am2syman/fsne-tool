@@ -11,10 +11,8 @@ queue.
 from __future__ import annotations
 
 import json
-import re
 import socket
 import threading
-from collections import deque
 from contextlib import suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -22,32 +20,23 @@ from urllib.parse import parse_qs, urlsplit
 
 ANIMATION = Path(__file__).resolve().parent.parent / "ui" / "boot_animation.html"
 PAGES = {"/", "/index.html"}
-WINDOW_NAME = re.compile(r"[0-9a-f]{16}")
 
 
-def painted_window(target: str) -> str:
-    """The launcher's window name from a ``/__boot/painted?window=...`` request target, or ''."""
-    name = parse_qs(urlsplit(target).query).get("window", [""])[0]
-    return name if WINDOW_NAME.fullmatch(name) else ""
-
-
-def parse_boot_wait(target: str) -> tuple[int | None, str, float]:
-    """Parse ``since``, ``window``, and clamped ``timeout`` from ``/__boot/wait?...``."""
+def parse_boot_wait(target: str) -> tuple[int | None, float]:
+    """Parse ``since`` and clamped ``timeout`` from ``/__boot/wait?...``."""
     params = parse_qs(urlsplit(target).query)
     raw_since = params.get("since", [""])[0]
     try:
         since: int | None = int(raw_since) if raw_since != "" else None
     except ValueError:
         since = None
-    window = params.get("window", [""])[0]
-    window = window if WINDOW_NAME.fullmatch(window) else ""
     raw_timeout = params.get("timeout", [""])[0]
     try:
         timeout = float(raw_timeout) if raw_timeout != "" else 10.0
     except ValueError:
         timeout = 10.0
     timeout = max(0.05, min(15.0, timeout))
-    return since, window, timeout
+    return since, timeout
 
 _SHELL = """<!doctype html>
 <html lang="en" data-theme="light"><head><meta charset="utf-8"><meta name="color-scheme" content="light">
@@ -64,34 +53,11 @@ _SHELL = """<!doctype html>
     msg.textContent = text;
     if (!error) for (var i = 0; i < 3; i++) { var d = document.createElement('i'); d.textContent = '.'; msg.appendChild(d); }
   }
-  function painted() {
-    // Tell the launcher the animation is on screen: after the first contentful
-    // frame has been presented (not merely produced), plus two more frames.
-    // The launcher names its window in the URL fragment, so two windows opening
-    // at once are each shown on their own paint. Keep the fragment until the
-    // paint is sent so an early ready-redirect carries it to the real app page.
-    var named = /^#fsne-window=([0-9a-f]{16})$/.exec(location.hash), sent = false;
-    if (!named) return;
-    function send() {
-      if (sent) return;
-      sent = true;
-      history.replaceState(null, '', location.pathname + location.search);
-      fetch('__boot/painted?window=' + named[1], {method: 'POST', keepalive: true}).catch(function () {});
-    }
-    function later() { requestAnimationFrame(function () { requestAnimationFrame(send); }); }
-    try {
-      new PerformanceObserver(function (list, obs) {
-        if (list.getEntriesByName('first-contentful-paint').length) { obs.disconnect(); later(); }
-      }).observe({type: 'paint', buffered: true});
-    } catch (e) { later(); }
-  }
   var seq = -1;
   function poll() {
     fetch('__boot/wait?since=' + seq, {cache: 'no-store'}).then(function (r) { return r.json(); }).then(function (s) {
       fails = 0;
       if (typeof s.seq === 'number') seq = s.seq;
-      // Reload rather than replacing the current URL: while #fsne-window=... is still
-      // present, same-URL replacement is a same-document hash no-op in Chromium/Edge.
       if (s.ready) { location.reload(); return; }
       if (s.error) { say(s.error, true); return; }
       say(s.progress || 'Starting');
@@ -101,7 +67,6 @@ _SHELL = """<!doctype html>
       setTimeout(poll, 250);
     });
   }
-  painted();
   poll();
 })();
 </script></body></html>
@@ -121,7 +86,6 @@ class BootState:
         self._ready = ready
         self._progress = ""
         self._error: str | None = None
-        self._painted: deque[str] = deque(maxlen=64)
         self._seq = 0
         self._closed = False
 
@@ -144,15 +108,6 @@ class BootState:
             self._seq += 1
             self._cond.notify_all()
 
-    def mark_painted(self, window: str) -> None:
-        """Record that the page in the launcher's window ``window`` is on screen."""
-        if not WINDOW_NAME.fullmatch(window):
-            return
-        with self._cond:
-            self._painted.append(window)
-            self._seq += 1
-            self._cond.notify_all()
-
     def close(self) -> None:
         """Wake any waiting /__boot/wait listeners during server shutdown."""
         with self._cond:
@@ -167,17 +122,15 @@ class BootState:
 
     def snapshot(self) -> dict:
         with self._lock:
-            return {"ready": self._ready, "progress": self._progress, "error": self._error, "painted": list(self._painted)}
+            return {"ready": self._ready, "progress": self._progress, "error": self._error}
 
-    def wait_change(self, *, since: int | None = None, window: str | None = None, timeout: float = 10.0) -> dict:
-        """Block until boot state changes (or the named window reports paint), returning snapshot + seq."""
+    def wait_change(self, *, since: int | None = None, timeout: float = 10.0) -> dict:
+        """Block until boot state changes, returning snapshot + seq."""
         clamped = max(0.0, min(15.0, timeout))
         with self._cond:
             def _done() -> bool:
                 if self._closed or self._error is not None:
                     return True
-                if window:
-                    return window in self._painted
                 if self._ready:
                     return True
                 if since is not None:
@@ -190,7 +143,6 @@ class BootState:
                 "ready": self._ready,
                 "progress": self._progress,
                 "error": self._error,
-                "painted": list(self._painted),
                 "seq": self._seq,
             }
 
@@ -228,20 +180,8 @@ class _Handler(BaseHTTPRequestHandler):
         if self.command in {"GET", "HEAD"} and path == "/__boot":
             return self._json(200, state.snapshot())
         if self.command in {"GET", "HEAD"} and path == "/__boot/wait":
-            since, window, timeout = parse_boot_wait(self.path)
-            return self._json(200, state.wait_change(since=since, window=window or None, timeout=timeout))
-        if self.command == "POST" and path == "/__boot/painted":
-            origin = self.headers.get("Origin")
-            if origin and urlsplit(origin).netloc != self.headers.get("Host"):
-                return self._json(403, {"error": "Cross-origin writes are not allowed"})
-            try:
-                length = int(self.headers.get("Content-Length") or 0)
-            except ValueError:
-                length = 0
-            if 0 < length <= 4096:
-                self.rfile.read(length)
-            state.mark_painted(painted_window(self.path))
-            return self._json(200, {"accepted": True})
+            since, timeout = parse_boot_wait(self.path)
+            return self._json(200, state.wait_change(since=since, timeout=timeout))
         self._json(503, {"error": "FSNE is still starting"}, {"Retry-After": "1"})
 
     do_GET = do_HEAD = do_POST = do_PUT = _route

@@ -89,6 +89,9 @@ if exist "%FSNE_UPDATE_ROOT%\runtime\windows-x64\pythonw.exe" (
 if exist "%FSNE_UPDATE_ROOT%\runtime\windows-x64\python314.dll" (
     (type nul>>"%FSNE_UPDATE_ROOT%\runtime\windows-x64\python314.dll") 2>nul || exit /b 1
 )
+if exist "%FSNE_UPDATE_ROOT%\desktop\windows\FSNE.exe" (
+    (type nul>>"%FSNE_UPDATE_ROOT%\desktop\windows\FSNE.exe") 2>nul || exit /b 1
+)
 exit /b 0
 
 :finish_restart

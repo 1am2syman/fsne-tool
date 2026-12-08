@@ -1801,28 +1801,6 @@ button.doh-value:focus-visible{outline:2px solid var(--accent);outline-offset:3p
 </head>
 <body>
 <!--BOOT_ANIMATION-->
-<script>
-(() => {
-  // The desktop launcher keeps the window transparent until this page reports that the animation is
-  // on screen: after the first contentful frame has been presented (not merely produced), plus two frames.
-  // The launcher names its window in the URL fragment, so two windows opening at once each wait for their own page.
-  const named = /^#fsne-window=([0-9a-f]{16})$/.exec(location.hash);
-  if (!named) return;
-  history.replaceState(null, '', location.pathname + location.search);
-  let sent = false;
-  const send = () => {
-    if (sent) return;
-    sent = true;
-    fetch('__boot/painted?window=' + named[1], {method: 'POST', keepalive: true}).catch(() => {});
-  };
-  const later = () => requestAnimationFrame(() => requestAnimationFrame(send));
-  try {
-    new PerformanceObserver((list, obs) => {
-      if (list.getEntriesByName('first-contentful-paint').length) { obs.disconnect(); later(); }
-    }).observe({type: 'paint', buffered: true});
-  } catch { later(); }
-})();
-</script>
 <dialog id="appControlDialog" aria-labelledby="appControlTitle" aria-describedby="appControlSummary">
   <h2 id="appControlTitle"></h2>
   <p id="appControlSummary" data-app-summary role="status"></p>
@@ -5258,11 +5236,24 @@ if(WIRE_SLICES){
     link.href = 'https://fonts.googleapis.com/css2?family=Doto:wght@900&family=Geist:wght@400;450;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:opsz,wght@6..72,400;6..72,500&display=swap';
     document.head.appendChild(link);
   };
+  const webview = window.chrome && window.chrome.webview;
   const cleanup = () => {
     boot?.remove();
     document.getElementById('fsne-boot-css')?.remove();
     loadFonts();
   };
+  if (webview) {
+    // FSNE.exe plays the native Frame-1 selling-queue animation while WebView2 is hidden;
+    // avoid requestAnimationFrame here because Chromium throttles rAF while IsVisible=false.
+    const signalReady = () => {
+      cleanup();
+      void document.body?.offsetHeight;
+      setTimeout(() => { try { webview.postMessage('fsne:ready'); } catch {} }, 30);
+    };
+    if (document.readyState !== 'loading') signalReady();
+    else document.addEventListener('DOMContentLoaded', signalReady, {once: true});
+    return;
+  }
   const dismiss = () => requestAnimationFrame(() => {
     if (!boot) { loadFonts(); return; }
     if (typeof performance !== 'undefined' && performance.now() < 150) {

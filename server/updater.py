@@ -175,14 +175,18 @@ class AppControl:
                 self.build = "unknown"
 
     def set_window(self, body: dict) -> None:
-        """Accept only an observed, still-live Edge window from the local launcher."""
-        from desktop.browser import _edge_path
-        from desktop.windows_shell import _edge_window
+        """Accept only an observed, still-live FSNE.exe WebView2 shell window."""
+        from desktop.instance import shell_executable
+        from desktop.windows_shell import shell_window, shell_window_class
 
         hwnd = body.get("hwnd")
         if not isinstance(hwnd, int):
             raise UpdateError("The desktop window is no longer available.")
-        window = _edge_window(hwnd, _edge_path())
+        window = shell_window(
+            hwnd,
+            shell_executable(self.config.checkout),
+            class_name=shell_window_class(self.config.install_id),
+        )
         if window is None or window.pid != body.get("pid") or window.created != body.get("created"):
             raise UpdateError("The desktop window is no longer available.")
         self.window = window
@@ -190,15 +194,29 @@ class AppControl:
     def desktop_ready(self) -> bool:
         if self.config.mode != "desktop" or not self.page_ready or self.window is None:
             return False
-        from desktop.windows_shell import _matches_edge_window
+        from desktop.windows_shell import matches_shell_window, shell_window_class
 
-        return _matches_edge_window(self.window, self.window.executable, include_hidden=False)
+        return matches_shell_window(
+            self.window,
+            self.window.executable,
+            include_hidden=False,
+            class_name=shell_window_class(self.config.install_id),
+        )
 
     def close_window(self) -> None:
         if self.window is not None:
-            from desktop.windows_shell import close_window
+            from desktop.windows_shell import (
+                close_shell_window,
+                shell_exit_message_name,
+                shell_window_class,
+            )
 
-            close_window(self.window)
+            close_shell_window(
+                self.window,
+                exit_message_name=shell_exit_message_name(self.config.install_id),
+                class_name=shell_window_class(self.config.install_id),
+                include_hidden=True,
+            )
 
     def status(self) -> dict:
         state, _, operations = self.lifecycle.snapshot()
@@ -276,7 +294,12 @@ class AppControl:
         shutil.copyfile(Path(__file__).with_name("update_finish.py"), job / "finish.py")
         shutil.copyfile(self.config.checkout / "update.bat", job / "update.bat")
         if self.config.mode == "desktop":
-            launch = ["-B", "-m", "desktop", "--state-dir", str(self.config.state_dir), "--port", str(self.config.port)]
+            from desktop.instance import runtime_config
+            default_state = runtime_config(self.config.checkout, "desktop").state_dir
+            if self.config.port != 8770 or self.config.state_dir != default_state:
+                launch = ["--state-dir", str(self.config.state_dir), "--port", str(self.config.port)]
+            else:
+                launch = []
         else:
             launch = ["-B", "start.py", "--state-dir", str(self.config.state_dir),
                       "--host", self.config.host, "--port", str(self.config.port)]

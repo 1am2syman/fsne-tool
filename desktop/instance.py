@@ -13,6 +13,13 @@ from pathlib import Path
 
 from desktop.contracts import ContractError, LaunchMode, RuntimeConfig
 
+SHELL_AUMID = "FSNE.Tool.Desktop"
+
+
+def shell_executable(checkout: Path) -> Path:
+    """Path to the shipped Rust WebView2 desktop shell binary."""
+    return checkout / "desktop" / "windows" / "FSNE.exe"
+
 
 def _dacl_matches(actual: str, expected: str) -> bool:
     if actual == expected:

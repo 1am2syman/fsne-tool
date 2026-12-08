@@ -209,7 +209,8 @@ class UpdateTests(unittest.TestCase):
             self.assertNotIn(forbidden, helper.lower())
         self.assertIn(') 9>>"%FSNE_JOB%..\\update.lock"', helper)
         self.assertLess(helper.index(') 9>>"%FSNE_JOB%..\\update.lock"'), helper.index('"%FSNE_JOB%finish.py"'))
-        self.assertIn('"pythonw.exe" if config.get("desktop") else "fsne.exe"', finish)
+        self.assertIn('"desktop" / "windows" / "FSNE.exe"', finish)
+        self.assertIn('"runtime" / "windows-x64" / "fsne.exe"', finish)
         self.assertEqual((job / "update.bat").read_bytes(), (self.repo / "update.bat").read_bytes())
         config = json.loads((job / "config.json").read_text())
         self.assertEqual(config["target"], self.control.plan["target"])
@@ -324,11 +325,7 @@ class UpdateTests(unittest.TestCase):
         job = next((self.config.state_dir / "updates").glob("update-*"))
         config = json.loads((job / "config.json").read_text())
         self.assertTrue(config["desktop"])
-        self.assertEqual(config["launchArgs"][:3], ["-B", "-m", "desktop"])
-        self.assertIn("--port", config["launchArgs"])
-        self.assertIn("8795", config["launchArgs"])
-        self.assertIn(str(self.config.state_dir), config["launchArgs"])
-        self.assertIn("-m desktop", config["commandLine"])
+        self.assertEqual(config["launchArgs"], ["--state-dir", str(self.config.state_dir), "--port", "8795"])
         self.assertIn("--port 8795", config["commandLine"])
         self.assertIn(str(self.config.state_dir), config["commandLine"])
 
@@ -402,7 +399,7 @@ class UpdateFinishTests(unittest.TestCase):
         }
         port = self._start_health_server([
             {**good, "instance": "old-instance"},  # old backend still shutting down
-            {**good, "desktop_ready": False},      # Edge window not ready yet
+            {**good, "desktop_ready": False},      # Desktop window not ready yet
             {**good, "build": "wrong-sha"},        # wrong version
             good,
         ])
@@ -415,7 +412,7 @@ class UpdateFinishTests(unittest.TestCase):
             "port": port,
             "runsDir": "/data/runs",
             "historyDir": "/data/history",
-            "launchArgs": ["-B", "-m", "desktop", "--port", str(port)],
+            "launchArgs": ["--state-dir", str(self.repo / "state"), "--port", str(port)],
         }
         (self.job / "config.json").write_text(json.dumps(config), encoding="utf-8")
         spawned = {}
@@ -431,7 +428,7 @@ class UpdateFinishTests(unittest.TestCase):
               patch("server.update_finish.subprocess.Popen", side_effect=fake_popen)):
             update_finish.restart_and_verify(self.job, config, timeout=5.0, poll_interval=0.02)
 
-        self.assertEqual(spawned["argv"][0], str(self.repo / "runtime/windows-x64/pythonw.exe"))
+        self.assertEqual(spawned["argv"][0], str(self.repo / "desktop/windows/FSNE.exe"))
         self.assertEqual(spawned["argv"][1:], config["launchArgs"])
         self.assertEqual(spawned["cwd"], str(self.repo))
         self.assertTrue(spawned["close_fds"])

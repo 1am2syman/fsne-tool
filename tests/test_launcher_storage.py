@@ -15,8 +15,8 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from desktop import registration
-from desktop.contracts import ContractError, RuntimeConfig, ShortcutSpec
-from desktop.instance import create_locks
+from desktop.contracts import ContractError, RuntimeConfig
+from desktop.instance import SHELL_AUMID, create_locks, shell_executable
 from desktop.processes import create_child_owner
 from server.action_plans import commit_history
 from server.runs import Store, default_data_dir, default_history_dir, default_runs_dir
@@ -30,8 +30,7 @@ class _FakeLinkBackend:
     def __init__(self, root: Path):
         self.desk = root / "Desktop"
         self.progs = root / "Programs"
-        self.pinned = root / "UserPinned"
-        for folder in (self.desk, self.progs, self.pinned):
+        for folder in (self.desk, self.progs):
             folder.mkdir(parents=True, exist_ok=True)
         self.links: dict[Path, registration.LinkInfo] = {}
 
@@ -40,9 +39,6 @@ class _FakeLinkBackend:
 
     def programs_dir(self) -> Path:
         return self.progs
-
-    def pinned_taskbar_dir(self) -> Path:
-        return self.pinned
 
     def read(self, path: Path) -> registration.LinkInfo:
         if not path.is_file() or path not in self.links:
@@ -62,16 +58,6 @@ class _FakeLinkBackend:
             app_id=app_id,
         )
 
-    def write_app_id(self, path: Path, app_id: str) -> None:
-        current = self.read(path)
-        self.links[path] = registration.LinkInfo(
-            path=current.path,
-            target=current.target,
-            arguments=current.arguments,
-            working_dir=current.working_dir,
-            icon=current.icon,
-            app_id=app_id,
-        )
 
 
 class ExternalStorageDefaultsTests(unittest.TestCase):
@@ -462,6 +448,9 @@ class RegistrationAndUpdaterClientTests(unittest.TestCase):
         (self.checkout / "desktop" / "assets" / "fsne.ico").write_bytes(
             (ROOT / "desktop" / "assets" / "fsne.ico").read_bytes()
         )
+        self.shell_exe = shell_executable(self.checkout)
+        self.shell_exe.parent.mkdir(parents=True, exist_ok=True)
+        self.shell_exe.write_bytes(b"stub-shell")
         self.pythonw = self.checkout / "pythonw.exe"
         self.pythonw.write_bytes(b"stub")
         self.config = RuntimeConfig(
@@ -485,55 +474,34 @@ class RegistrationAndUpdaterClientTests(unittest.TestCase):
             self.assertGreater(size, 64)
         self.assertEqual(dims, [16, 32, 48, 256])
 
-    def test_register_repair_and_idempotent_unregister_preserve_foreign_links(self):
-        result = registration.register_shortcuts(self.config, backend=self.backend)
-        self.assertEqual(len(result["registered"]), 3)  # type: ignore[arg-type]
+    def test_register_upgrades_legacy_links_and_preserves_foreign_links(self):
+        # Seed a legacy pythonw.exe Open shortcut to confirm seamless upgrade to FSNE.exe.
         desk_open = self.backend.desk / "FSNE.lnk"
         start_open = self.backend.progs / "FSNE.lnk"
         start_quit = self.backend.progs / "Quit FSNE.lnk"
-        self.assertTrue(desk_open.is_file() and start_open.is_file() and start_quit.is_file())
-        self.assertEqual(self.backend.read(desk_open).app_id, "")
-
-        # Simulate a user-pinned copy of our owned Open link + a foreign Norm pin.
-        pinned_owned = self.backend.pinned / "FSNE.lnk"
         self.backend.write(
-            pinned_owned,
+            desk_open,
             target=self.pythonw,
-            arguments=self.backend.read(desk_open).arguments,
+            arguments=registration.format_windows_args(registration._legacy_pythonw_open_arguments(self.config)),
             working_dir=self.checkout,
             icon=registration.icon_path(self.config),
-            description="Pinned FSNE",
-            app_id="MSEdge.127.0.0.1_/fsne/.OldProfile",
-        )
-        pinned_foreign = self.backend.pinned / "Norm.lnk"
-        self.backend.write(
-            pinned_foreign,
-            target=Path("/other/pythonw.exe"),
-            arguments="-B /other/norm.py",
-            working_dir=Path("/other"),
-            icon=Path("/other/norm.ico"),
-            description="Foreign Norm",
-            app_id="MSEdge.norm",
+            description="Legacy FSNE",
+            app_id="MSEdge.127.0.0.1_/fsne/",
         )
 
-        # C6 repair updates owned Desktop/Start + owned TaskBar pin in-place, never foreign pin or Quit.
-        spec = ShortcutSpec(
-            self.pythonw,
-            registration.open_arguments(self.config),
-            self.checkout,
-            registration.icon_path(self.config),
-            "MSEdge.127.0.0.1_/fsne/.Profile2",
-        )
-        registration.repair_shortcuts(self.config, spec, backend=self.backend)
-        self.assertEqual(self.backend.read(desk_open).app_id, "MSEdge.127.0.0.1_/fsne/.Profile2")
-        self.assertEqual(self.backend.read(start_open).app_id, "MSEdge.127.0.0.1_/fsne/.Profile2")
-        self.assertEqual(self.backend.read(pinned_owned).app_id, "MSEdge.127.0.0.1_/fsne/.Profile2")
+        result = registration.register_shortcuts(self.config, backend=self.backend)
+        self.assertEqual(len(result["registered"]), 3)  # type: ignore[arg-type]
+        self.assertTrue(desk_open.is_file() and start_open.is_file() and start_quit.is_file())
+        self.assertEqual(Path(self.backend.read(desk_open).target), self.shell_exe)
+        self.assertEqual(Path(self.backend.read(start_open).target), self.shell_exe)
+        self.assertEqual(self.backend.read(desk_open).app_id, SHELL_AUMID)
+        self.assertEqual(self.backend.read(start_open).app_id, SHELL_AUMID)
+        self.assertEqual(Path(self.backend.read(start_quit).target), self.pythonw)
         self.assertEqual(self.backend.read(start_quit).app_id, "")
-        self.assertEqual(self.backend.read(pinned_foreign).app_id, "MSEdge.norm")
 
-        # Repeat registration preserves observed AUMID.
+        # Repeat registration is idempotent and preserves static native AUMID.
         registration.register_shortcuts(self.config, backend=self.backend)
-        self.assertEqual(self.backend.read(desk_open).app_id, "MSEdge.127.0.0.1_/fsne/.Profile2")
+        self.assertEqual(self.backend.read(desk_open).app_id, SHELL_AUMID)
 
         # Unregister removes owned Desktop/Start links and is idempotent.
         unreg1 = registration.unregister_shortcuts(self.config, backend=self.backend)
@@ -542,9 +510,7 @@ class RegistrationAndUpdaterClientTests(unittest.TestCase):
         self.assertEqual(unreg2["removed"], [])
         self.assertEqual(len(unreg2["missing"]), 3)  # type: ignore[arg-type]
 
-        # Repair never creates missing links; foreign links are never overwritten or removed.
-        registration.repair_shortcuts(self.config, spec, backend=self.backend)
-        self.assertFalse(desk_open.exists())
+        # Foreign links are never overwritten or removed.
         self.backend.write(
             desk_open,
             target=Path("/foreign/app.exe"),
@@ -558,91 +524,6 @@ class RegistrationAndUpdaterClientTests(unittest.TestCase):
         unreg3 = registration.unregister_shortcuts(self.config, backend=self.backend)
         self.assertTrue(desk_open.is_file())
         self.assertIn(str(desk_open), unreg3["skipped_foreign"])  # type: ignore[operator]
-
-    def test_repair_rejects_fabricated_aumid(self):
-        spec = ShortcutSpec(self.pythonw, registration.open_arguments(self.config), self.checkout,
-                            registration.icon_path(self.config), "FSNE.CustomGuess")
-        with self.assertRaises(ContractError):
-            registration.repair_shortcuts(self.config, spec, backend=self.backend)
-
-    def test_repair_retries_transient_sharing_violation_and_reports_persistent_lock(self):
-        registration.register_shortcuts(self.config, backend=self.backend)
-        desk_open = self.backend.desk / "FSNE.lnk"
-        original_write = self.backend.write_app_id
-        attempts = {"count": 0}
-
-        def flaky_write(path: Path, app_id: str) -> None:
-            if path == desk_open and attempts["count"] < 2:
-                attempts["count"] += 1
-                raise OSError("Cannot open shortcut property store: HRESULT 0x80070020")
-            original_write(path, app_id)
-
-        self.backend.write_app_id = flaky_write  # type: ignore[method-assign]
-        spec = ShortcutSpec(
-            self.pythonw,
-            registration.open_arguments(self.config),
-            self.checkout,
-            registration.icon_path(self.config),
-            "MSEdge.127.0.0.1_/fsne/",
-        )
-        with patch.object(registration.time, "sleep"):
-            registration.repair_shortcuts(self.config, spec, backend=self.backend)
-        self.assertEqual(attempts["count"], 2)
-        self.assertEqual(self.backend.read(desk_open).app_id, "MSEdge.127.0.0.1_/fsne/")
-
-        # Persistent sharing violation raises a clear ContractError after bounded retry.
-        def always_locked(path: Path, app_id: str) -> None:
-            raise OSError("Cannot open shortcut property store: HRESULT 0x80070005")
-
-        self.backend.write_app_id = always_locked  # type: ignore[method-assign]
-        spec2 = ShortcutSpec(
-            self.pythonw,
-            registration.open_arguments(self.config),
-            self.checkout,
-            registration.icon_path(self.config),
-            "MSEdge.127.0.0.1_/fsne/.Profile2",
-        )
-        clock = [0.0]
-        with patch.object(registration.time, "monotonic", side_effect=lambda: clock[0]), \
-             patch.object(registration.time, "sleep", side_effect=lambda d: clock.__setitem__(0, clock[0] + d)), \
-             self.assertRaises(ContractError) as err:
-            registration.repair_shortcuts(self.config, spec2, backend=self.backend)
-        self.assertIn("remained locked", str(err.exception))
-
-    def test_repair_is_name_agnostic_and_validates_spec_target(self):
-        # H1: register under a custom name, then invoke repair_shortcuts(config, spec)
-        # exactly as C6 does (no link_name parameter).
-        registration.register_shortcuts(
-            self.config,
-            backend=self.backend,
-            link_name="FSNE C7 Custom",
-            quit_name="Quit FSNE C7 Custom",
-        )
-        desk_custom = self.backend.desk / "FSNE C7 Custom.lnk"
-        start_custom = self.backend.progs / "FSNE C7 Custom.lnk"
-        quit_custom = self.backend.progs / "Quit FSNE C7 Custom.lnk"
-        spec = ShortcutSpec(
-            self.pythonw,
-            registration.open_arguments(self.config),
-            self.checkout,
-            registration.icon_path(self.config),
-            "MSEdge.127.0.0.1_/fsne/.CustomProfile",
-        )
-        registration.repair_shortcuts(self.config, spec, backend=self.backend)
-        self.assertEqual(self.backend.read(desk_custom).app_id, "MSEdge.127.0.0.1_/fsne/.CustomProfile")
-        self.assertEqual(self.backend.read(start_custom).app_id, "MSEdge.127.0.0.1_/fsne/.CustomProfile")
-        self.assertEqual(self.backend.read(quit_custom).app_id, "")
-
-        # L5: spec target mismatch fails loudly.
-        bad_spec = ShortcutSpec(
-            Path("/wrong/pythonw.exe"),
-            registration.open_arguments(self.config),
-            self.checkout,
-            registration.icon_path(self.config),
-            "MSEdge.127.0.0.1_/fsne/",
-        )
-        with self.assertRaises(ContractError):
-            registration.repair_shortcuts(self.config, bad_spec, backend=self.backend)
 
     def test_check_update_safe_handles_absent_running_stopped_provisioning_and_uncertain(self):
         # Absent: locate returns None, status raises stale_instance, provisioning lock free -> 0.

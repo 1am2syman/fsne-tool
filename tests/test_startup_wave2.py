@@ -13,13 +13,11 @@ import threading
 import time
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
-from desktop import browser as desktop_browser
-from desktop import launcher, registration, windows_shell
-from desktop.contracts import BrowserIdentity, RuntimeConfig
-from desktop.instance import runtime_config
+from desktop import registration, windows_shell
+from desktop.contracts import RuntimeConfig
+from desktop.instance import runtime_config, shell_executable
 from server import __main__ as server_main
 from server.app import make_handler, make_server
 from server.boot import BootState, UnifiedServer
@@ -39,12 +37,21 @@ def _listener() -> socket.socket:
     return sock
 
 
+def _http(port: int, method: str, path: str) -> tuple[int, bytes]:
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        conn.request(method, path)
+        response = conn.getresponse()
+        return response.status, response.read()
+    finally:
+        conn.close()
+
+
 class _CountingLinkBackend:
     def __init__(self, root: Path):
         self.desk = root / "Desktop"
         self.progs = root / "Programs"
-        self.pinned = root / "UserPinned"
-        for folder in (self.desk, self.progs, self.pinned):
+        for folder in (self.desk, self.progs):
             folder.mkdir(parents=True, exist_ok=True)
         self.links: dict[Path, registration.LinkInfo] = {}
         self.write_calls = 0
@@ -55,9 +62,6 @@ class _CountingLinkBackend:
 
     def programs_dir(self) -> Path:
         return self.progs
-
-    def pinned_taskbar_dir(self) -> Path:
-        return self.pinned
 
     def read(self, path: Path) -> registration.LinkInfo:
         self.read_calls += 1
@@ -79,16 +83,6 @@ class _CountingLinkBackend:
             app_id=app_id,
         )
 
-    def write_app_id(self, path: Path, app_id: str) -> None:
-        cur = self.read(path)
-        self.links[path] = registration.LinkInfo(
-            path=cur.path,
-            target=cur.target,
-            arguments=cur.arguments,
-            working_dir=cur.working_dir,
-            icon=cur.icon,
-            app_id=app_id,
-        )
 
 
 class Wave2NamedEventTests(unittest.TestCase):
@@ -100,77 +94,13 @@ class Wave2NamedEventTests(unittest.TestCase):
         if sys.platform != "win32":
             self.assertIsNone(windows_shell.open_named_event(r"Local\FSNE-boot-abc123"))
 
-    def test_open_loading_exits_immediately_when_named_event_reports_process_exit(self):
-        fake_event = Mock()
-        fake_event.wait.return_value = "process_exited"
-        candidate = Mock(_handle=42)
-        config = SimpleNamespace(host="127.0.0.1", port=18799, app_path="/fsne/", install_id="inst1")
-        with patch.object(launcher, "os", SimpleNamespace(name="nt")), \
-             patch.object(launcher.windows_shell, "open_named_event", return_value=fake_event) as open_ev, \
-             patch.object(launcher, "_boot_status", side_effect=AssertionError("must not probe TCP after process_exited")):
-            result = launcher._open_loading(config, candidate)  # type: ignore[arg-type]
-        self.assertIsNone(result)
-        open_ev.assert_called_once_with(r"Local\FSNE-boot-inst1")
-        fake_event.wait.assert_called_once_with(30.0, process_handle=42)
-        fake_event.close.assert_called_once_with()
-
-    def test_open_loading_falls_back_cleanly_when_named_event_unavailable(self):
-        candidate = Mock()
-        candidate.poll.return_value = 1
-        config = SimpleNamespace(host="127.0.0.1", port=18799, app_path="/fsne/", install_id="inst2")
-        with patch.object(launcher, "os", SimpleNamespace(name="nt")), \
-             patch.object(launcher.windows_shell, "open_named_event", return_value=None), \
-             patch.object(launcher, "_boot_status", return_value=None) as boot_status:
-            self.assertIsNone(launcher._open_loading(config, candidate))  # type: ignore[arg-type]
-        boot_status.assert_called_once()
-
 
 class Wave2UnifiedServerAndWaitTests(unittest.TestCase):
-    """W2-2: Non-blocking Edge restore, UnifiedServer handoff, /__boot/wait Condition."""
-
-    def test_open_concealed_does_not_block_500ms_in_process_wait(self):
-        edge = object.__new__(desktop_browser.EdgeBrowser)
-        edge.config = SimpleNamespace(host="127.0.0.1", port=8770, app_path="/fsne/", state_dir=Path("/nonexistent"))  # type: ignore[assignment]
-        edge.edge = Path("msedge.exe")
-        edge._last_process = None
-        edge.snapshot = Mock(return_value={1})  # type: ignore[method-assign]
-
-        proc = Mock()
-        proc.poll.return_value = None
-        proc.wait.side_effect = AssertionError("minimized launch must not block in process.wait(0.5)")
-        catcher = Mock()
-        catcher.start.return_value = True
-        catcher.wait.return_value = SimpleNamespace(hwnd=99)
-
-        with patch.object(desktop_browser.subprocess, "Popen", return_value=proc), \
-             patch.object(desktop_browser.windows_shell, "AppWindowCatcher", return_value=catcher), \
-             patch.object(desktop_browser.windows_shell, "maximize_window") as maximize:
-            win = edge.open_concealed("http://127.0.0.1:8770/fsne/#fsne-window=0123456789abcdef")
-        self.assertEqual(win, SimpleNamespace(hwnd=99))
-        maximize.assert_called_once_with(SimpleNamespace(hwnd=99))
-        proc.wait.assert_not_called()
-
-    def test_open_concealed_raises_on_nonzero_edge_exit(self):
-        edge = object.__new__(desktop_browser.EdgeBrowser)
-        edge.config = SimpleNamespace(host="127.0.0.1", port=8770, app_path="/fsne/", state_dir=Path("/nonexistent"))  # type: ignore[assignment]
-        edge.edge = Path("msedge.exe")
-        edge._last_process = None
-        edge.snapshot = Mock(return_value={1})  # type: ignore[method-assign]
-
-        proc = Mock()
-        proc.poll.return_value = 7
-        catcher = Mock()
-        catcher.start.return_value = True
-
-        with patch.object(desktop_browser.subprocess, "Popen", return_value=proc), \
-             patch.object(desktop_browser.windows_shell, "AppWindowCatcher", return_value=catcher), \
-             self.assertRaises(desktop_browser.ContractError) as err:
-            edge.open_concealed("http://127.0.0.1:8770/fsne/")
-        self.assertEqual(err.exception.code, "browser_unavailable")
+    """W2-2: UnifiedServer handoff and /__boot/wait Condition."""
 
     def test_boot_state_wait_change_wakes_immediately_and_preserves_snapshot_schema(self):
         state = BootState()
-        self.assertEqual(set(state.snapshot()), {"ready", "progress", "error", "painted"})
+        self.assertEqual(set(state.snapshot()), {"ready", "progress", "error"})
 
         result: dict = {}
         def waiter():
@@ -187,21 +117,6 @@ class Wave2UnifiedServerAndWaitTests(unittest.TestCase):
         self.assertEqual(result["data"]["progress"], "Opening your data")
         self.assertGreaterEqual(result["data"]["seq"], 1)
 
-        # Window-specific paint wakeup
-        token = "0123456789abcdef"
-        result.clear()
-        def paint_waiter():
-            result["data"] = state.wait_change(window=token, timeout=5.0)
-
-        t1 = time.monotonic()
-        thread2 = threading.Thread(target=paint_waiter)
-        thread2.start()
-        time.sleep(0.02)
-        state.mark_painted(token)
-        thread2.join(timeout=2.0)
-        self.assertLess(time.monotonic() - t1, 0.5)
-        self.assertIn(token, result["data"]["painted"])
-
     def test_unified_server_immediate_serving_and_atomic_boot_to_app_handoff(self):
         sock = _listener()
         state = BootState()
@@ -216,25 +131,22 @@ class Wave2UnifiedServerAndWaitTests(unittest.TestCase):
 
             port = httpd.server_port
             # Boot phase: / serves splash, /api/runs returns 503, /__boot/wait wakes on painted.
-            status, body = launcher._loopback_http("127.0.0.1", port, "GET", "/fsne/") or (0, b"")
+            status, body = _http(port, "GET", "/fsne/")
             self.assertEqual(status, 200)
             self.assertIn(b'id="fsne-boot"', body)
-            status, _ = launcher._loopback_http("127.0.0.1", port, "GET", "/fsne/api/runs") or (0, b"")
+            status, _ = _http(port, "GET", "/fsne/api/runs")
             self.assertEqual(status, 503)
 
-            token = "fedcba9876543210"
-            wait_res: list[dict | None] = []
-            cfg = SimpleNamespace(host="127.0.0.1", port=port, app_path="/fsne/")
-            wt = threading.Thread(target=lambda: wait_res.append(launcher._boot_wait(cfg, token, timeout=5.0)))  # type: ignore[arg-type]
+            # /__boot/wait wakes immediately when boot state changes.
+            wait_res: list[tuple[int, bytes]] = []
+            wt = threading.Thread(target=lambda: wait_res.append(_http(port, "GET", "/fsne/__boot/wait?since=0&timeout=5.0")))
             t_wait = time.monotonic()
             wt.start()
             time.sleep(0.02)
-            p_status, _ = launcher._loopback_http("127.0.0.1", port, "POST", f"/fsne/__boot/painted?window={token}", body=b"") or (0, b"")
-            self.assertEqual(p_status, 200)
+            state.set_progress("Opening your data")
             wt.join(timeout=2.0)
             self.assertLess(time.monotonic() - t_wait, 0.5)
-            self.assertIsNotNone(wait_res[0])
-            self.assertIn(token, wait_res[0]["painted"])  # type: ignore[index]
+            self.assertEqual(json.loads(wait_res[0][1])["progress"], "Opening your data")
 
             # Atomic handoff to real app handler on the exact same server/socket!
             with tempfile.TemporaryDirectory() as temp:
@@ -246,10 +158,10 @@ class Wave2UnifiedServerAndWaitTests(unittest.TestCase):
                     httpd.attach_app(handler_cls, diagnostics=diagnostics, app_control=None, store=store)
                     state.set_ready()
 
-                    r_status, r_body = launcher._loopback_http("127.0.0.1", port, "GET", "/fsne/api/runs") or (0, b"")
+                    r_status, r_body = _http(port, "GET", "/fsne/api/runs")
                     self.assertEqual(r_status, 200)
                     self.assertEqual(json.loads(r_body), [])
-                    b_status, b_body = launcher._loopback_http("127.0.0.1", port, "GET", "/fsne/__boot/wait?since=0&timeout=1.0") or (0, b"")
+                    b_status, b_body = _http(port, "GET", "/fsne/__boot/wait?since=0&timeout=1.0")
                     self.assertEqual(b_status, 200)
                     self.assertTrue(json.loads(b_body)["ready"])
                 finally:
@@ -394,6 +306,9 @@ class Wave2StartupIoAndComTests(unittest.TestCase):
             checkout = root / "checkout"
             (checkout / "desktop" / "assets").mkdir(parents=True)
             (checkout / "desktop" / "assets" / "fsne.ico").write_bytes((ROOT / "desktop" / "assets" / "fsne.ico").read_bytes())
+            shell_exe = shell_executable(checkout)
+            shell_exe.parent.mkdir(parents=True, exist_ok=True)
+            shell_exe.write_bytes(b"stub-shell")
             pythonw = checkout / "pythonw.exe"
             pythonw.write_bytes(b"stub")
             cfg = RuntimeConfig(
@@ -409,29 +324,6 @@ class Wave2StartupIoAndComTests(unittest.TestCase):
             second = registration.register_shortcuts(cfg, backend=backend)
             self.assertEqual(len(second["registered"]), 3)  # type: ignore[arg-type]
             self.assertEqual(backend.write_calls, 3)
-
-    def test_shortcut_identity_cache_skips_repeat_repair_scan(self):
-        with tempfile.TemporaryDirectory() as temp_str:
-            root = Path(temp_str)
-            cfg = runtime_config(ROOT, "desktop", state_dir=root / "state", port=18794)
-            browser = Mock()
-            identity = BrowserIdentity(Path("C:/Edge/msedge.exe"), ".P1", "MSEdge.127.0.0.1_/fsne/.P1")
-            browser.shortcut_spec.return_value = Mock(app_id=identity.app_id)
-            fake_reg = Mock()
-
-            with patch.object(launcher, "_known_shortcuts_present", return_value=True), \
-                 patch("importlib.util.find_spec", return_value=object()), \
-                 patch("importlib.import_module", return_value=fake_reg):
-                launcher.repair_observed_identity(cfg, browser, identity)
-                self.assertEqual(fake_reg.repair_shortcuts.call_count, 1)
-                # Second call with identical identity skips COM scan completely.
-                launcher.repair_observed_identity(cfg, browser, identity)
-                self.assertEqual(fake_reg.repair_shortcuts.call_count, 1)
-                # Changed identity triggers repair again.
-                identity2 = BrowserIdentity(Path("C:/Edge/msedge.exe"), ".P2", "MSEdge.127.0.0.1_/fsne/.P2")
-                browser.shortcut_spec.return_value = Mock(app_id=identity2.app_id)
-                launcher.repair_observed_identity(cfg, browser, identity2)
-                self.assertEqual(fake_reg.repair_shortcuts.call_count, 2)
 
     def test_prune_stale_caches_keeps_active_and_newer_dirs(self):
         with tempfile.TemporaryDirectory() as temp_str:

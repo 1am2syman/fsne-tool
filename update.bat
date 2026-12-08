@@ -75,6 +75,16 @@ rem update inputs are fixed before this block is parsed; mutable flags use if de
             )
         )
         if defined FSNE_STEP_OK (
+            if exist "desktop\windows\FSNE.exe" (
+                (type nul>>"desktop\windows\FSNE.exe") 2>nul || set "FSNE_IMG_BUSY=FSNE.exe"
+            )
+            if defined FSNE_IMG_BUSY (
+                echo Could not obtain exclusive write access to desktop\windows\FSNE.exe.
+                echo Use Quit FSNE or wait for startup to finish, then run update.bat again. Nothing was changed.
+                set "FSNE_STEP_OK="
+            )
+        )
+        if defined FSNE_STEP_OK (
             if exist "runtime\windows-x64\python.exe" (
                 if exist "desktop\registration.py" (
                     "runtime\windows-x64\python.exe" -B -m desktop.registration --check-update-safe

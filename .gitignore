@@ -42,3 +42,6 @@ runs/
 
 # Validation-only probes (not shipped)
 /desktop/spike/
+
+# Rust WebView2 shell build directory (shipped binary lives at desktop/windows/FSNE.exe)
+/desktop/shell/target/

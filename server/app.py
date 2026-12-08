@@ -46,7 +46,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from uuid import uuid4
 
 from desktop.contracts import ContractError
-from server.boot import BootState, painted_window, parse_boot_wait
+from server.boot import BootState, parse_boot_wait
 from ui.render import extract_legacy, render, ui_asset
 from ui.wire_cache import (
     VALID_SLICE_ENDPOINTS,
@@ -375,7 +375,7 @@ def make_handler(store: Store, *, diagnostics: Diagnostics | None = None,
                     extra['Content-Encoding'] = 'gzip'
             try:
                 self.send_response(status)
-                if self.command in {"POST", "PUT"} and 200 <= status < 300 and urlsplit(self.path).path.rstrip('/').split('/')[-1] not in {"inspect", "pick", "browse", "mkdir", "check-update", "page-ready", "window-ready", "painted"} and "/api/app" not in self.path:
+                if self.command in {"POST", "PUT"} and 200 <= status < 300 and urlsplit(self.path).path.rstrip('/').split('/')[-1] not in {"inspect", "pick", "browse", "mkdir", "check-update", "page-ready", "window-ready"} and "/api/app" not in self.path:
                     self.send_header("X-FSNE-Revision", str(store.lifecycle.changed()))
                 self.send_header("Content-Type", ctype)
                 self.send_header("Content-Length", str(len(body)))
@@ -531,7 +531,7 @@ def make_handler(store: Store, *, diagnostics: Diagnostics | None = None,
                     return self._unexpected_error(method, path, exc)
             if path == "/api/app" or path.startswith("/api/app/"):
                 return self._app_control(method, path)
-            if path in {"/__boot", "/__boot/wait", "/__boot/painted"}:
+            if path in {"/__boot", "/__boot/wait"}:
                 return self._boot(method, path)
             try:
                 with store.lifecycle.write_request(method in {"POST", "PUT"}), store.operation(f"HTTP {method}"):
@@ -553,21 +553,11 @@ def make_handler(store: Store, *, diagnostics: Diagnostics | None = None,
                 return self._send(200, json.dumps(boot_state.snapshot()).encode(), "application/json",
                                   {"Cache-Control": "no-store"})
             if method in {"GET", "HEAD"} and path == "/__boot/wait":
-                since, window, timeout = parse_boot_wait(self.path)
-                payload = boot_state.wait_change(since=since, window=window or None, timeout=timeout)
+                since, timeout = parse_boot_wait(self.path)
+                payload = boot_state.wait_change(since=since, timeout=timeout)
                 return self._send(200, json.dumps(payload).encode(), "application/json",
                                   {"Cache-Control": "no-store"})
-            if method != "POST" or path != "/__boot/painted":
-                return self._error(404, "Not found")
-            origin = self.headers.get("Origin")
-            if origin and urlsplit(origin).netloc != self.headers.get("Host"):
-                return self._error(403, "Cross-origin writes are not allowed")
-            try:
-                self._body_json()
-            except RunError as exc:
-                return self._error(400, str(exc))
-            boot_state.mark_painted(painted_window(self.path))
-            return self._json({"accepted": True})
+            return self._error(404, "Not found")
 
         def _app_control(self, method: str, path: str) -> None:
             # Lifecycle requests must not admit themselves as active work, and

@@ -154,6 +154,38 @@ class BundledRuntimeTests(unittest.TestCase):
             self.assertEqual(group[6 + index * 14:6 + index * 14 + 12], icon[6 + index * 16:6 + index * 16 + 12])
             self.assertEqual(resources[(3, identifier, 1033)], icon[offset:offset + size])
 
+    def test_desktop_shell_executable_matches_manifest_and_hardening(self):
+        shell_exe = ROOT / "desktop" / "windows" / "FSNE.exe"
+        shell_manifest = ROOT / "desktop" / "windows" / "FSNE.exe.manifest.json"
+        self.assertTrue(shell_exe.is_file(), "Missing desktop/windows/FSNE.exe")
+        self.assertTrue(shell_manifest.is_file(), "Missing desktop/windows/FSNE.exe.manifest.json")
+        meta = json.loads(shell_manifest.read_text(encoding="utf-8"))
+        self.assertEqual(_sha256(shell_exe), meta["sha256"])
+        self.assertEqual(meta["aumid"], "FSNE.Tool.Desktop")
+
+        raw = shell_exe.read_bytes()
+        optional, _ = _pe_image(raw)
+        pe_offset = struct.unpack_from("<I", raw, 0x3C)[0]
+        self.assertEqual(struct.unpack_from("<H", raw, pe_offset + 4)[0], 0x8664)
+        self.assertEqual(struct.unpack_from("<H", raw, optional + 68)[0], 2)  # GUI subsystem
+        dll_chars = struct.unpack_from("<H", raw, optional + 70)[0]
+        self.assertTrue(dll_chars & 0x0020, "HighEntropyVA required")
+        self.assertTrue(dll_chars & 0x0040, "ASLR required")
+        self.assertTrue(dll_chars & 0x0100, "DEP/NX required")
+
+        resources = _pe_resources(raw)
+        version = resources[(16, 1, 1033)]
+        for key, value in {"FileDescription": "FSNE", "ProductName": "FSNE",
+                           "InternalName": "FSNE", "OriginalFilename": "FSNE.exe"}.items():
+            self.assertEqual(_version_string(version, key), value)
+        manifest_xml = resources[(24, 1, 1033)].decode("utf-8")
+        self.assertIn("FSNE.Tool.Desktop", manifest_xml)
+        self.assertIn("PerMonitorV2", manifest_xml)
+        self.assertIn("longPathAware", manifest_xml)
+        icon = (ROOT / "desktop/assets/fsne.ico").read_bytes()
+        _, _, count = struct.unpack_from("<HHH", icon)
+        self.assertEqual(len([key for key in resources if key[0] == 3]), count)
+
     def test_windows_runtime_config_selects_fsne_for_both_backend_modes(self):
         with patch("desktop.instance.os", SimpleNamespace(name="nt", path=os.path)):
             for mode in ("desktop", "server"):

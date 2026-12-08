@@ -1,0 +1,18 @@
+{
+  "file": "FSNE.exe",
+  "target": "x86_64-pc-windows-msvc",
+  "aumid": "FSNE.Tool.Desktop",
+  "webview2_loader": "WebView2LoaderStatic.lib (webview2-com-sys 0.39.1)",
+  "sha256": "3b877beec338576f6798323a421aa7e9d366cce9350fda84feff9b591d653de6",
+  "pe": {
+    "size": 516096,
+    "machine": "0x8664",
+    "subsystem": 2,
+    "dll_characteristics": "0x8160",
+    "high_entropy_va": true,
+    "aslr": true,
+    "dep_nx": true,
+    "control_flow_guard": false
+  },
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)"
+}

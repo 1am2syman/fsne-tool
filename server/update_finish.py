@@ -124,15 +124,17 @@ def wait_for_restart(config: dict, *, timeout: float = 90.0, poll_interval: floa
 
 def restart_and_verify(job: Path, config: dict, *, timeout: float = 90.0, poll_interval: float = 0.25) -> None:
     write_result(job, "installed", "Update installed. Restarting FSNE...")
-    runtime = Path("runtime") / "windows-x64" / ("pythonw.exe" if config.get("desktop") else "fsne.exe")
-    python = Path(config["repo"]) / runtime
+    if config.get("desktop"):
+        executable = Path(config["repo"]) / "desktop" / "windows" / "FSNE.exe"
+    else:
+        executable = Path(config["repo"]) / "runtime" / "windows-x64" / "fsne.exe"
     launch_args = config.get("launchArgs")
     if not isinstance(launch_args, list) or not all(isinstance(arg, str) for arg in launch_args):
         raise RuntimeError("The updater configuration is missing launch arguments.")
     child_env = clean_restart_env(dict(os.environ))
     with (job / "restart.log").open("wb") as out, (job / "restart-errors.log").open("wb") as err:
         subprocess.Popen(
-            [str(python), *launch_args],
+            [str(executable), *launch_args],
             cwd=config["repo"],
             env=child_env,
             stdin=subprocess.DEVNULL,
