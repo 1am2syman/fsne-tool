@@ -87,14 +87,14 @@ test('shared keyboard handler opens the current annotated sheet cell',()=>{
 test('movement opening context keeps its note and updates subtitle units',()=>{
   const template=fs.readFileSync('ui/template.html','utf8');
   const note='Saved snapshot context; opening amount is not traced, chart ends at comparison closing date';
-  const cell={closest:()=>({closest:()=>null})},dialog={open:true},label={textContent:''},size={dataset:{}};
+  const cell={closest:()=>({closest:()=>null})},dialog={open:true},label={textContent:''};
   let unit='Cr BDT';
   const ctx=vm.createContext({evolutionCells:new Map([[cell,{lens:'exposure',label:'A',asOf:'2026-09-30',note}]]),
     evoMenuCell:cell,closeEvolutionMenu(){},unitLabel:()=>unit,
     openEvolutionDialog:(_scope,opts)=>{label.textContent=opts.subtitle},
     $:selector=>selector==='#evoDialog'?dialog:label,
-    $$:selector=>selector==='#mSize button'?[{},size]:[],reportUnit:'bdt',bdtScale:'cr',
-    bdtDivisor:()=>1e7,bdtLabel:()=>'Cr BDT',f:String,minStock:0});
+    $$:()=>[],reportUnit:'bdt',bdtScale:'cr',
+    bdtDivisor:()=>1e7,bdtLabel:()=>'Cr BDT',f:String});
   vm.runInContext(template.slice(template.indexOf('function showCellEvolution('),template.indexOf("\n$('#showCellEvolution').onclick")),ctx);
   vm.runInContext(template.slice(template.indexOf('function syncReportUnitLabels('),template.indexOf('function applyBdtScale(')),ctx);
   ctx.showCellEvolution();

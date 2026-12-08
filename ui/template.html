@@ -822,10 +822,11 @@ tbody td.hmc:hover .hm{filter:brightness(.95)}
 .value-filter-footer{display:flex;justify-content:flex-end;gap:8px;padding:9px 2px 1px;border-top:1px solid var(--line)}
 .value-filter-footer .btn{height:29px;min-width:65px;padding:0 12px;font-size:12px}
 #r-plan .tools>.meta,#r-status .tools>.meta,#r-not-actionables .tools>.meta,.tools>.movement-notes{display:none}
-#mTools .value-filters{min-width:420px;max-width:650px}
-#mTools .value-filter[aria-label^="Mitigation category:"]{min-width:126px}
-#mTools{flex-wrap:wrap}
-#mTools .value-filter{min-width:85px;padding:0 7px}
+#mTools .value-filters{min-width:350px;max-width:520px;flex:1 1 400px}
+#mTools .value-filter[aria-label^="Parent SKU:"]{min-width:76px}
+#mTools .value-filter[aria-label^="Mitigation category:"]{min-width:120px;flex:1.4 1 0}
+#mTools{flex-wrap:nowrap}
+#mTools .value-filter{min-width:68px;padding:0 7px}
 #mTools .value-filter-name{font-size:10px}
 #mTools .scale{display:none}
 #sSearchChips{display:none}
@@ -836,12 +837,19 @@ tbody td.hmc:hover .hm{filter:brightness(.95)}
 .tools>.search{flex:0 1 200px;width:auto;min-width:110px;height:var(--h);padding:0 10px;gap:7px;border-radius:8px}
 #mTools{gap:6px}
 #mTools>.search{flex:0 1 112px;min-width:88px}
-#mTools select.btn{max-width:176px;padding-right:26px}
-#mTools #mOrder{max-width:none}
-#mTools .btn{padding:0 9px}
-#mTools summary.btn{padding-right:24px}
-#mTools .seg button{padding:0 9px}
-#mTools .seg .mb>button[data-m]{padding:0 26px 0 9px}
+#mTools select.btn{min-width:0;padding-right:24px;text-overflow:ellipsis}
+#mTools #mMeasure{flex:0 0 100px}
+#mTools #mOrder{flex:0 0 180px}
+#mTools #mSort{flex:0 0 132px}
+#mTools .btn{padding-left:8px}
+#mTools summary.btn{padding-right:22px}
+#mRsl{flex:0 1 200px;min-width:154px}
+#mRslLbl{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#mMetricControl{display:flex;align-items:center;flex:0 0 152px;position:relative}
+#mTools #mMetric{width:100%;max-width:none;padding-right:44px}
+#mMetricHelp{position:absolute;right:23px;width:14px;height:14px;padding:0;border:0;border-radius:50%;background:rgba(18,21,40,.09);color:var(--ink2);font:600 9px/1 var(--font);display:grid;place-items:center}
+#mMetricHelp:hover{background:var(--accent);color:var(--accent-ink)}
+#mMetricHelp[hidden]{display:none}
 #mTools .scale i{width:38px}
 .tools>.status-search{flex:0 1 220px;min-width:150px}
 .tools>.status-search>.search{width:100%;height:var(--h);padding:0 10px;gap:7px;border-radius:8px}
@@ -2204,21 +2212,16 @@ button.doh-value:focus-visible{outline:2px solid var(--accent);outline-offset:3p
     <div class="tools" id="mTools">
       <div id="mFilters" aria-label="Report filters"></div>
       <select id="mMeasure" class="btn" aria-label="Movement measure"><option value="stock">Total stock</option><option value="exposure" selected>Exposure</option><option value="lnd">LND FC</option></select>
-      <i class="vr" aria-hidden="true"></i>
-      <div class="seg" id="mMetric" aria-label="Metric">
-        <div class="mb"><button aria-pressed="false" data-m="red">Net reduction %</button><button class="help" data-help="red" aria-label="How Net reduction % is calculated" title="How Net reduction % is calculated">?</button></div>
-        <div class="mb"><button aria-pressed="true" data-m="net">Net change %</button><button class="help" data-help="net" aria-label="How Net change % is calculated" title="How Net change % is calculated">?</button></div>
-        <div class="mb"><button aria-pressed="false" data-m="stock">Amount</button></div>
+      <div id="mMetricControl">
+        <select class="btn" id="mMetric" aria-label="Movement metric"><option value="red">Net reduction %</option><option value="net" selected>Net change %</option><option value="stock">Amount</option></select>
+        <button type="button" class="help" id="mMetricHelp" data-help="net" aria-label="How Net change % is calculated" title="How Net change % is calculated">?</button>
       </div>
-      <i class="vr" aria-hidden="true"></i>
-      <div class="seg" id="mSize" aria-label="Brand size"><button aria-pressed="true" data-s="0">All brands</button><button aria-pressed="false" data-s="500000">Amount ≥ 0.05 Cr BDT</button></div>
       <details class="ms" id="mRsl"><summary class="btn" id="mRslLbl" aria-label="Filter by remaining shelf life">RSL: All</summary><div class="ms-pop" id="mRslPop"></div></details>
       <i class="vr" aria-hidden="true"></i>
       <select id="mOrder" class="btn" aria-label="Drill-down order"><option value="bpt">Brand → Parent → Town</option><option value="btp">Brand → Town → Parent</option></select>
       <select id="mSort" aria-label="Sort brands" class="btn">
-        <option value="now:-1">Amount now · high to low</option><option value="avg:1">Avg reduction · low to high</option><option value="avg:-1">Avg reduction · high to low</option>
-        <option value="grow:-1">Amount growth · most first</option><option value="brand:1">Brand A–Z</option></select>
-      <span class="sp"></span>
+        <option value="now:-1">Amount now ↓</option><option value="avg:1">Avg reduction ↑</option><option value="avg:-1">Avg reduction ↓</option>
+        <option value="grow:-1">Amount growth ↓</option><option value="brand:1">Brand A–Z</option></select>
       <span class="meta scale" id="mScale"></span>
       <details class="movement-notes"><summary title="Notes · amounts in Cr BDT">Notes</summary><div class="note" id="mNote"></div></details>
     </div>
@@ -2940,6 +2943,7 @@ function moveMitigationOptions(){
   return [...values].map(v=>({value:v,label:v===''?'(Blanks)':v}));
 }
 const moveFilters=new FSNEFilters.Group({container:$('#mFilters'),dimensions:[...FSNEFilters.dimensions,{key:'mitigation',label:'Mitigation category',options:moveMitigationOptions}],rows:moveSource,onChange:()=>{repDirty.move=false;buildData();drawM();$('#mv').hidden=true}});
+moveFilters.clear.remove();
 let movementDefaultsInitialized=false;
 function movementPreset(){
   gsel=new Set(GROUPS.flatMap((g,i)=>moveMeasure==='stock'||String(g).replace(/\s/g,'')!=='>10M'?[i]:[]));
@@ -3014,7 +3018,7 @@ function buildData(){
   TOT=moveRoot.m.map(x=>x||{lm:null,o:null,n:null,r:null,p:null});
   TPTS=[...TOT.map(x=>num(x.lm)),num(TOT[NM-1].o)+num(TOT[NM-1].n)];
 }
-let metric='net',minStock=0,ms={k:'now',d:-1},sel=null;
+let metric='net',ms={k:'now',d:-1},sel=null;
 const mix=(c,t)=>`color-mix(in srgb, var(--${c}) ${Math.round(8+80*t)}%, var(--surface))`;
 const mval=x=>!x?null:!(x.lm>0)?null:metric==='red'?x.p:(num(x.o)+num(x.n)-x.lm)/x.lm;
 const pastStock=x=>num(x?.o)+num(x?.n);
@@ -3406,7 +3410,7 @@ function drawM(){
   const rows=[];
   function visit(n){const entry={...row(n),trc:n.level?'par':''};rows.push(entry);
     if(entry.isOpen&&n.kids.length){const start=rows.length;n.kids.slice().sort(compare).forEach(visit);rows[start].trc+=' par-first';rows.at(-1).trc+=' par-last'}}
-  B.filter(r=>r.now>=minStock).slice().sort(compare).forEach(visit);
+  B.slice().sort(compare).forEach(visit);
   const specs=movementEvolutionSpecs();
   drawM._ctx={row,compare,specs};
   mcols[0].h=moveOrder==='bpt'?'Brand / Parent / Town':'Brand / Town / Parent';
@@ -3425,17 +3429,23 @@ $('#mMeasure').onchange=e=>{
   if(SHEETS['#mT'])SHEETS['#mT'].on=false;
   buildData();drawNote();drawScale();drawRsl();drawM();
 };
-$$('#mMetric [data-m]').forEach(c=>c.onclick=()=>{metric=c.dataset.m;$$('#mMetric [data-m]').forEach(x=>x.setAttribute('aria-pressed',x===c));drawScale();drawM()});
+$('#mMetric').onchange=e=>{
+  metric=e.target.value;
+  const help=$('#mMetricHelp'),label=metric==='red'?'Net reduction %':'Net change %';
+  help.hidden=metric==='stock';help.dataset.help=metric;
+  help.title=help.ariaLabel='How '+label+' is calculated';
+  drawScale();drawM();
+};
 function drawRsl(){
   const all=gsel.size===GROUPS.length;
-  $('#mRslLbl').textContent='RSL: '+(all?'All':gsel.size?GROUPS.filter((_,i)=>gsel.has(i)).join(', '):'None');
+  const label='RSL: '+(all?'All':gsel.size?GROUPS.filter((_,i)=>gsel.has(i)).join(', '):'None');
+  $('#mRslLbl').textContent=label;$('#mRslLbl').title=label;
   $('#mRslPop').html=`<div class="ms-act"><button class="btn ghost sm" type="button" data-a="all">Select all</button><button class="btn ghost sm" type="button" data-a="none">Clear</button></div>`+GROUPS.map((g,i)=>`<label><input type="checkbox" data-g="${i}" ${gsel.has(i)?'checked':''}>${esc(g)}</label>`).join('');
 }
 function applyRsl(){if(!$('#doh').hidden)closeDohExplanation();buildData();drawRsl();drawM();if(sel&&!$('#mv').hidden)drawDetail()}
 $('#mRslPop').addEventListener('change',e=>{const i=+e.target.dataset.g;e.target.checked?gsel.add(i):gsel.delete(i);applyRsl();$('#mRslPop [data-g="'+i+'"]').focus()});
 $('#mRslPop').addEventListener('click',e=>{const a=e.target.dataset.a;if(!a)return;gsel=new Set(a==='all'?GROUPS.map((_,i)=>i):[]);applyRsl()});
 document.addEventListener('click',e=>{const d=$('#mRsl');if(d.open&&!d.contains(e.target))d.open=false});
-$$('#mSize button').forEach(c=>c.onclick=()=>{minStock=+c.dataset.s;$$('#mSize button').forEach(x=>x.setAttribute('aria-pressed',x===c));drawM()});
 $('#mSort').onchange=e=>{const [k,d]=e.target.value.split(':');ms={k,d:+d};drawM()};
 $('#mOrder').onchange=e=>{moveOrder=e.target.value;if(SHEETS['#mT'])SHEETS['#mT'].on=false;sel=null;$('#mv').hidden=true;buildData();drawNote();drawM()};
 const togMovement=(id,btn)=>{
@@ -4631,8 +4641,6 @@ function syncReportUnitLabels(){
   $$('#r-move .movement-notes summary,#r-status .movement-notes summary,#r-plan .movement-notes summary').forEach(el=>el.title='Notes · amounts in '+unitLabel());
   statusMetricNames=['stock','exposure','lnd'].map(name=>name+'-'+reportUnit);
   $$('#sMetric option').forEach(o=>o.textContent=statusMetricNames[+o.value]);
-  const size=$$('#mSize button')[1];size.dataset.s=reportUnit==='bdt'?'500000':'0.5';size.textContent='Amount ≥ '+(reportUnit==='bdt'?f(500000/bdtDivisor(),bdtScale==='cr'?2:0)+' '+bdtLabel():'0.5 KL');
-  if(minStock)minStock=+size.dataset.s;
 }
 function applyBdtScale(scale){
   if(!['cr','lac'].includes(scale)||scale===bdtScale)return;

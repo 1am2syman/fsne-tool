@@ -3,7 +3,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const vm=require('node:vm');
 const source=fs.readFileSync('tests/movement_hierarchy.test.cjs','utf8');
-const harness=new Function('require',source.slice(0,source.indexOf("test('actual expansion"))+'\nreturn harness;')(require);
+const harness=new Function('require',`${source.slice(0,source.indexOf("test('actual expansion"))}\nreturn harness;`)(require);
 
 function setup(){
   const h=harness(),c=(lm,o,n,kl)=>({lm,o,n,r:lm-o,rem:null,kl});
@@ -74,24 +74,19 @@ test('unavailable measures show the saved reason and never use root facets',()=>
   select(h,'exposure');assert.equal(h.element('#mUnavailable').hidden,true);
 });
 
-test('unit switching updates the threshold and redraws after its selector value changes',()=>{
+test('unit switching redraws small amounts in BDT and KL without a size cutoff',()=>{
   const h=setup(),template=fs.readFileSync('ui/template.html','utf8');
-  const size={dataset:{s:'500000'},textContent:''},all={dataset:{s:'0'}};
-  const originalDollar=h.ctx.$;
-  h.ctx.$=selector=>{
-    const match=selector.match(/^#mSize \[data-s="([^"]+)"\]$/);
-    return match?(size.dataset.s===match[1]?size:null):originalDollar(selector);
-  };
-  h.ctx.$$=selector=>selector==='#mSize button'?[all,size]:[];
   Object.assign(h.ctx,{bdtScale:'cr',bdtDivisor:()=>h.ctx.bdtScale==='cr'?1e7:1e5,bdtLabel:()=>h.ctx.bdtScale==='cr'?'Cr BDT':'Lac BDT',f:(n,d)=>Number(n).toFixed(d||0),syncUnitControls(){},statusSaved:false,curRep:'move',ensureReportData:()=>null,ensureRep:()=>{h.ctx.buildData();h.ctx.drawM()},window:{},localStorage:{}});
   const start=template.indexOf('function applyReportUnit('),end=template.indexOf("$$('#reportUnit [data-unit]')",start);
   vm.runInContext(template.slice(start,end),h.ctx);
   value(h,"applyReportUnit('kl',false)");
-  assert.equal(size.dataset.s,'0.5');assert.equal(size.textContent,'Amount ≥ 0.5 KL');
   assert.equal(value(h,'moveRoot.now'),1.5);
+  assert.deepEqual(Array.from(h.rendered.rows,r=>r.name),['A']);
   value(h,"applyReportUnit('bdt',false)");
-  assert.equal(size.dataset.s,'500000');assert.equal(size.textContent,'Amount ≥ 0.05 Cr BDT');
-  value(h,"applyBdtScale('lac')");assert.equal(size.textContent,'Amount ≥ 5 Lac BDT');
+  assert.equal(value(h,'moveRoot.now'),80);
+  assert.deepEqual(Array.from(h.rendered.rows,r=>r.name),['A']);
+  value(h,"applyBdtScale('lac')");
+  assert.equal(value(h,'moveRoot.now'),80);
 });
 
 test('scoped missing saved values disclose a notice without hiding comparisons or waterfall',()=>{

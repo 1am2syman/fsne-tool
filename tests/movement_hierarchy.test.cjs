@@ -25,7 +25,7 @@ function harness(twoMonths=false){
     categories:['Actionable','Non actionable','Incorrect stock','Good stock','Classification conflict','Unclassified'],measure_version:4,facets:fixture()};
   if(twoMonths){series.labels=['Aug','Sep'];series.dates=['2026-08-28','2026-09-30'];for(const row of series.facets)row.m=[row.m[0],row.m[0]]}
   series.measures={exposure:{available:true,facets:series.facets},lnd:{available:true,facets:[]},stock:{available:true,facets:[]}};
-  class Group{constructor(opts){this.source=opts.rows;this.state={};this.scope=undefined;this.states=new Map();this.h={}}get active(){return Object.values(this.state).some(v=>v!=null)}rows(){return this.source().filter(r=>Object.entries(this.state).every(([k,s])=>s==null||s.has(r[k])))}snapshot(){return JSON.stringify(Object.entries(this.state).map(([k,v])=>[k,[...v]]))}history(){return this.h}refresh(){} }
+  class Group{constructor(opts){this.source=opts.rows;this.clear={remove(){}};this.state={};this.scope=undefined;this.states=new Map();this.h={}}get active(){return Object.values(this.state).some(v=>v!=null)}rows(){return this.source().filter(r=>Object.entries(this.state).every(([k,s])=>s==null||s.has(r[k])))}snapshot(){return JSON.stringify(Object.entries(this.state).map(([k,v])=>[k,[...v]]))}history(){return this.h}refresh(){} }
   const api={...FSNEFilters,Group};
   const ctx=vm.createContext({SERIES:series,FSNEFilters:api,reportUnit:'bdt',repDirty:{},SHEETS,console,
     $:element,$$:()=>[],document:{addEventListener(){}},CustomEvent:function(){},CSS:{escape:s=>s},
@@ -83,10 +83,9 @@ test('CSV walks full scoped hierarchy in either order regardless of expansion',(
   }
 });
 
-test('footer ignores brand threshold and nested expansion while CSV ignores visible rows',()=>{
+test('all brands including small amounts stay visible and footer and CSV ignore nested expansion',()=>{
   const h=harness();h.start();const footer=h.rendered.foot.slice();
-  vm.runInContext('minStock=50;drawM()',h.ctx);
-  assert.deepEqual(Array.from(h.SHEETS['#mT'].rows,r=>r.name),['A']);
+  assert.deepEqual(Array.from(h.SHEETS['#mT'].rows,r=>r.name),['A','B']);
   assert.deepEqual(h.rendered.foot,footer);
   h.toggle(0);h.toggle(1);assert.deepEqual(h.rendered.foot,footer);
   const tree=FSNEFilters.movementTree(h.series.facets,1,1,'bpt');

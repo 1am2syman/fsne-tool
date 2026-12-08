@@ -448,7 +448,7 @@ test('Scope dialog lifecycle: pre-filled filters, undo isolation, close-before-f
     STATUS: {labels: ['Jul 2026', 'Aug 2026'], groups, facets: facetRows, total: {m: [cell(18e6, 3e6, 1.5e6), cell(18e6, 3e6, 1.9e6)], kids: []}, total_kl: {m: [cell(18, 3, 1.5), cell(18, 3, 1.9)], kids: []}},
     OVERVIEW_PLAN_MEAS: {exposure: 'Exposure', lnd: 'LND FC'},
     overviewMonth: 1, overviewPlanLens: 'exposure',
-    reportUnit: 'bdt', curRep: 'overview', minStock: 0, sel: null, B: [], SHEETS: {},
+    reportUnit: 'bdt', curRep: 'overview', sel: null, B: [], SHEETS: {},
     statusMetricNames: ['stock-bdt', 'exposure-bdt', 'lnd-bdt'],
     statusView: 'brand-town', statusMetric: 0, statusSort: {k: 'total', d: -1}, statusOpen: new Set(),
     statusRoot: {kids: []}, statusStates: new Map(), statusRslSelections: new Map(),
@@ -461,7 +461,6 @@ test('Scope dialog lifecycle: pre-filled filters, undo isolation, close-before-f
       if (root === unitSeg && sel === '[data-unit]') return unitButtons;
       if (sel === '#scopeDialogUnit [data-unit]') return unitButtons;
       if (sel === '#reportUnit button,#mvUnit button,#scopeDialogUnit button') return [...reportUnitButtons, ...unitButtons];
-      if (sel === '#mSize button') return [fakeEl(), fakeEl('size1', {dataset: {s: '500000'}})];
       return [];
     },
     sum: a => a.reduce((s, v) => s + v, 0),

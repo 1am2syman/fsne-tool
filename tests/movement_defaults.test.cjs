@@ -99,8 +99,9 @@ test('movement initializes before quick attachment and export; net control agree
   assert.deepEqual(order,['defaults','quick','build']);
   const exportBody=template.slice(template.indexOf('function exportMovement(){'),template.indexOf('function exportNotActionables(){'));
   assert.match(exportBody,/function exportMovement\(\)\{\s*initMovementDefaults\(\);/);
-  assert.match(template,/aria-pressed="true" data-m="net"/);
-  assert.match(template,/aria-pressed="false" data-m="red"/);
+  const metricSelect=template.match(/<select[^>]*id="mMetric"[\s\S]*?<\/select>/)[0];
+  assert.match(metricSelect,/<option value="net" selected>Net change %<\/option>/);
+  assert.match(metricSelect,/<option value="red">Net reduction %<\/option>/);
   const mval=template.match(/let metric='net'[^\n]*[\s\S]*?const mval=[^\n]*;/)[0];
   const metricContext=vm.createContext({num:v=>v==null?0:v});
   assert.equal(vm.runInContext(mval+';mval({lm:100,o:70,n:10,p:.3})',metricContext),-.2);
