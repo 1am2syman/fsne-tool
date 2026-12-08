@@ -1,14 +1,14 @@
 //! Pure keyframe evaluator for FSNE's signature Selling Queue boot animation.
 //!
 //! Mirrors the exact 3-second choreography and geometry of `ui/boot_animation.html`
-//! so `FSNE.exe` plays the native 60fps Selling Queue animation synchronously from Frame 1
-//! with zero browser cold-start latency.
+//! so `FSNE.exe` plays the native VSync-paced Selling Queue animation synchronously
+//! from Frame 1 with zero browser cold-start latency.
 
 #![cfg_attr(not(windows), allow(dead_code))]
 
 pub const CYCLE_SECS: f32 = 3.0;
 /// Small initial phase offset (1.2% of 3.0s = 36 ms) so Frame 1 already shows Batch 1
-/// growing out of Today and every subsequent 16 ms tick advances visibly.
+/// growing out of Today and every subsequent frame advances visibly.
 pub const START_OFFSET_SECS: f32 = 0.036;
 
 pub const PLOT_W: f32 = 912.0;
@@ -17,6 +17,26 @@ pub const LANE_X: f32 = 66.0;
 pub const SEP_X: f32 = 658.0;
 pub const RES_X: f32 = 674.0;
 pub const AXIS_Y: f32 = 162.0;
+
+/// Compute the uniform scale factor (logical CSS px -> physical client px) so the
+/// Selling Queue card matches `ui/boot_animation.html` responsive zoom while always
+/// fitting inside the window with comfortable margins.
+pub fn compute_layout_scale(w: f32, h: f32, dpi_scale: f32, is_error: bool) -> f32 {
+    let dpi = dpi_scale.max(0.5);
+    let logical_w = w / dpi;
+    let logical_h = h / dpi;
+    let base_zoom = if logical_w >= 1700.0 && logical_h >= 900.0 {
+        1.45
+    } else if logical_w >= 1300.0 && logical_h >= 740.0 {
+        1.25
+    } else {
+        1.0
+    };
+    let fit_w = (w - 48.0 * dpi).max(400.0) / 964.0;
+    let content_h = if is_error { 560.0 } else { 440.0 };
+    let fit_h = (h - 80.0 * dpi).max(320.0) / content_h;
+    (base_zoom * dpi).min(fit_w).min(fit_h).max(0.55)
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct BatchSpec {
@@ -208,7 +228,7 @@ pub struct QueueFrame {
     pub legend_exp_alpha: f32,
     pub legend_lnd_alpha: f32,
     pub pulses: [PulseFrame; 3],
-    pub dot_count: usize,
+    pub dot_alphas: [f32; 3],
 }
 
 fn ramp(p: f32, a: f32, b: f32) -> f32 {
@@ -327,7 +347,17 @@ pub fn evaluate_queue_frame(elapsed_secs: f32) -> QueueFrame {
         eval_pulse(p, 55.10, 55.52, 62.91, 486.0, 102.0, true),
     ];
 
-    let dot_count = ((elapsed_secs.max(0.0) / 0.35) as usize) % 4;
+    // Mirrors `#fsne-boot .fb-msg i { animation: fb-blink 1.4s steps(1) infinite }`
+    // with 0.0s / 0.2s / 0.4s staggered delays so the centered status line never shifts.
+    let dot_alpha = |delay: f32| -> f32 {
+        let local = elapsed_secs.max(0.0) - delay;
+        if local < 0.0 {
+            return 0.25;
+        }
+        let phase = (local % 1.4) / 1.4;
+        if phase >= 0.5 { 1.0 } else { 0.25 }
+    };
+    let dot_alphas = [dot_alpha(0.0), dot_alpha(0.2), dot_alpha(0.4)];
 
     QueueFrame {
         phase_pct: p,
@@ -338,7 +368,7 @@ pub fn evaluate_queue_frame(elapsed_secs: f32) -> QueueFrame {
         legend_exp_alpha,
         legend_lnd_alpha,
         pulses,
-        dot_count,
+        dot_alphas,
     }
 }
 
@@ -394,11 +424,43 @@ mod tests {
             assert!((0.0..=620.0).contains(&f.playhead_x));
             assert!((0.0..=1.0).contains(&f.playhead_alpha));
             assert!((34.0..=136.0).contains(&f.knob_y));
+            for a in f.dot_alphas {
+                assert!((0.25..=1.0).contains(&a));
+            }
             for b in f.batches {
                 assert!((0.0..=1.0).contains(&b.scale_x));
                 assert!((0.0..=1.0).contains(&b.bar_alpha));
                 assert!((0.0..=1.0).contains(&b.res_alpha));
             }
         }
+    }
+
+    #[test]
+    fn playhead_advances_smoothly_at_120hz_without_quantization_stalls() {
+        let dt = 1.0 / 120.0;
+        let mut prev = evaluate_queue_frame(0.50).playhead_x;
+        for step in 1..=120 {
+            let cur = evaluate_queue_frame(0.50 + step as f32 * dt).playhead_x;
+            assert!(
+                cur > prev,
+                "Playhead must advance every 120Hz frame (step {step}: {cur} <= {prev})"
+            );
+            prev = cur;
+        }
+    }
+
+    #[test]
+    fn layout_scale_fits_widescreen_laptop_and_high_dpi_viewports() {
+        let fhd_100 = compute_layout_scale(1920.0, 1080.0, 1.0, false);
+        assert!(fhd_100 > 1.3 && fhd_100 * 964.0 <= 1920.0);
+
+        let fhd_150 = compute_layout_scale(1920.0, 1080.0, 1.5, false);
+        assert!(fhd_150 > 1.4 && fhd_150 * 964.0 <= 1920.0);
+
+        let laptop_768 = compute_layout_scale(1366.0, 768.0, 1.0, false);
+        assert!(laptop_768 >= 1.2 && laptop_768 * 964.0 <= 1366.0);
+
+        let error_fit = compute_layout_scale(1366.0, 768.0, 1.0, true);
+        assert!(error_fit * 560.0 <= 768.0);
     }
 }
