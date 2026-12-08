@@ -205,6 +205,27 @@ pub fn is_external_http_url(url: &str, host: &str, port: u16) -> bool {
     (url.starts_with("https://") || url.starts_with("http://")) && !is_same_app_origin(url, host, port)
 }
 
+/// Decide whether `FSNE.exe` should invoke `desktop.registration --register` in the background.
+///
+/// Triggers when either shortcut is missing OR when this checkout has not yet recorded a
+/// successful shortcut upgrade to the current `FSNE.exe` target (seamlessly migrating legacy
+/// `pythonw.exe` shortcuts on first launch after updating).
+pub fn shortcuts_need_sync(
+    desktop_exists: bool,
+    start_exists: bool,
+    stamp_text: Option<&str>,
+    expected_exe: &str,
+) -> bool {
+    if !desktop_exists || !start_exists {
+        return true;
+    }
+    let expected = normalize_windows_checkout(expected_exe);
+    match stamp_text {
+        Some(raw) => normalize_windows_checkout(raw.trim()) != expected,
+        None => true,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -276,6 +297,29 @@ mod tests {
         let resolved = resolve_checkout_root(&exe).unwrap();
         assert_eq!(resolved, root);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn shortcuts_sync_triggers_for_missing_links_and_legacy_upgrades() {
+        let exe = r"C:\Users\Analyst\fsne-tool\desktop\windows\FSNE.exe";
+        assert!(shortcuts_need_sync(false, true, Some(exe), exe));
+        assert!(shortcuts_need_sync(true, false, Some(exe), exe));
+        // Existing legacy shortcuts without a shell stamp must upgrade once.
+        assert!(shortcuts_need_sync(true, true, None, exe));
+        // Moved checkout triggers an upgrade.
+        assert!(shortcuts_need_sync(
+            true,
+            true,
+            Some(r"C:\Old\fsne-tool\desktop\windows\FSNE.exe"),
+            exe,
+        ));
+        // Matching stamp + both shortcuts present skips Python startup work.
+        assert!(!shortcuts_need_sync(
+            true,
+            true,
+            Some("c:\\users\\analyst\\fsne-tool\\desktop\\windows\\fsne.exe\n"),
+            exe,
+        ));
     }
 
 }

@@ -9,8 +9,8 @@
 #![cfg(windows)]
 
 use crate::config::{
-    app_url, boot_event_name, ready_event_name, Action, CliOptions, APP_PATH, DEFAULT_HOST,
-    DEFAULT_PORT,
+    app_url, boot_event_name, normalize_windows_checkout, ready_event_name, shortcuts_need_sync,
+    Action, CliOptions, APP_PATH, DEFAULT_HOST, DEFAULT_PORT,
 };
 use crate::protocol::{
     get_app_status, get_boot_status, parse_startup_failure_line, wait_boot_change,
@@ -42,6 +42,8 @@ pub struct RuntimePaths {
     pub backend_log: PathBuf,
     pub shell_log: PathBuf,
     pub webview_udf: PathBuf,
+    pub shortcuts_stamp: PathBuf,
+    pub shell_exe: PathBuf,
     pub fsne_backend_exe: PathBuf,
     pub python_exe: PathBuf,
     pub pythonw_exe: PathBuf,
@@ -58,6 +60,8 @@ impl RuntimePaths {
             backend_log: state_dir.join("logs").join("backend.log"),
             shell_log: state_dir.join("logs").join("shell.log"),
             webview_udf: state_dir.join("WebView2"),
+            shortcuts_stamp: state_dir.join("shortcuts-shell-v1.stamp"),
+            shell_exe: checkout.join("desktop").join("windows").join("FSNE.exe"),
             fsne_backend_exe: runtime.join("fsne.exe"),
             python_exe: runtime.join("python.exe"),
             pythonw_exe: runtime.join("pythonw.exe"),
@@ -220,40 +224,71 @@ pub fn spawn_quit_helper(paths: &RuntimePaths) {
     let _ = cmd.spawn();
 }
 
-/// Ensure Desktop/Start shortcuts exist on first run without blocking UI startup.
+/// Ensure Desktop/Start shortcuts exist and upgrade legacy `pythonw.exe` shortcuts once
+/// without blocking UI startup.
 pub fn ensure_shortcuts_background(paths: &RuntimePaths) {
     if paths.custom_state_or_port || !paths.python_exe.is_file() {
         return;
     }
     let userprofile = std::env::var_os("USERPROFILE").map(PathBuf::from);
     let appdata = std::env::var_os("APPDATA").map(PathBuf::from);
-    let both_exist = match (userprofile, appdata) {
-        (Some(up), Some(ad)) => {
-            up.join("Desktop").join("FSNE.lnk").is_file()
-                && ad
-                    .join("Microsoft")
-                    .join("Windows")
-                    .join("Start Menu")
-                    .join("Programs")
-                    .join("FSNE.lnk")
-                    .is_file()
-        }
-        _ => false,
+    let (desktop_exists, start_exists) = match (userprofile, appdata) {
+        (Some(up), Some(ad)) => (
+            up.join("Desktop").join("FSNE.lnk").is_file(),
+            ad.join("Microsoft")
+                .join("Windows")
+                .join("Start Menu")
+                .join("Programs")
+                .join("FSNE.lnk")
+                .is_file(),
+        ),
+        _ => (false, false),
     };
-    if both_exist {
+    let expected_exe = normalize_windows_checkout(&paths.shell_exe.to_string_lossy());
+    let existing_stamp = fs::read_to_string(&paths.shortcuts_stamp).ok();
+    if !shortcuts_need_sync(
+        desktop_exists,
+        start_exists,
+        existing_stamp.as_deref(),
+        &expected_exe,
+    ) {
         return;
     }
-    let mut cmd = Command::new(&paths.python_exe);
-    cmd.arg("-B")
-        .arg("-m")
-        .arg("desktop.registration")
-        .arg("--register")
-        .current_dir(&paths.checkout)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW);
-    let _ = cmd.spawn();
+
+    let python_exe = paths.python_exe.clone();
+    let checkout = paths.checkout.clone();
+    let stamp_path = paths.shortcuts_stamp.clone();
+    let shell_log = paths.shell_log.clone();
+    thread::spawn(move || {
+        let status = Command::new(&python_exe)
+            .arg("-B")
+            .arg("-m")
+            .arg("desktop.registration")
+            .arg("--register")
+            .current_dir(&checkout)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+        match status {
+            Ok(s) if s.success() => {
+                if let Some(parent) = stamp_path.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                let _ = fs::write(&stamp_path, format!("{expected_exe}\n"));
+            }
+            Ok(s) => {
+                append_log(
+                    &shell_log,
+                    &format!("Background shortcut sync exited with status {s}."),
+                );
+            }
+            Err(err) => {
+                append_log(&shell_log, &format!("Background shortcut sync failed: {err}"));
+            }
+        }
+    });
 }
 
 fn spawn_backend(paths: &RuntimePaths) -> Result<Child, String> {
