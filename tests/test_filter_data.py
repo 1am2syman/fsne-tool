@@ -110,15 +110,15 @@ def test_mitigation_filter_keeps_batch_deltas_when_status_changes(facts):
     ])
     out = enrich_payload(payload, [lm, cm], cm)['SERIES']
     cells = {f['mitigation']: f['m'][0][0] for f in out['facets']}
-    assert set(cells) == {'Not actionable', 'Incorrect Stock', '', 'Actionable'}
+    assert set(cells) == {'Non actionable', 'Incorrect stock', 'Unclassified', 'Actionable'}
     for unit, divisor in [('bdt', 1), ('kl', 10)]:
         selected = {k: c if unit == 'bdt' else c['kl'] for k, c in cells.items()}
-        changed = selected['Not actionable']
+        changed = selected['Non actionable']
         assert changed['lm'] == changed['o'] == 100. / divisor
         assert changed['r'] == 0.
         assert changed['n'] is None
-        assert selected['Incorrect Stock']['lm'] == selected['Incorrect Stock']['r'] == 30. / divisor
-        assert selected['']['r'] == 10. / divisor
+        assert selected['Incorrect stock']['lm'] == selected['Incorrect stock']['r'] == 30. / divisor
+        assert selected['Unclassified']['r'] == 10. / divisor
         assert selected['Actionable']['lm'] is None
         assert selected['Actionable']['n'] == 40. / divisor
         for key in ['lm', 'o', 'n', 'r']:

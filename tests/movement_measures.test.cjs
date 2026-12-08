@@ -10,8 +10,8 @@ function setup(){
   const row=(brand,town,mitigation,cell,group=0)=>({brand,parent:'P',pdesc:'Product',town,mitigation,m:[[group?null:cell,group?cell:null]]});
   h.series.groups=['3M - 6M','> 10M'];
   h.series.measures={
-    exposure:{available:true,facets:[row('A','', 'Actionable',c(100,70,10,{lm:2,o:1,n:.5,r:1})),row('B','North','Not actionable',c(500,400,0,{lm:5,o:4,n:0,r:1})),row('C','North','Actionable',c(300,300,0,{lm:3,o:3,n:0,r:0}),1)]},
-    good_stock:{available:true,facets:[row('A','', 'Good stock',c(80,0,0,{lm:8,o:0,n:0,r:8}),1),row('B','North','Good stock',c(0,0,90,{lm:0,o:0,n:9,r:0}),1)]},
+    exposure:{available:true,facets:[row('A','', 'Actionable',c(100,70,10,{lm:2,o:1,n:.5,r:1})),row('B','North','Non actionable',c(500,400,0,{lm:5,o:4,n:0,r:1})),row('C','North','Actionable',c(300,300,0,{lm:3,o:3,n:0,r:0}),1)]},
+    stock:{available:true,facets:[row('A','', 'Good stock',c(80,0,0,{lm:8,o:0,n:0,r:8}),1),row('B','North','Good stock',c(0,0,90,{lm:0,o:0,n:9,r:0}),1),row('A','', 'Actionable',c(100,70,10,{lm:2,o:1,n:.5,r:1}))]},
     lnd:{available:true,facets:[row('A','','Actionable',c(40,30,5,{lm:4,o:3,n:.5,r:1}))]},
   };
   h.start();return h;
@@ -19,9 +19,9 @@ function setup(){
 const value=(h,expr)=>vm.runInContext(expr,h.ctx);
 const select=(h,name)=>h.element('#mMeasure').onchange({target:{value:name}});
 
-test('selector exposes exactly three requested measures with Exposure initial',()=>{
+test('selector exposes Total stock, Exposure and LND FC with Exposure initial',()=>{
   const markup=fs.readFileSync('ui/template.html','utf8').match(/<select id="mMeasure"[\s\S]*?<\/select>/)[0];
-  assert.deepEqual([...markup.matchAll(/<option value="([^"]+)"(?: selected)?>([^<]+)<\/option>/g)].map(x=>[x[1],x[2]]),[['good_stock','Good stock'],['exposure','Exposure'],['lnd','LND FC']]);
+  assert.deepEqual([...markup.matchAll(/<option value="([^"]+)"(?: selected)?>([^<]+)<\/option>/g)].map(x=>[x[1],x[2]]),[['stock','Total stock'],['exposure','Exposure'],['lnd','LND FC']]);
   assert.match(markup,/<option value="exposure" selected>/);
 });
 
@@ -31,17 +31,20 @@ test('actual selection switches frozen amounts, presets and both independent uni
   assert.deepEqual(Array.from(value(h,'gsel')),[0]);
   assert.deepEqual(Array.from(value(h,'moveFilters.state.mitigation')),['Actionable']);
   value(h,"moveFilters.state.brand=new Set(['A']); metric='red'");
-  select(h,'good_stock');
-  assert.equal(value(h,'moveRoot.now'),0);assert.equal(value(h,'TOT[0].lm'),80);
+  select(h,'stock');
+  // Total stock defaults to all categories and all RSL groups, preserving Brand.
+  assert.equal(value(h,'moveRoot.now'),80);assert.equal(value(h,'TOT[0].lm'),180);
   assert.deepEqual(Array.from(value(h,'gsel')),[0,1]);
-  assert.deepEqual(Array.from(value(h,'moveFilters.state.mitigation')),['Good stock']);
+  assert.equal(value(h,'moveFilters.state.mitigation'),undefined);
   assert.equal(value(h,'metric'),'red');
-  value(h,'delete moveFilters.state.brand; delete moveFilters.state.mitigation; buildData()');
+  // Filtering Total stock to Good stock isolates Good stock movement across all RSL groups.
+  value(h,"delete moveFilters.state.brand; moveFilters.state.mitigation=new Set(['Good stock']); buildData()");
   assert.equal(value(h,'moveRoot.now'),90);assert.equal(value(h,'TOT[0].lm'),80);
   value(h,"reportUnit='kl';buildData()");
   assert.equal(value(h,'moveRoot.now'),9);assert.equal(value(h,'TOT[0].lm'),8);
   select(h,'lnd');assert.equal(value(h,'moveRoot.now'),3.5);
   assert.deepEqual(Array.from(value(h,'gsel')),[0]);
+  assert.deepEqual(Array.from(value(h,'moveFilters.state.mitigation')),['Actionable']);
   const tree=h.ctx.FSNEFilters.movementTree(value(h,'moveFilters.rows()'),1,2,'btp');
   const rows=h.ctx.movementCsvRows(tree,new Set([0]),h.series.dates,h.series.opening_date,'LND FC');
   assert.equal(rows.at(-1).measure,'LND FC');assert.equal(rows.at(-1).closing_bdt,35);assert.equal(rows.at(-1).closing_kl,3.5);
@@ -49,15 +52,15 @@ test('actual selection switches frozen amounts, presets and both independent uni
 
 test('same choice and revisit retain edited mitigation and RSL; switching preserves other dimensions',()=>{
   const h=setup();
-  value(h,"moveFilters.state={brand:new Set(['A']),mitigation:new Set(['Not actionable'])};gsel=new Set([1]);metric='stock'");
+  value(h,"moveFilters.state={brand:new Set(['A']),mitigation:new Set(['Non actionable'])};gsel=new Set([1]);metric='stock'");
   select(h,'exposure');h.ctx.initMovementDefaults();
   assert.deepEqual(Array.from(value(h,'gsel')),[1]);
-  assert.deepEqual(Array.from(value(h,'moveFilters.state.mitigation')),['Not actionable']);
-  select(h,'good_stock');
+  assert.deepEqual(Array.from(value(h,'moveFilters.state.mitigation')),['Non actionable']);
+  select(h,'stock');
   assert.deepEqual(Array.from(value(h,'moveFilters.state.brand')),['A']);
   assert.equal(value(h,'metric'),'stock');
   value(h,"moveFilters.state.mitigation=new Set();gsel=new Set()");
-  select(h,'good_stock');h.ctx.initMovementDefaults();
+  select(h,'stock');h.ctx.initMovementDefaults();
   assert.equal(value(h,'moveFilters.state.mitigation.size'),0);assert.equal(value(h,'gsel.size'),0);
 });
 
@@ -92,11 +95,11 @@ test('unit switching updates the threshold and redraws after its selector value 
 });
 
 test('initialization waits for hydration and does not decode unused projections',()=>{
-  const h=harness();let goodReads=0,lndReads=0;
+  const h=harness();let stockReads=0,lndReads=0;
   h.series._overview_only=true;h.series.measures=undefined;h.ctx.initMovementDefaults();
   assert.equal(value(h,'movementDefaultsInitialized'),false);
   delete h.series._overview_only;
-  h.series.measures={exposure:{available:true,facets:[]},good_stock:{available:true,get facets(){goodReads++;return []}},lnd:{available:true,get facets(){lndReads++;return []}}};
+  h.series.measures={exposure:{available:true,facets:[]},stock:{available:true,get facets(){stockReads++;return []}},lnd:{available:true,get facets(){lndReads++;return []}}};
   h.ctx.initMovementDefaults();assert.equal(value(h,'movementDefaultsInitialized'),true);
-  assert.equal(goodReads,0);assert.equal(lndReads,0);
+  assert.equal(stockReads,0);assert.equal(lndReads,0);
 });

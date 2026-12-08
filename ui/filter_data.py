@@ -29,6 +29,7 @@ from src.rescue import (
     outcome_aggregations,
     saved_report,
 )
+from src.stock_categories import CATEGORIES
 from ui.movement_data import METHOD, SCOPE
 from ui.movement_data import payload as movement_payload
 from ui.rescue_data import OUTCOME_METHOD, outcome_values, shelf_life_facts
@@ -107,17 +108,9 @@ def _action_plan_filters(pages: dict, raw_history: Sequence[pl.DataFrame]) -> di
 
 
 def _movement_facets(history: pl.DataFrame, series: dict, descriptions: dict,
-                     columns: tuple[str, str], *, good: bool = False, measure: bool = False) -> list[dict]:
+                     columns: tuple[str, str], *, measure: bool = False) -> list[dict]:
     """Project saved measures with the same batch matching and calendar as movement."""
-    if good:
-        is_good = pl.col('category') == 'Good stock'
-        history = history.with_columns(
-            *[pl.when(is_good).then(pl.col(c)).otherwise(0.0).alias(c) for c in columns],
-            pl.when(is_good).then(pl.col('remarks')).otherwise(None).alias('remarks'),
-            pl.lit('Good stock').alias('mitigation'),
-        )
-    else:
-        history = history.with_columns(pl.col('status').fill_null('').alias('mitigation'))
+    history = history.with_columns(pl.col('category').fill_null('Unclassified').alias('mitigation'))
     if measure:
         history = history.with_columns(pl.when(pl.col(c).is_finite()).then(pl.col(c)).alias(c) for c in columns)
         has_value = pl.any_horizontal(*[pl.col(c).fill_null(0) > 0 for c in columns])
@@ -190,23 +183,22 @@ def enrich_payload(payload: dict, raw_history: Sequence[pl.DataFrame], current: 
     window = history.filter(pl.col('report_date').is_in(dates))
     active = [raw for raw, frame in zip(raw_history, normalized, strict=True)
               if frame['report_date'].is_in(dates).any()]
-    for name, columns in (('good_stock', stock_columns),
+    for name, columns in (('stock', stock_columns),
                           ('exposure', ('exposure_bdt', 'exposure_kl')),
                           ('lnd', ('lnd_fc_bdt', 'lnd_fc_kl'))):
         missing = sorted({column for frame in active for column in columns if column not in frame.columns})
         if missing:
             measures[name] = {'available': False, 'reason': 'Missing saved columns: ' + ', '.join(missing), 'facets': []}
             continue
-        good = name == 'good_stock'
-        scope = window.filter(pl.col('category') == 'Good stock') if good else window
-        missing_rows = {unit: scope.filter(~pl.col(column).is_finite().fill_null(False)).height
+        missing_rows = {unit: window.filter(~pl.col(column).is_finite().fill_null(False)).height
                         for unit, column in zip(('bdt', 'kl'), columns, strict=True)}
         measures[name] = {'available': True, 'missing_rows': missing_rows,
-                          'facets': _movement_facets(history, series, descriptions, columns, good=good, measure=True)}
+                          'facets': _movement_facets(history, series, descriptions, columns, measure=True)}
     regions, _ = shelf_life_facts(data_dir)
     region_map = {r['Town']: r['Region Name'] for r in regions.iter_rows(named=True)} if regions is not None else {}
-    result = {**payload, 'SERIES': {**series, 'facets': facets, 'measure_version': 3, 'measures': measures,
-                                  'materials': materials, 'regions': region_map, 'global_filter_version': 1}}
+    result = {**payload, 'SERIES': {**series, 'facets': facets, 'categories': list(CATEGORIES),
+                                    'measure_version': 4, 'measures': measures,
+                                    'materials': materials, 'regions': region_map, 'global_filter_version': 1}}
     pages = payload.get('ACTIONPLANS', {})
     pending = {key: page for key, page in pages.items()
                if key in PAGES and not page.get('outcomes_unavailable')

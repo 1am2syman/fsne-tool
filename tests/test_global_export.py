@@ -110,7 +110,8 @@ def _sample_payload() -> dict:
             ],
         },
         "SERIES": {
-            "scope": "all-stock", "method": "batch-delta", "global_filter_version": 1, "measure_version": 2,
+            "scope": "all-stock", "method": "batch-delta", "global_filter_version": 1, "measure_version": 4,
+            "categories": ["Actionable", "Non actionable", "Incorrect stock", "Good stock", "Classification conflict", "Unclassified"],
             "labels": ["Aug"], "dates": ["2026-08-31"], "opening_date": "2026-07-31", "start": "Jul", "year": 2026,
             "groups": groups,
             "total": [[None, move_cell, None, None]],
@@ -121,7 +122,7 @@ def _sample_payload() -> dict:
             "measures": {
                 "exposure": {"available": True, "facets": [{"brand": "BrandA", "parent": "101", "mitigation": "Actionable", "pdesc": "Parent 101", "town": "Dhaka", "material": "1001", "m": [[None, move_cell, None, None]]}]},
                 "lnd": {"available": True, "facets": [{"brand": "BrandA", "parent": "101", "mitigation": "Actionable", "pdesc": "Parent 101", "town": "Dhaka", "material": "1001", "m": [[None, {"lm": 30, "o": 10, "n": 5, "r": 20, "kl": {"lm": 0.3, "o": 0.1, "n": 0.05, "r": 0.2}}, None, None]]}]},
-                "good_stock": {"available": True, "facets": [{"brand": "BrandB", "parent": "202", "mitigation": "Good stock", "pdesc": "Parent 202", "town": "Sylhet", "material": "2002", "m": [[None, None, None, move_cell]]}]},
+                "stock": {"available": True, "facets": [{"brand": "BrandB", "parent": "202", "mitigation": "Good stock", "pdesc": "Parent 202", "town": "Sylhet", "material": "2002", "m": [[None, None, None, move_cell]]}]},
             },
             "doh": {
                 "date": "2026-08-31",
@@ -279,7 +280,7 @@ class GlobalExportWorkbookTests(unittest.TestCase):
         self.assertAlmostEqual(total['Avg reduction %'], 0.4)
         source = book['_Movement data']
         headers, *records = source.values
-        self.assertEqual({str(row[0]) for row in records}, {'Exposure', 'LND FC', 'Good stock'})
+        self.assertEqual({str(row[0]) for row in records}, {'Exposure', 'LND FC', 'Total stock'})
         kl = dict(zip(headers, next(row for row in records if row[:2] == ('Exposure', 'KL')), strict=True))
         self.assertEqual(kl['Missing saved values'], 1)
         self.assertEqual(kl['Latest closing'], 0.8)

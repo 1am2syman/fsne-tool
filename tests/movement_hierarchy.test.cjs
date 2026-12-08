@@ -21,9 +21,10 @@ function harness(twoMonths=false){
     return elements.get(key);
   }
   const tableEl=element('#mT');tableEl.tBodies=[body];tableEl.dispatchEvent=()=>{};
-  const series={labels:['Sep'],start:'Aug',year:2026,dates:['2026-09-30'],opening_date:'2026-08-31',groups:['< 3M'],facets:fixture()};
+  const series={labels:['Sep'],start:'Aug',year:2026,dates:['2026-09-30'],opening_date:'2026-08-31',groups:['< 3M'],
+    categories:['Actionable','Non actionable','Incorrect stock','Good stock','Classification conflict','Unclassified'],measure_version:4,facets:fixture()};
   if(twoMonths){series.labels=['Aug','Sep'];series.dates=['2026-08-28','2026-09-30'];for(const row of series.facets)row.m=[row.m[0],row.m[0]]}
-  series.measures={exposure:{available:true,facets:series.facets},lnd:{available:true,facets:[]},good_stock:{available:true,facets:[]}};
+  series.measures={exposure:{available:true,facets:series.facets},lnd:{available:true,facets:[]},stock:{available:true,facets:[]}};
   class Group{constructor(opts){this.source=opts.rows;this.state={};this.scope=undefined;this.states=new Map();this.h={}}get active(){return Object.values(this.state).some(v=>v!=null)}rows(){return this.source().filter(r=>Object.entries(this.state).every(([k,s])=>s==null||s.has(r[k])))}snapshot(){return JSON.stringify(Object.entries(this.state).map(([k,v])=>[k,[...v]]))}history(){return this.h}refresh(){} }
   const api={...FSNEFilters,Group};
   const ctx=vm.createContext({SERIES:series,FSNEFilters:api,reportUnit:'bdt',repDirty:{},SHEETS,console,

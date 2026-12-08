@@ -113,9 +113,9 @@ class PayloadCodecTest(unittest.TestCase):
     def test_measure_facets_roundtrip_independently_of_root(self):
         orig = _sample_payload(2)
         facets = orig['SERIES']['facets']
-        orig['SERIES']['measure_version'] = 2
+        orig['SERIES']['measure_version'] = 4
         orig['SERIES']['measures'] = {
-            'good_stock': {'available': True, 'facets': facets},
+            'stock': {'available': True, 'facets': facets},
             'exposure': {'available': True, 'facets': []},
             'lnd': {'available': False, 'reason': 'Missing saved columns: lnd_fc_kl', 'facets': []},
         }

@@ -16,7 +16,7 @@ test('full and incremental bindings carry typed hierarchy, exact filters and cut
     const child=rows[start], scoped=specs[0].scope(child);
     assert.equal(scoped.asOf,'2026-08-28');assert.equal(specs[0].lens,'exposure');
     for(const [key,v] of child.path)assert.deepEqual(Array.from(scoped.filters[key]),[v]);
-    assert.deepEqual(Array.from(scoped.filters.mitigation),['Actionable']);
+    assert.deepEqual(Array.from(scoped.filters.category),['Actionable']);
     assert.match(scoped.note,/Saved snapshot context/);assert.match(scoped.note,/not traced cohorts/);
     assert.equal(specs.at(-1).scope(child).asOf,'2026-09-30');
     assert.match(specs[1].scope(child).note,/opening amount is not traced, chart ends at comparison closing date/);
@@ -30,28 +30,32 @@ test('full and incremental bindings carry typed hierarchy, exact filters and cut
   }
 });
 
-test('Good uses canonical category, raw selections stay exact and empty scopes suppress bindings',()=>{
+test('Total stock and canonical categories carry category filters cleanly and empty scopes suppress bindings',()=>{
   const h=harness();h.series.groups=['3M - 6M','> 10M'];
   for(const r of h.series.facets){r.m[0]=[r.m[0][0],null]}
-  h.series.measures.good_stock={available:true,facets:h.series.facets.map(r=>({...r,mitigation:'Good stock'}))};
+  h.series.measures.stock={available:true,facets:h.series.facets.map(r=>({...r,mitigation:'Good stock'}))};
   h.start();
-  value(h,"moveFilters.state.mitigation=new Set(['', 'Actionable - A']); buildData();drawM()");
+  value(h,"moveFilters.state.mitigation=new Set(['Non actionable']); buildData();drawM()");
   assert.equal(h.ctx.bindings.at(-1)[2].length,0);
   value(h,"moveFilters.state.mitigation=new Set(['Actionable']); buildData();drawM()");
   let specs=h.ctx.bindings.at(-1)[2],scope=specs[0].scope(h.ctx.bindings.at(-1)[3]);
-  assert.deepEqual(Array.from(scope.filters.mitigation),['Actionable']);
+  assert.deepEqual(Array.from(scope.filters.category),['Actionable']);
   assert.deepEqual(Array.from(scope.filters.rsl),['3M–6M']);
-  h.element('#mMeasure').onchange({target:{value:'good_stock'}});
+  h.element('#mMeasure').onchange({target:{value:'stock'}});
   specs=h.ctx.bindings.at(-1)[2];scope=specs[0].scope(h.ctx.bindings.at(-1)[3]);
-  assert.equal(specs[0].lens,'rsl');assert.deepEqual(Array.from(scope.filters.category),['Good stock']);
-  assert.equal('mitigation' in scope.filters,false);assert.equal('rsl' in scope.filters,false);
+  assert.equal(specs[0].lens,'rsl');
+  assert.equal('category' in scope.filters,false);assert.equal('mitigation' in scope.filters,false);assert.equal('rsl' in scope.filters,false);
+  value(h,"moveFilters.state.mitigation=new Set(['Good stock']);buildData();drawM()");
+  specs=h.ctx.bindings.at(-1)[2];scope=specs[0].scope(h.ctx.bindings.at(-1)[3]);
+  assert.deepEqual(Array.from(scope.filters.category),['Good stock']);
   value(h,"moveFilters.state.mitigation=new Set();buildData();drawM()");assert.equal(h.ctx.bindings.at(-1)[2].length,0);
   value(h,"delete moveFilters.state.mitigation;gsel=new Set();buildData();drawM()");assert.equal(h.ctx.bindings.at(-1)[2].length,0);
-  h.series.measures.good_stock.available=false;assert.equal(value(h,'movementEvolutionSpecs().length'),0);
+  h.series.measures.stock.available=false;assert.equal(value(h,'movementEvolutionSpecs().length'),0);
 });
 
-test('raw blank and selected statuses remain exact, with incompatible paths refused',()=>{
-  const h=harness();h.series.facets[0].mitigation='';h.series.facets[1].mitigation='Actionable - A';h.start();
+test('legacy raw statuses still remain exact and incompatible paths are refused',()=>{
+  const h=harness();delete h.series.categories;delete h.series.measure_version;
+  h.series.facets[0].mitigation='';h.series.facets[1].mitigation='Actionable - A';h.start();
   value(h,"moveFilters.state={mitigation:new Set(['', 'Actionable - A']),town:new Set(['','North'])};buildData();drawM()");
   const [,,specs,root]=h.ctx.bindings.at(-1),scope=specs[0].scope(root);
   assert.deepEqual(Array.from(scope.filters.mitigation),['','Actionable - A']);

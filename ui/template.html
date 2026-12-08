@@ -2202,7 +2202,7 @@ button.doh-value:focus-visible{outline:2px solid var(--accent);outline-offset:3p
   <div id="r-move" hidden>
     <div class="tools" id="mTools">
       <div id="mFilters" aria-label="Report filters"></div>
-      <select id="mMeasure" class="btn" aria-label="Movement measure"><option value="good_stock">Good stock</option><option value="exposure" selected>Exposure</option><option value="lnd">LND FC</option></select>
+      <select id="mMeasure" class="btn" aria-label="Movement measure"><option value="stock">Total stock</option><option value="exposure" selected>Exposure</option><option value="lnd">LND FC</option></select>
       <i class="vr" aria-hidden="true"></i>
       <div class="seg" id="mMetric" aria-label="Metric">
         <div class="mb"><button aria-pressed="false" data-m="red">Net reduction %</button><button class="help" data-help="red" aria-label="How Net reduction % is calculated" title="How Net reduction % is calculated">?</button></div>
@@ -2909,22 +2909,36 @@ function exportSP(){
 /* stock movement: brand x month heatmap, computed by src/movement.py (series) */
 const NM=SERIES.labels.length, num=v=>v==null?0:v, sum=a=>a.reduce((x,y)=>x+num(y),0);
 let GROUPS=SERIES.groups, gsel=new Set(GROUPS.map((_,i)=>i));
-const MOVE_LABELS={good_stock:'Good stock',exposure:'Exposure',lnd:'LND FC'};
+const MOVE_LABELS={stock:'Total stock',exposure:'Exposure',lnd:'LND FC'};
+const MOVE_CATEGORIES=['Actionable','Non actionable','Incorrect stock','Good stock','Classification conflict','Unclassified'];
+const moveUsesCategories=()=>Array.isArray(SERIES.categories)&&SERIES.categories.length>0||SERIES.measure_version>=4;
 let moveMeasure='exposure';
 const moveProjection=()=>SERIES.measures?.[moveMeasure];
 const moveMissing=()=>moveProjection()?.missing_rows?.[reportUnit]||0;
 const moveFacets=()=>moveProjection()?.available===true?moveProjection().facets:[];
 const moveSource=()=>{const fs=moveFacets();return gsel.size===GROUPS.length?fs:fs.filter(r=>r.m.some(m=>m?.some((c,i)=>c&&gsel.has(i))))};
-const moveFilters=new FSNEFilters.Group({container:$('#mFilters'),dimensions:[...FSNEFilters.dimensions,{key:'mitigation',label:'Mitigation category'}],rows:moveSource,onChange:()=>{repDirty.move=false;buildData();drawM();$('#mv').hidden=true}});
+function moveMitigationOptions(){
+  const values=new Set(Array.isArray(SERIES.categories)&&SERIES.categories.length?SERIES.categories:MOVE_CATEGORIES);
+  for(const row of moveFacets())if(row.mitigation!=null)values.add(String(row.mitigation));
+  return [...values].map(v=>({value:v,label:v===''?'(Blanks)':v}));
+}
+const moveFilters=new FSNEFilters.Group({container:$('#mFilters'),dimensions:[...FSNEFilters.dimensions,{key:'mitigation',label:'Mitigation category',options:moveMitigationOptions}],rows:moveSource,onChange:()=>{repDirty.move=false;buildData();drawM();$('#mv').hidden=true}});
 let movementDefaultsInitialized=false;
 function movementPreset(){
-  gsel=new Set(GROUPS.flatMap((g,i)=>moveMeasure==='good_stock'||String(g).replace(/\s/g,'')!=='>10M'?[i]:[]));
-  const labels=moveMeasure==='good_stock'?new Set(['Good stock']):new Set(moveFacets().map(r=>r.mitigation).filter(v=>{
-    if(typeof v!=='string')return false;
-    const status=v.trim().toLowerCase();
-    return status==='actionable'||status.startsWith('actionable -');
-  }));
-  moveFilters.state={...moveFilters.state,mitigation:labels};
+  gsel=new Set(GROUPS.flatMap((g,i)=>moveMeasure==='stock'||String(g).replace(/\s/g,'')!=='>10M'?[i]:[]));
+  const next={...moveFilters.state};
+  if(moveMeasure==='stock'){
+    delete next.mitigation;
+  }else if(moveUsesCategories()){
+    next.mitigation=new Set(['Actionable']);
+  }else{
+    next.mitigation=new Set(moveSource().map(r=>r.mitigation).filter(v=>{
+      if(typeof v!=='string')return false;
+      const status=v.trim().toLowerCase();
+      return status==='actionable'||status.startsWith('actionable -');
+    }));
+  }
+  moveFilters.state=next;
   moveFilters.states.set(moveFilters.scope,moveFilters.state);
   const history=moveFilters.history();history.undo=[];history.redo=[];history.last=moveFilters.snapshot();
   moveFilters.refresh();
@@ -3030,7 +3044,7 @@ const mcols=[
  {k:'avg',h:'Avg',num:1,r:r=>avgCell(r.avg)}];
 const full=i=>new Date(SERIES.dates[i]+'T00:00:00Z').toLocaleDateString('en-GB',{month:'short',year:'numeric',timeZone:'UTC'});
 function drawNote(){
-  $('#mNote').html=`<span>${esc(MOVE_LABELS[moveMeasure])} · saved amounts matching Brand, Parent SKU, Town, Mitigation category and RSL filters · ${unitLabel()}</span><span>Amount shows closing values in earlier months. Reduction and Net change compare each month with the previous saved report.</span><span>▸ expands ${moveOrder==='bpt'?'Brand → Parent → Town':'Brand → Town → Parent'}; children add up to their parent</span><span>Per batch, carried over is the smaller opening or closing amount; reduction and increase capture the difference. These changes do not prove sales or disposal and can reflect saved prices, forecasts or status changes.</span><span>${moveMeasure==='good_stock'?'Good stock includes batches that meet the classification checks in each saved snapshot.':'Mitigation uses the later month’s saved status for surviving batches and the opening status for exited batches; (Blanks) includes unlabelled stock.'}</span><span>CSV includes the selected measure in both units at each hierarchy level. Saved quantities and prices remain unchanged.</span>`;
+  $('#mNote').html=`<span>${esc(MOVE_LABELS[moveMeasure])} · saved amounts matching Brand, Parent SKU, Town, Mitigation category and RSL filters · ${unitLabel()}</span><span>Amount shows closing values in earlier months. Reduction and Net change compare each month with the previous saved report.</span><span>▸ expands ${moveOrder==='bpt'?'Brand → Parent → Town':'Brand → Town → Parent'}; children add up to their parent</span><span>Per batch, carried over is the smaller opening or closing amount; reduction and increase capture the difference. These changes do not prove sales or disposal and can reflect saved prices, forecasts or status changes.</span><span>Mitigation category uses the standard classification checks in each saved snapshot; surviving batches use their later-month category and exited batches keep their opening category.</span><span>CSV includes the selected measure in both units at each hierarchy level. Saved quantities and prices remain unchanged.</span>`;
 }
 function drawScale(){
   if(metric==='stock'){$('#mScale').textContent='Earlier months · '+MOVE_LABELS[moveMeasure]+' in '+unitLabel();return}
@@ -3338,16 +3352,15 @@ function drawDetail(){
 }
 function movementEvolutionSpecs(){
   if(moveProjection()?.available!==true||!gsel.size||!moveRoot.m.some(Boolean))return [];
-  const base={};
+  const base={},canonical=moveUsesCategories();
   for(const [key,values] of Object.entries(moveFilters.state)){
     if(values==null)continue;
     if(!values.size)return [];
-    if(key!=='mitigation'||moveMeasure!=='good_stock')base[key]=[...values];
-    else if(!values.has('Good stock'))return [];
+    if(key==='mitigation')base[canonical?'category':'mitigation']=[...values];
+    else base[key]=[...values];
   }
-  if(moveMeasure==='good_stock')base.category=['Good stock'];
   if(gsel.size!==GROUPS.length)base.rsl=GROUPS.filter((_,i)=>gsel.has(i)).map(normalizeEvolutionRsl);
-  const lens={good_stock:'rsl',exposure:'exposure',lnd:'lnd'}[moveMeasure];
+  const lens={stock:'rsl',exposure:'exposure',lnd:'lnd'}[moveMeasure];
   const note='Saved snapshot context through the comparison closing date. Movement components are not traced cohorts. Evolution shows known positive amounts within the selected scope.';
   return Array.from({length:NM+5},(_,i)=>({column:i+1,lens,scope:n=>{
     const filters={...base};

@@ -153,7 +153,30 @@ function vocabulary(defs,rows){
     }
   }
   for(let di=0;di<kCount;di++){
-    const st=states[di],list=[...st.values.values()].sort((a,b)=>b.weight-a.weight);
+    const st=states[di],extra=typeof defs[di].options==='function'?defs[di].options():[];
+    for(const option of extra){
+      const v=String(typeof option==='string'?option:option.value??'');
+      if(st.values.has(v))continue;
+      const id=st.nextId++;
+      const label=(typeof option==='string'?option:option.label)||v||BLANK;
+      const name=(typeof option==='object'&&option.name)||label;
+      const raws=[...new Set([name,v,label].filter(Boolean))],texts=raws.map(text);
+      const lowerLabel=norm(label);
+      const e={id,value:v,name,label,weight:0,lowerLabel,raws,texts};
+      st.values.set(v,e);
+      st.lowerSet.add(lowerLabel);
+      let arr=st.exactMap.get(lowerLabel);if(!arr){arr=[];st.exactMap.set(lowerLabel,arr)}
+      arr.push(v);
+      for(let ti=0;ti<texts.length;ti++){
+        const tl=texts[ti].lower;
+        st.lowerSet.add(tl);
+        if(tl!==lowerLabel){
+          let a2=st.exactMap.get(tl);if(!a2){a2=[];st.exactMap.set(tl,a2)}
+          if(!a2.includes(v))a2.push(v);
+        }
+      }
+    }
+    const list=[...st.values.values()].sort((a,b)=>b.weight-a.weight);
     dims.set(st.key,{key:st.key,label:st.label,values:st.values,list,allVals:list.map(e=>e.value),lowerSet:st.lowerSet,exactMap:st.exactMap,col:st.col,card:st.nextId});
     for(const a of [...(ALIASES[st.key]||[]),st.key,norm(st.label)])if(!aliases.has(a))aliases.set(a,st.key);
   }

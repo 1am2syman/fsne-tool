@@ -110,16 +110,16 @@ test('FSNECodec lazily decodes Python-packed STATUS, SERIES and DOH pairs bit-fo
 test('measure facets decode independently and preserve availability and reasons', () => {
   const cell={lm:10,o:4,n:2,r:6,rem:'Push',kl:{lm:1,o:.4,n:.2,r:.6}};
   const row={brand:'A',parent:'1',pdesc:'Item',town:'',mitigation:'Good stock',material:'M',m:[[cell],null]};
-  const canonical={SERIES:{labels:['Aug','Sep'],groups:['> 10M'],facets:[row],measure_version:2,measures:{
-    good_stock:{available:true,facets:[row]},exposure:{available:true,facets:[row]},
+  const canonical={SERIES:{labels:['Aug','Sep'],groups:['> 10M'],facets:[row],measure_version:4,measures:{
+    stock:{available:true,facets:[row]},exposure:{available:true,facets:[row]},
     lnd:{available:false,reason:'Missing saved columns',facets:[]},
   }}};
   const wire=pythonPack(canonical),series=wire.SERIES;
   codec.install(null,series);
   codec.install(null,series);
-  assert.ok(series.frows && series.measures.good_stock.frows && series.measures.exposure.frows && series.measures.lnd.frows);
-  assert.deepStrictEqual(series.measures.good_stock.facets,[row]);
-  assert.equal('frows' in series.measures.good_stock,false);
+  assert.ok(series.frows && series.measures.stock.frows && series.measures.exposure.frows && series.measures.lnd.frows);
+  assert.deepStrictEqual(series.measures.stock.facets,[row]);
+  assert.equal('frows' in series.measures.stock,false);
   assert.ok(series.frows && series.measures.exposure.frows && series.measures.lnd.frows);
   assert.deepStrictEqual(series.measures.lnd.facets,[]);
   assert.equal(series.measures.lnd.available,false);

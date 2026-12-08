@@ -22,7 +22,7 @@ from pathlib import Path
 
 from ui.payload_codec import _brand_risk_from_tree, pack_payload
 
-WIRE_VERSION = 4
+WIRE_VERSION = 5
 CODEC_VERSION = 4
 
 SLICE_TO_KEY: dict[str, str] = {
@@ -89,7 +89,7 @@ def build_overview(packed: dict) -> dict:
         ov_status["total_kl"] = _overview_tree_summary(status["total_kl"], n_months)
 
     ov_series: dict = {"_overview_only": True}
-    for key in ("labels", "dates", "opening_date", "start", "year", "groups"):
+    for key in ("labels", "dates", "opening_date", "start", "year", "groups", "categories"):
         if key in series:
             ov_series[key] = series[key]
     doh = series.get("doh")

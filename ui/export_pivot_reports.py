@@ -6,7 +6,7 @@ from collections.abc import Iterator, Sequence
 
 from ui.export_pivot import PivotSource, PivotValue, PivotWorkbook
 
-MOVE_MEASURES = {'exposure': 'Exposure', 'lnd': 'LND FC', 'good_stock': 'Good stock'}
+MOVE_MEASURES = {'exposure': 'Exposure', 'lnd': 'LND FC', 'stock': 'Total stock'}
 _UNITS = ('BDT', 'KL')
 _DIMENSIONS = ('Measure', 'Unit', 'Brand', 'Town', 'Parent')
 _DEFAULT_COHORT = 'Dashboard default'
@@ -48,8 +48,7 @@ def _movement_cells(facets, groups, n_periods, measure):
                 if cell is None:
                     continue
                 in_default = (
-                    measure == 'all' or (mitigation == 'good stock' if measure == 'good_stock' else
-                                         actionable and group.replace(' ', '') != '>10M')
+                    measure in ('all', 'stock') or (actionable and group.replace(' ', '') != '>10M')
                 )
                 cohort = _DEFAULT_COHORT if in_default else 'Other saved stock'
                 for unit, amounts in zip(_UNITS, (cell, cell.get('kl') or {}), strict=True):

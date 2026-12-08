@@ -271,7 +271,7 @@ class Group{
   constructor({container,rows,onChange,dimensions:defs=dimensions}){
     this.source=rows;this.onChange=onChange;this.states=new Map();this.state={};this.defs=defs;this.histories=new Map();this.previewing=false;
     this.container=container;container.classList.add('value-filters');
-    this.controls=defs.map(({key,label})=>new Dropdown({container,key,label,options:()=>catalog(this.source(),this.state,key),selection:()=>this.state[key]??null,apply:selected=>{this.state[key]=selected;this.changed()}}));
+    this.controls=defs.map(({key,label,options})=>new Dropdown({container,key,label,options:options?()=>options(this.state):()=>catalog(this.source(),this.state,key),selection:()=>this.state[key]??null,apply:selected=>{this.state[key]=selected;this.changed()}}));
     this.clear=element('button','btn ghost value-filters-reset','×');this.clear.type='button';this.clear.title='Clear filters';this.clear.setAttribute('aria-label','Clear filters');this.clear.hidden=true;
     this.clear.onclick=()=>{this.state={};this.states.set(this.scope,this.state);this.changed()};container.append(this.clear);
     // Single-scope reports never call use(), so their first change needs this baseline to be undoable.

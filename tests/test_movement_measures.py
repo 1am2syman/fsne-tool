@@ -10,6 +10,7 @@ import pytest
 
 from server.runs import Store
 from src.movement import read_raw_reports
+from src.stock_categories import CATEGORIES
 from tests.test_filter_data import running_server, snapshot
 from ui.filter_data import enrich_payload
 from ui.global_filter_data import project
@@ -61,16 +62,19 @@ def test_snapshot_membership_and_independent_saved_units():
     result = enrich_payload(original, [lm, cm], cm)
     assert original == before
     series = result['SERIES']
-    assert series['measure_version'] == 3
-    assert set(series['measures']) == {'good_stock', 'exposure', 'lnd'}
-    good = series['measures']['good_stock']
-    assert good['available']
-    assert good['facets'] == []
-    good = enrich_payload(original, [validated_good(lm), validated_good(cm)], cm)['SERIES']['measures']['good_stock']
-    assert {row['mitigation'] for row in good['facets']} == {'Good stock'}
-    enter, leave, stay = (selected(good, material) for material in ('1', '2', '3'))
-    assert (enter['lm'], enter['o'], enter['n'], enter['r']) == (0, 0, 100, 0)
-    assert (leave['lm'], leave['o'], leave['n'], leave['r']) == (80, 0, None, 80)
+    assert series['measure_version'] == 4
+    assert series['categories'] == CATEGORIES
+    assert set(series['measures']) == {'stock', 'exposure', 'lnd'}
+    # Conflicting Good-stock rows (positive exposure) classify as Classification conflict, never Good stock.
+    stock_conflict = series['measures']['stock']
+    assert stock_conflict['available']
+    assert {row['mitigation'] for row in stock_conflict['facets']} == {'Actionable', 'Classification conflict'}
+    validated = enrich_payload(original, [validated_good(lm), validated_good(cm)], cm)['SERIES']
+    stock = validated['measures']['stock']
+    assert {row['mitigation'] for row in stock['facets']} == {'Good stock', 'Actionable'}
+    enter, leave, stay = (selected(stock, material) for material in ('1', '2', '3'))
+    assert (enter['lm'], enter['o'], enter['n'], enter['r']) == (100, 100, None, 0)
+    assert (leave['lm'], leave['o'], leave['n'], leave['r']) == (80, 80, None, 0)
     assert (stay['lm'], stay['o'], stay['n'], stay['r']) == (60, 60, 30, 0)
     assert (stay['kl']['lm'], stay['kl']['o'], stay['kl']['n'], stay['kl']['r']) == (6, 3, None, 3)
     exposure = selected(series['measures']['exposure'], '1')
@@ -79,7 +83,7 @@ def test_snapshot_membership_and_independent_saved_units():
     assert (lnd['lm'], lnd['o'], lnd['r'], lnd['kl']['r']) == (40, 30, 10, 1)
     assert result['STATUS'] == original['STATUS'] and result['MEASURES'] == original['MEASURES']
     assert unpack_payload(pack_payload(result)) == result
-    assert json.loads(json.dumps(result, allow_nan=False))['SERIES']['measure_version'] == 3
+    assert json.loads(json.dumps(result, allow_nan=False))['SERIES']['measure_version'] == 4
 
 
 def test_partial_saved_units_report_missing_rows_without_discarding_known_values():
@@ -97,11 +101,11 @@ def test_missing_saved_columns_are_unavailable_not_zero():
     assert out['exposure']['available'] is False
     assert out['exposure']['facets'] == []
     assert 'exposure_kl' in out['exposure']['reason']
-    assert out['lnd']['available'] and out['good_stock']['available']
+    assert out['lnd']['available'] and out['stock']['available']
 
 
 @pytest.mark.parametrize('missing_snapshot', ['opening', 'closing', 'outside'])
-def test_good_stock_requires_saved_kl_in_active_window(missing_snapshot):
+def test_stock_measure_requires_saved_kl_in_active_window(missing_snapshot):
     column = 'total_closing_stock_kl'
     lm, cm, payload = facts()
     lm, cm = validated_good(lm), validated_good(cm)
@@ -112,15 +116,15 @@ def test_good_stock_requires_saved_kl_in_active_window(missing_snapshot):
                lm.drop(column) if missing_snapshot == 'opening' else lm,
                cm.drop(column) if missing_snapshot == 'closing' else cm]
     result = enrich_payload(payload, history, cm)
-    good = result['SERIES']['measures']['good_stock']
+    stock = result['SERIES']['measures']['stock']
     assert result['ACTIONPLANS'] == plan
     assert result['SERIES']['facets']  # Legacy root remains populated.
-    assert good['available'] is (missing_snapshot == 'outside')
+    assert stock['available'] is (missing_snapshot == 'outside')
     if missing_snapshot == 'outside':
-        assert selected(good, '3')['kl']['lm'] == 6
+        assert selected(stock, '3')['kl']['lm'] == 6
     else:
-        assert good['facets'] == []
-        assert good['reason'] == 'Missing saved columns: ' + column
+        assert stock['facets'] == []
+        assert stock['reason'] == 'Missing saved columns: ' + column
     assert result['SERIES']['measures']['exposure']['available']
     assert result['SERIES']['measures']['lnd']['available']
 
@@ -233,7 +237,9 @@ def test_old_valid_wire_upgrades_private_snapshots_once(tmp_path, missing):
         connection.close()
         assert read.call_count == 1
     upgraded = json.loads(path.read_text())
-    assert upgraded['SERIES']['measure_version'] == 3
+    assert upgraded['SERIES']['measure_version'] == 4
+    assert upgraded['SERIES']['categories'] == CATEGORIES
+    assert set(upgraded['SERIES']['measures']) == {'stock', 'exposure', 'lnd'}
     assert upgraded['SERIES']['measures']['lnd']['available'] is False
     assert missing in upgraded['SERIES']['measures']['lnd']['reason']
     page = upgraded['ACTIONPLANS']['rescue']
