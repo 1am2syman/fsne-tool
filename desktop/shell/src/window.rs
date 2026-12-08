@@ -10,7 +10,7 @@ use crate::config::{
     activate_message_name, exit_message_name, window_class_for_install, APP_PATH, PRODUCT_ID,
 };
 use crate::protocol::post_window_ready;
-use crate::splash::{paint_splash, pt_in_rect, SplashState};
+use crate::splash::{pt_in_rect, SplashRenderer, SplashState};
 use crate::tray::{
     TrayIcon, CMD_TRAY_FULLSCREEN, CMD_TRAY_OPEN, CMD_TRAY_OPEN_LOGS, CMD_TRAY_QUIT, WM_APP_TRAY,
 };
@@ -22,11 +22,13 @@ use crate::win_util::{
     append_log, current_process_created, register_window_message, shell_open_target, wide,
     OwnedIcon,
 };
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
+use std::time::{Duration, Instant};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CAPTION_COLOR};
+use windows::Win32::Graphics::Dwm::{DwmFlush, DwmSetWindowAttribute, DWMWA_CAPTION_COLOR};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, EndPaint, GetMonitorInfoW, InvalidateRect, MonitorFromWindow, UpdateWindow,
     MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT,
@@ -37,22 +39,71 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{VK_F11, VK_RETURN};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
     GetSystemMetrics, GetWindowLongPtrW, GetWindowLongW, GetWindowPlacement, IsIconic,
-    IsWindowVisible, LoadCursorW, LoadImageW, PostQuitMessage, RegisterClassExW, SendMessageW,
-    SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowLongW, SetWindowPlacement,
-    SetWindowPos, ShowWindow, TranslateMessage, KillTimer, CS_HREDRAW, CS_VREDRAW, GWL_EXSTYLE,
-    GWL_STYLE, GWLP_USERDATA, HICON, HWND_TOP, ICON_BIG, ICON_SMALL, IDC_ARROW, IMAGE_ICON,
-    LR_DEFAULTCOLOR, MSG, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_RESTORE,
-    SW_SHOW, SW_SHOWMAXIMIZED, WINDOWPLACEMENT, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE,
-    WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN,
-    WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT, WM_RBUTTONUP, WM_SIZE,
-    WM_SYSKEYDOWN, WM_TIMER, WNDCLASSEXW, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_STATICEDGE,
-    WS_EX_WINDOWEDGE, WS_MAXIMIZE, WS_OVERLAPPEDWINDOW, WS_POPUP,
+    IsWindowVisible, LoadCursorW, LoadImageW, PostMessageW, PostQuitMessage, RegisterClassExW,
+    SendMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowLongW,
+    SetWindowPlacement, SetWindowPos, ShowWindow, TranslateMessage, KillTimer, CS_HREDRAW,
+    CS_VREDRAW, GWL_EXSTYLE, GWL_STYLE, GWLP_USERDATA, HICON, HWND_TOP, ICON_BIG, ICON_SMALL,
+    IDC_ARROW, IMAGE_ICON, LR_DEFAULTCOLOR, MSG, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
+    SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED, WINDOWPLACEMENT, WINDOW_EX_STYLE, WINDOW_STYLE,
+    WM_APP, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
+    WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT, WM_RBUTTONUP,
+    WM_SIZE, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSEXW, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME,
+    WS_EX_STATICEDGE, WS_EX_WINDOWEDGE, WS_MAXIMIZE, WS_OVERLAPPEDWINDOW, WS_POPUP,
 };
 
 const REVEAL_FALLBACK_TIMER_ID: usize = 1;
-const SPLASH_ANIMATION_TIMER_ID: usize = 2;
-const SPLASH_FRAME_MS: u32 = 16;
+const WM_APP_SPLASH_TICK: u32 = WM_APP + 40;
+
+/// Lightweight DWM VSync pacer that wakes the main UI thread on every monitor vblank
+/// without blocking `GetMessageW` or suffering Win32 `WM_TIMER` 15.625ms quantization.
+/// Never touches Direct2D, GDI, or `SendMessageW`, eliminating cross-thread HWND deadlocks.
+struct SplashPacer {
+    stop: Arc<AtomicBool>,
+}
+
+impl SplashPacer {
+    fn start(hwnd: HWND, tick_pending: Arc<AtomicBool>) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let hwnd_raw = hwnd.0 as isize;
+        tick_pending.store(false, Ordering::Release);
+        let _ = thread::Builder::new()
+            .name("fsne-splash-vsync".to_string())
+            .spawn(move || {
+                while !stop_bg.load(Ordering::Acquire) {
+                    let t0 = Instant::now();
+                    let flushed = unsafe { DwmFlush().is_ok() };
+                    // Guard against headless/RDP environments where DwmFlush returns immediately.
+                    if !flushed || t0.elapsed() < Duration::from_millis(4) {
+                        thread::sleep(Duration::from_millis(16));
+                    }
+                    if stop_bg.load(Ordering::Acquire) {
+                        break;
+                    }
+                    // Coalesce so a momentarily busy UI thread never accumulates stale frame ticks.
+                    if !tick_pending.swap(true, Ordering::AcqRel) {
+                        let target = HWND(hwnd_raw as *mut core::ffi::c_void);
+                        unsafe {
+                            let _ = PostMessageW(
+                                Some(target),
+                                WM_APP_SPLASH_TICK,
+                                WPARAM(0),
+                                LPARAM(0),
+                            );
+                        }
+                    }
+                }
+            });
+        Self { stop }
+    }
+}
+
+impl Drop for SplashPacer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+    }
+}
 
 struct AppWindow {
     hwnd: HWND,
@@ -66,6 +117,9 @@ struct AppWindow {
     webview: WebViewHost,
     tray: Option<TrayIcon>,
     splash: SplashState,
+    splash_renderer: SplashRenderer,
+    splash_pacer: Option<SplashPacer>,
+    splash_tick_pending: Arc<AtomicBool>,
     pending_url: Option<String>,
     backend_ready: bool,
     navigated: bool,
@@ -81,15 +135,58 @@ struct AppWindow {
 }
 
 impl AppWindow {
+    fn sync_splash_pacer(&mut self) {
+        let should_animate = !self.webview_revealed
+            && !self.hidden_to_tray
+            && self.splash.error_text.is_none()
+            && !self.exiting;
+        if should_animate {
+            if self.splash_pacer.is_none() {
+                self.splash_pacer = Some(SplashPacer::start(
+                    self.hwnd,
+                    Arc::clone(&self.splash_tick_pending),
+                ));
+            }
+        } else {
+            self.splash_pacer = None;
+        }
+    }
+
+    fn paint_splash_direct(&mut self) {
+        if self.webview_revealed || self.hidden_to_tray {
+            return;
+        }
+        if unsafe { IsIconic(self.hwnd).as_bool() } {
+            return;
+        }
+        if self.splash_renderer.is_gpu_ready() {
+            if !self.splash_renderer.paint(
+                self.hwnd,
+                None,
+                &mut self.splash,
+                &self.paths.shell_log,
+            ) {
+                unsafe {
+                    let _ = InvalidateRect(Some(self.hwnd), None, false);
+                }
+            }
+        } else {
+            unsafe {
+                let _ = InvalidateRect(Some(self.hwnd), None, false);
+            }
+        }
+    }
+
     fn reveal_webview(&mut self) {
         if self.webview_revealed || !self.webview.is_ready() {
             return;
         }
         unsafe {
             let _ = KillTimer(Some(self.hwnd), REVEAL_FALLBACK_TIMER_ID);
-            let _ = KillTimer(Some(self.hwnd), SPLASH_ANIMATION_TIMER_ID);
         }
         self.webview_revealed = true;
+        self.sync_splash_pacer();
+        self.splash_renderer.release_target();
         self.webview.resize_to_client();
         if !self.hidden_to_tray {
             self.webview.set_visible(true);
@@ -126,6 +223,7 @@ impl AppWindow {
 
     fn hide_to_tray(&mut self) {
         self.hidden_to_tray = true;
+        self.sync_splash_pacer();
         self.webview.set_visible(false);
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
@@ -137,6 +235,7 @@ impl AppWindow {
 
     fn show_and_focus(&mut self) {
         self.hidden_to_tray = false;
+        self.sync_splash_pacer();
         unsafe {
             if !IsWindowVisible(self.hwnd).as_bool() {
                 let _ = ShowWindow(self.hwnd, SW_SHOW);
@@ -149,9 +248,7 @@ impl AppWindow {
             self.webview.resize_to_client();
             self.webview.set_visible(true);
         } else {
-            unsafe {
-                let _ = InvalidateRect(Some(self.hwnd), None, false);
-            }
+            self.paint_splash_direct();
         }
         if let Some(ref mut tray) = self.tray {
             tray.set_tooltip("FSNE");
@@ -222,9 +319,7 @@ impl AppWindow {
         }
         self.webview.resize_to_client();
         if !self.webview_revealed {
-            unsafe {
-                let _ = InvalidateRect(Some(self.hwnd), None, false);
-            }
+            self.paint_splash_direct();
         }
     }
 
@@ -236,9 +331,9 @@ impl AppWindow {
         self.pending_url = None;
         unsafe {
             let _ = KillTimer(Some(self.hwnd), REVEAL_FALLBACK_TIMER_ID);
-            let _ = SetTimer(Some(self.hwnd), SPLASH_ANIMATION_TIMER_ID, SPLASH_FRAME_MS, None);
-            let _ = InvalidateRect(Some(self.hwnd), None, false);
         }
+        self.sync_splash_pacer();
+        self.paint_splash_direct();
         if !self.webview.is_ready() {
             self.webview.start_init();
         }
@@ -257,9 +352,10 @@ impl AppWindow {
             return;
         }
         self.exiting = true;
+        self.sync_splash_pacer();
+        self.splash_renderer.release_target();
         unsafe {
             let _ = KillTimer(Some(self.hwnd), REVEAL_FALLBACK_TIMER_ID);
-            let _ = KillTimer(Some(self.hwnd), SPLASH_ANIMATION_TIMER_ID);
         }
         self.tray = None;
         self.webview.close();
@@ -277,9 +373,7 @@ impl AppWindow {
                 BackendEvent::Progress(text) => {
                     self.splash.status_text = text;
                     if !self.webview_revealed {
-                        unsafe {
-                            let _ = InvalidateRect(Some(self.hwnd), None, false);
-                        }
+                        self.paint_splash_direct();
                     }
                 }
                 BackendEvent::BootListening(url) => {
@@ -300,16 +394,14 @@ impl AppWindow {
                     self.splash.set_error(message);
                     self.webview_revealed = false;
                     self.webview.set_visible(false);
+                    self.sync_splash_pacer();
                     unsafe {
                         let _ = KillTimer(Some(self.hwnd), REVEAL_FALLBACK_TIMER_ID);
-                        let _ = KillTimer(Some(self.hwnd), SPLASH_ANIMATION_TIMER_ID);
                     }
                     if self.hidden_to_tray {
                         self.show_and_focus();
                     }
-                    unsafe {
-                        let _ = InvalidateRect(Some(self.hwnd), None, false);
-                    }
+                    self.paint_splash_direct();
                 }
                 BackendEvent::BackendExited => {
                     self.begin_exit();
@@ -429,6 +521,9 @@ pub fn run_main_window(paths: RuntimePaths) -> Result<i32, String> {
         webview: WebViewHost::new(hwnd, paths.port, paths.webview_udf.clone()),
         tray,
         splash: SplashState::new(),
+        splash_renderer: SplashRenderer::new(),
+        splash_pacer: None,
+        splash_tick_pending: Arc::new(AtomicBool::new(false)),
         pending_url: None,
         backend_ready: false,
         navigated: false,
@@ -456,14 +551,13 @@ pub fn run_main_window(paths: RuntimePaths) -> Result<i32, String> {
         let _ = ShowWindow(hwnd, SW_SHOWMAXIMIZED);
         let _ = UpdateWindow(hwnd);
         let _ = SetForegroundWindow(hwnd);
-        // 60 fps repaint while the native splash is on screen; killed once WebView2 is revealed.
-        let _ = SetTimer(Some(hwnd), SPLASH_ANIMATION_TIMER_ID, SPLASH_FRAME_MS, None);
     }
 
-    // Start WebView2 init and Python backend monitor in parallel (never blocking Frame 1).
+    // Start VSync splash pacer, WebView2 init, and Python backend monitor in parallel.
     ensure_shortcuts_background(&paths);
     unsafe {
         let app = &mut *state_ptr;
+        app.sync_splash_pacer();
         app.webview.start_init();
         app.monitor = Some(BackendMonitor::start(
             paths,
@@ -520,7 +614,12 @@ unsafe extern "system" fn wnd_proc(
             let mut ps = PAINTSTRUCT::default();
             let hdc = BeginPaint(hwnd, &mut ps);
             if !app.webview_revealed {
-                paint_splash(hwnd, hdc, &mut app.splash);
+                app.splash_renderer.paint(
+                    hwnd,
+                    Some(hdc),
+                    &mut app.splash,
+                    &app.paths.shell_log,
+                );
             }
             let _ = EndPaint(hwnd, &ps);
             LRESULT(0)
@@ -529,7 +628,7 @@ unsafe extern "system" fn wnd_proc(
         WM_SIZE => {
             app.webview.resize_to_client();
             if !app.webview_revealed {
-                let _ = InvalidateRect(Some(hwnd), None, false);
+                app.paint_splash_direct();
             }
             LRESULT(0)
         }
@@ -548,7 +647,7 @@ unsafe extern "system" fn wnd_proc(
             }
             app.webview.resize_to_client();
             if !app.webview_revealed {
-                let _ = InvalidateRect(Some(hwnd), None, false);
+                app.paint_splash_direct();
             }
             LRESULT(0)
         }
@@ -575,7 +674,7 @@ unsafe extern "system" fn wnd_proc(
                 if hr != app.splash.hover_retry || hl != app.splash.hover_log {
                     app.splash.hover_retry = hr;
                     app.splash.hover_log = hl;
-                    let _ = InvalidateRect(Some(hwnd), None, false);
+                    app.paint_splash_direct();
                 }
             }
             LRESULT(0)
@@ -598,13 +697,12 @@ unsafe extern "system" fn wnd_proc(
         WM_TIMER => {
             if wparam.0 == REVEAL_FALLBACK_TIMER_ID {
                 app.reveal_webview();
-            } else if wparam.0 == SPLASH_ANIMATION_TIMER_ID {
-                if app.webview_revealed {
-                    let _ = KillTimer(Some(hwnd), SPLASH_ANIMATION_TIMER_ID);
-                } else {
-                    let _ = InvalidateRect(Some(hwnd), None, false);
-                }
             }
+            LRESULT(0)
+        }
+        WM_APP_SPLASH_TICK => {
+            app.splash_tick_pending.store(false, Ordering::Release);
+            app.paint_splash_direct();
             LRESULT(0)
         }
         WM_APP_BACKEND_EVENT => {
@@ -635,9 +733,9 @@ unsafe extern "system" fn wnd_proc(
                 append_log(&app.paths.shell_log, &format!("WebView2 error: {err}"));
                 app.splash.set_error(err);
                 app.webview_revealed = false;
+                app.sync_splash_pacer();
                 let _ = KillTimer(Some(hwnd), REVEAL_FALLBACK_TIMER_ID);
-                let _ = KillTimer(Some(hwnd), SPLASH_ANIMATION_TIMER_ID);
-                let _ = InvalidateRect(Some(hwnd), None, false);
+                app.paint_splash_direct();
             }
             LRESULT(0)
         }
@@ -651,8 +749,8 @@ unsafe extern "system" fn wnd_proc(
                 app.webview.close();
                 app.navigated = false;
                 app.webview_revealed = false;
-                let _ = SetTimer(Some(hwnd), SPLASH_ANIMATION_TIMER_ID, SPLASH_FRAME_MS, None);
-                let _ = InvalidateRect(Some(hwnd), None, false);
+                app.sync_splash_pacer();
+                app.paint_splash_direct();
                 app.webview.start_init();
             } else {
                 app.webview.reload();
@@ -710,7 +808,8 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_DESTROY => {
             let _ = KillTimer(Some(hwnd), REVEAL_FALLBACK_TIMER_ID);
-            let _ = KillTimer(Some(hwnd), SPLASH_ANIMATION_TIMER_ID);
+            app.splash_pacer = None;
+            app.splash_renderer.release_target();
             app.tray = None;
             app.webview.close();
             if let Some(mut mon) = app.monitor.take() {
