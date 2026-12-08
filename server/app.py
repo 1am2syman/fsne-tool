@@ -990,16 +990,12 @@ def make_handler(store: Store, *, diagnostics: Diagnostics | None = None,
 
             rules = storage.load_global_filters()
             meta: dict | None = None
-            plan_notes_map: dict | None = None
             if run_id is not None:
                 meta, cache_dir = self._ensure_run_wire(run_id, rules)
                 if cache_dir is None:
                     return self._error(404, "Results data not found")
                 run_dir = store.path(run_id)
                 parquet_path = run_dir / "output/inferred_report.parquet"
-                from . import plan_notes
-
-                plan_notes_map = plan_notes.read(run_dir)
             else:
                 cache_dir = self._ensure_sample_wire(rules)
                 if cache_dir is None:
@@ -1020,7 +1016,6 @@ def make_handler(store: Store, *, diagnostics: Diagnostics | None = None,
                 batch_frame=batch_frame,
                 meta=meta,
                 global_filters=rules,
-                plan_notes=plan_notes_map,
             )
             filename = export_filename(meta, payload)
             return self._send(

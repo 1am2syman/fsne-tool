@@ -189,13 +189,17 @@ def _sample_payload() -> dict:
 
 def _assert_report_sheets(case, workbook):
     case.assertEqual(tuple(sheet.title for sheet in workbook if sheet.sheet_state == 'visible'), SHEET_NAMES)
-    for omitted in ('inventory-evolution', 'transfer-candidates', 'sales-push'):
+    for omitted in ('inventory-evolution', 'transfer-candidates', 'sales-push', 'rescue', 'rebalance', 'loading-watch'):
         case.assertNotIn(omitted, workbook.sheetnames)
 
 
-def _pivot(sheet: Any):
+def _pivots(sheet: Any) -> list[Any]:
     # The openpyxl stubs omit the collection used by its PivotTable reader.
-    pivot, = sheet._pivots
+    return list(sheet._pivots)
+
+
+def _pivot(sheet: Any):
+    pivot, = _pivots(sheet)
     return pivot
 
 
@@ -203,6 +207,40 @@ def _pivot_rows(sheet):
     pivot = _pivot(sheet)
     headers, *rows = [[cell.value for cell in row] for row in sheet[pivot.location.ref]]
     return {row[0]: dict(zip(headers[1:], row[1:], strict=True)) for row in rows}
+
+
+def _cache_records(raw: bytes, cache_id: int) -> list[dict[str, Any]]:
+    import zipfile
+
+    from openpyxl.xml import functions as ET
+
+    with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+        defn = ET.fromstring(zf.read(f'xl/pivotCache/pivotCacheDefinition{cache_id}.xml'))
+        recs = ET.fromstring(zf.read(f'xl/pivotCache/pivotCacheRecords{cache_id}.xml'))
+    ns = '{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
+    fields = []
+    shared: list[list[str] | None] = []
+    for cf in defn.find(f'{ns}cacheFields') or ():
+        if cf.attrib.get('databaseField') == '0':
+            continue
+        fields.append(cf.attrib['name'])
+        si = cf.find(f'{ns}sharedItems')
+        items = [el.attrib['v'] for el in (si or ()) if el.tag == f'{ns}s']
+        shared.append(items if items else None)
+    out = []
+    for r in recs:
+        row: dict[str, Any] = {}
+        for i, el in enumerate(r):
+            tag = el.tag.rsplit('}', 1)[-1]
+            if tag == 'x':
+                row[fields[i]] = shared[i][int(el.attrib['v'])]  # type: ignore[index]
+            elif tag == 'n':
+                v = float(el.attrib['v'])
+                row[fields[i]] = int(v) if v.is_integer() else v
+            else:
+                row[fields[i]] = None
+        out.append(row)
+    return out
 
 
 class GlobalExportWorkbookTests(unittest.TestCase):
@@ -219,25 +257,14 @@ class GlobalExportWorkbookTests(unittest.TestCase):
             "total_closing_stock_kl": [0.9, 1.2],
             "exposure_bdt_%": [0.75, 0.25],
         })
-        plan_notes = {
-            json.dumps(["rescue", "brand", "BrandA", None, None]): {
-                "page": "rescue", "scope": "brand", "brand": "BrandA", "material": None, "town": None,
-                "categories": ["Sales push"], "remarks": "brand note",
-            },
-            json.dumps(["rescue", "town", "BrandA", "1001", "Dhaka"]): {
-                "page": "rescue", "scope": "town", "brand": "BrandA", "material": "1001", "town": "Dhaka",
-                "categories": ["Stock rotation"], "remarks": "town note",
-            },
-        }
         meta = {"id": "RUN-0001", "label": "Aug close", "report_date": "2026-08-31", "plan_state": "plan_uploaded", "plan_upload": {"filename": "p.xlsx"}}
 
-        payload['SERIES']['measures']['exposure']['missing_rows'] = {'bdt': 0, 'kl': 2}
+        payload['SERIES']['measures']['exposure']['missing_rows'] = {'bdt': 5, 'kl': 2}
         raw = build_workbook(
             payload,
             batch_frame=batch_frame,
             meta=meta,
             global_filters={"town": {"mode": "exclude", "values": ["Barisal"]}},
-            plan_notes=plan_notes,
         )
         book = openpyxl.load_workbook(io.BytesIO(raw), data_only=True)
         _assert_report_sheets(self, book)
@@ -247,6 +274,7 @@ class GlobalExportWorkbookTests(unittest.TestCase):
         ov_values = list(ov.iter_rows(values_only=True))
         self.assertEqual(ov_values[1][1], "RUN-0001 · Aug close")
         self.assertEqual(ov_values[4][1], "Exclude Barisal")
+        self.assertTrue(any(r[0] == "Exposure (BDT)" and "5 rows missing" in str(r[1]) for r in ov_values))
         self.assertTrue(any(r[0] == "Aug 2026" and r[1] == 485.0 for r in ov_values))
 
         # total-batch-wise uses full parquet sorted by stock_bdt descending with real dates
@@ -255,36 +283,41 @@ class GlobalExportWorkbookTests(unittest.TestCase):
         self.assertEqual(bw[1][1], "sylhet2002B2")
         self.assertEqual(bw[1][0], dt.datetime(2026, 8, 30, 0, 0))
 
-        for name, expected_rows, expected_measure in [
-            ('total-stock-movement', ['Brand', 'Parent', 'Town'], 'Exposure'),
-            ('town-status', ['Town', 'Brand', 'Parent'], 'Stock'),
-            ('brand-status', ['Brand', 'Town', 'Parent'], 'Stock'),
+        self.assertEqual(tuple(book.sheetnames), SHEET_NAMES)
+        for name, expected_rows, expected_pages, expected_first in [
+            ('total-stock-movement', ['Brand', 'Parent'], ['Measure', 'Unit', 'Cohort'], 'Exposure'),
+            ('town-status', ['Town', 'Brand', 'Parent'], ['Measure', 'Unit'], 'Stock'),
+            ('brand-status', ['Brand', 'Town', 'Parent'], ['Measure', 'Unit'], 'Stock'),
+            ('not-actionables', ['Brand', 'Parent', 'Town', 'Batch'], ['Month', 'Unit', 'RSL', 'Action-plan remarks'], 'Aug 2026'),
         ]:
             sheet = book[name]
             pivot = _pivot(sheet)
             fields = pivot.cache.cacheFields
             self.assertEqual([fields[f.x].name for f in pivot.rowFields], expected_rows)
-            self.assertEqual([fields[f.fld].name for f in pivot.pageFields][:2], ['Measure', 'Unit'])
-            measure = pivot.pageFields[0]
-            cache_index = pivot.pivotFields[measure.fld].items[measure.item].x
-            self.assertEqual(fields[measure.fld].sharedItems._fields[cache_index].v, expected_measure)
+            self.assertEqual([fields[f.fld].name for f in pivot.pageFields], expected_pages)
+            first_page = pivot.pageFields[0]
+            cache_index = pivot.pivotFields[first_page.fld].items[first_page.item].x
+            self.assertEqual(fields[first_page.fld].sharedItems._fields[cache_index].v, expected_first)
             self.assertFalse(pivot.pivotFields[pivot.rowFields[0].x].items[0].sd)
-            self.assertEqual(book[pivot.cache.cacheSource.worksheetSource.sheet].sheet_state, 'hidden')
+            self.assertTrue(pivot.cache.saveData)
 
+        # Missing saved values in the window never blank movement comparisons or breakdown figures.
         mv = book['total-stock-movement']
         total = _pivot_rows(mv)['Grand Total']
         self.assertEqual(total['Jul opening'], 100)
         self.assertEqual(total['Net reduction'], 40)
+        self.assertEqual(total['Carried over'], 60)
+        self.assertEqual(total['Increase'], 20)
         self.assertEqual(total['Aug closing'], 80)
         self.assertAlmostEqual(total['Net change %'], -0.2)
         self.assertAlmostEqual(total['Avg reduction %'], 0.4)
-        source = book['_Movement data']
-        headers, *records = source.values
-        self.assertEqual({str(row[0]) for row in records}, {'Exposure', 'LND FC', 'Total stock'})
-        kl = dict(zip(headers, next(row for row in records if row[:2] == ('Exposure', 'KL')), strict=True))
-        self.assertEqual(kl['Missing saved values'], 1)
+        mv_records = _cache_records(raw, _pivot(mv).cacheId)
+        self.assertNotIn('Missing saved values', mv_records[0])
+        self.assertEqual({r['Measure'] for r in mv_records}, {'Exposure', 'LND FC', 'Total stock'})
+        kl = next(r for r in mv_records if r['Measure'] == 'Exposure' and r['Unit'] == 'KL')
         self.assertEqual(kl['Latest closing'], 0.8)
-        self.assertIsNone(kl['Carried amount'])
+        self.assertEqual(kl['Carried amount'], 0.6)
+        self.assertEqual(kl['Increased amount'], 0.2)
 
         ts, bs = (_pivot_rows(book[name]) for name in ('town-status', 'brand-status'))
         self.assertEqual(list(ts), ['Dhaka', 'Sylhet', 'Grand Total'])
@@ -297,26 +330,113 @@ class GlobalExportWorkbookTests(unittest.TestCase):
         self.assertEqual(ts['Grand Total'], bs['Grand Total'])
         self.assertEqual(_pivot(book['town-status']).cacheId, _pivot(book['brand-status']).cacheId)
 
-        # not-actionables includes report_date + month_label + row values
-        na = list(book["not-actionables"].iter_rows(values_only=True))
-        self.assertEqual(len(na), 2)
-        self.assertEqual(na[1][1], "Aug 2026")
-        self.assertEqual(na[1][2], "sylhet2002B2")
+        # not-actionables is a PivotTable matching the app hierarchy, filters and totals.
+        na_sheet = book['not-actionables']
+        na_pivot = _pivot(na_sheet)
+        self.assertIsNone(na_pivot.pageFields[2].item)  # RSL defaults to (All)
+        self.assertIsNone(na_pivot.pageFields[3].item)  # Action-plan remarks defaults to (All)
+        self.assertEqual(na_sheet['B5'].value, '(All)')
+        self.assertEqual(na_sheet['B6'].value, '(All)')
+        na_rows = _pivot_rows(na_sheet)
+        self.assertEqual(list(na_rows), ['BrandB', 'Grand Total'])
+        self.assertEqual(na_rows['BrandB']['Stock'], 20.0)
+        self.assertEqual(na_rows['BrandB']['Batches'], 1)
+        self.assertEqual(na_rows['Grand Total']['Stock'], 20.0)
+        self.assertEqual(na_rows['Grand Total']['Batches'], 1)
+        na_records = _cache_records(raw, na_pivot.cacheId)
+        na_kl = next(r for r in na_records if r['Unit'] == 'KL')
+        self.assertEqual(na_kl['Month'], 'Aug 2026')
+        self.assertEqual(na_kl['RSL'], '3M - 6M')
+        self.assertEqual(na_kl['Action-plan remarks'], 'Hold')
+        self.assertIn('B2', na_kl['Batch'])
+        self.assertIn('SKU 2002', na_kl['Batch'])
+        self.assertEqual(na_kl['Stock'], 0.2)
+        self.assertEqual(na_kl['Batches'], 1)
 
-        # rescue applies nearest-scope draft note (town > brand) only to uncovered batches & includes accepted plan
-        rc = list(book["rescue"].iter_rows(values_only=True))
-        hdr = rc[0]
-        b1 = next(r for r in rc[1:] if r[1] == "dhaka1001B1")
-        b3 = next(r for r in rc[1:] if r[1] == "dhaka1001B3")
-        self.assertEqual(b1[hdr.index("action_plan")], "Sales push")
-        self.assertEqual(b1[hdr.index("new_plan_scope")], "town")
-        self.assertIn('town note', str(b1[hdr.index('new_action_plan')]))
-        self.assertIsNone(b3[hdr.index("new_plan_scope")])  # already had LM plan
+    def test_movement_keeps_all_period_comparisons_when_missing_rows_exist(self):
+        payload = _sample_payload()
+        m1 = {"lm": 200.0, "o": 150.0, "n": 10.0, "r": 50.0, "rem": None,
+              "kl": {"lm": 2.0, "o": 1.5, "n": 0.1, "r": 0.5}}
+        m2 = {"lm": 160.0, "o": 100.0, "n": 20.0, "r": 60.0, "rem": None,
+              "kl": {"lm": 1.6, "o": 1.0, "n": 0.2, "r": 0.6}}
+        payload['SERIES'].update({
+            'labels': ['Jul', 'Aug'],
+            'dates': ['2026-07-31', '2026-08-31'],
+            'opening_date': '2026-06-30',
+            'start': 'Jun',
+        })
+        payload['SERIES']['measures']['exposure'] = {
+            'available': True,
+            'missing_rows': {'bdt': 1935, 'kl': 0},
+            'facets': [{
+                'brand': 'BrandA', 'parent': '101', 'mitigation': 'Actionable',
+                'pdesc': 'Parent 101', 'town': 'Dhaka', 'material': '1001',
+                'm': [[None, m1, None, None], [None, m2, None, None]],
+            }],
+        }
+        book = openpyxl.load_workbook(io.BytesIO(build_workbook(payload)), data_only=True)
+        mv = book['total-stock-movement']
+        rows = _pivot_rows(mv)
+        brand = rows['BrandA']
+        self.assertAlmostEqual(brand['Jul net change %'], -0.2)
+        self.assertEqual(brand['Jul opening'], 160.0)
+        self.assertEqual(brand['Net reduction'], 60.0)
+        self.assertEqual(brand['Carried over'], 100.0)
+        self.assertEqual(brand['Increase'], 20.0)
+        self.assertEqual(brand['Aug closing'], 120.0)
+        self.assertAlmostEqual(brand['Net change %'], -0.25)
+        self.assertEqual(brand['Jun opening'], 200.0)
+        self.assertAlmostEqual(brand['Avg reduction %'], 110.0 / 360.0)
+        formulas = [f.formula for f in _pivot(mv).cache.cacheFields if f.formula]
+        self.assertTrue(formulas)
+        self.assertFalse(any('Missing saved values' in f for f in formulas))
 
-        # loading-watch includes rotation_req columns
-        lw = list(book["loading-watch"].iter_rows(values_only=True))
-        self.assertIn("rotation_req_kl", lw[0])
-        self.assertIn("rotation_req_bdt", lw[0])
+    def test_not_actionables_pivot_handles_empty_latest_month_and_empty_cohort(self):
+        payload = _sample_payload()
+        payload['NOTACTIONABLES']['months'] = [
+            {"date": "2026-07-31", "label": "Jul 2026", "rows": [
+                ["dhaka1001B1", "BrandA", "101", "Parent 101", "1001", "SKU 1001", "Dhaka", "B1", "< 3M", 40, 50.0, 0.5, "Not actionable", None],
+            ]},
+            {"date": "2026-08-31", "label": "Aug 2026", "rows": []},
+        ]
+        raw_na = build_workbook(payload)
+        book = openpyxl.load_workbook(io.BytesIO(raw_na), data_only=True)
+        na_sheet = book['not-actionables']
+        self.assertEqual(na_sheet['A1'].value, 'Not actionables · Jul 2026')
+        self.assertEqual(na_sheet['B3'].value, 'Jul 2026')
+        self.assertEqual(_pivot_rows(na_sheet)['BrandA']['Stock'], 50.0)
+        na_records = _cache_records(raw_na, _pivot(na_sheet).cacheId)
+        self.assertEqual(na_records[0]['Action-plan remarks'], 'No remarks')
+
+        payload['NOTACTIONABLES']['months'] = [{"date": "2026-08-31", "label": "Aug 2026", "rows": []}]
+        empty_book = openpyxl.load_workbook(io.BytesIO(build_workbook(payload)), data_only=True)
+        empty_na = empty_book['not-actionables']
+        self.assertEqual(len(_pivots(empty_na)), 0)
+        self.assertIn('Not actionable', empty_na['A2'].value)
+
+    def test_packed_wire_cache_matches_canonical_workbook(self):
+        from ui.export_xlsx import load_payload_from_cache
+        from ui.wire_cache import write_wire_cache
+
+        payload = _sample_payload()
+        payload['STATUS']['facets'][0]['coverage'] = {'bdt': {'missing': 0}}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            marker = root / 'data.json'
+            marker.write_text('{}', encoding='utf-8')
+            cache_dir = write_wire_cache(payload, marker, root / 'wire')
+            packed = load_payload_from_cache(cache_dir)
+            self.assertEqual(packed['STATUS'].get('_v'), 2)
+            self.assertNotIn('facet_coverage', packed['STATUS'])
+            self.assertEqual(packed['SERIES']['measures']['exposure'].get('_v'), 2)
+            canonical_book = openpyxl.load_workbook(io.BytesIO(build_workbook(payload)), data_only=True)
+            packed_book = openpyxl.load_workbook(io.BytesIO(build_workbook(packed)), data_only=True)
+            for name in ('total-stock-movement', 'town-status', 'brand-status', 'not-actionables'):
+                self.assertEqual(_pivot_rows(packed_book[name]), _pivot_rows(canonical_book[name]))
+            self.assertEqual(
+                list(packed_book['Overview'].iter_rows(values_only=True)),
+                list(canonical_book['Overview'].iter_rows(values_only=True)),
+            )
 
     def test_export_filename_sanitizes_run_and_sample(self):
         self.assertEqual(export_filename({"id": "RUN-0007", "report_date": "2026-08-31"}, {}), "fsne-reports-RUN-0007-2026-08-31.xlsx")
@@ -401,7 +521,7 @@ class GlobalExportHttpTests(unittest.TestCase):
 
         ov = list(book["Overview"].iter_rows(values_only=True))
         self.assertEqual(ov[4][1], "Only Dhaka")
-        self.assertTrue(any(r[0] == 'Plan outcome availability' and 'unavailable' in str(r[1]) for r in ov))
+        self.assertEqual(len(_pivots(book['not-actionables'])), 0)  # Sylhet filtered out by Only Dhaka
 
     def test_unready_run_export_returns_400_and_template_embeds_controls(self):
         draft = self.store.create("Draft run")

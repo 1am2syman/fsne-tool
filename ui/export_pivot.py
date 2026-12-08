@@ -1,10 +1,12 @@
-"""Write compact Excel PivotTables into the workbook produced by XlsxWriter."""
+"""Write compact standalone Excel PivotTables into the workbook produced by XlsxWriter."""
 
 from __future__ import annotations
 
 import io
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import PurePosixPath
+from xml.sax.saxutils import escape
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from openpyxl.xml import functions as ET
@@ -15,6 +17,21 @@ _REL_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
 _PACKAGE_NS = 'http://schemas.openxmlformats.org/package/2006/relationships'
 _CONTENT_NS = 'http://schemas.openxmlformats.org/package/2006/content-types'
 _MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.'
+_ATTR_ESCAPE = {'"': '&quot;'}
+
+
+def _xml_attr(text: str) -> str:
+    return escape(text, _ATTR_ESCAPE)
+
+
+def _num_str(value: float) -> str:
+    if value == 0:
+        return '0'
+    if isinstance(value, int):
+        return str(value)
+    if value.is_integer() and abs(value) < 1e15:
+        return str(int(value))
+    return repr(value)
 
 
 @dataclass(frozen=True)
@@ -26,8 +43,8 @@ class PivotValue:
     number_format: str = '#,##0.00#'
     divisor: str | None = None
     multiplier: int = 1
-    unavailable_when: str | None = None
     infinity_when_zero: bool = False
+    sum_fields: tuple[str, ...] = ()
 
     @property
     def field(self) -> str:
@@ -35,20 +52,20 @@ class PivotValue:
 
     @property
     def formula(self) -> str | None:
-        result = f"'{self.source}'"
-        if self.divisor:
-            result = f"{self.multiplier}*{result}/'{self.divisor}'"
-            if self.infinity_when_zero:
-                result = f"IF('{self.divisor}'=0,-1,{result})"
-        if self.unavailable_when:
-            result = f"IF('{self.unavailable_when}'>0,0/0,{result})"
+        if self.sum_fields:
+            return '+'.join(f"'{name}'" for name in self.sum_fields)
+        if not self.divisor:
+            return None
+        numerator = f"{self.multiplier}*'{self.source}'" if self.multiplier != 1 else f"'{self.source}'"
+        result = f"{numerator}/'{self.divisor}'"
         if self.infinity_when_zero:
-            result = f"IF('{self.source}'=0,0/0,{result})"
-        return result if self.divisor or self.unavailable_when else None
+            return f"IF('{self.source}'=0,0/0,IF('{self.divisor}'=0,-1,{result}))"
+        return result
 
     def display(self, totals: dict[str, float]) -> float | str:
-        if self.unavailable_when and totals.get(self.unavailable_when, 0) > 0:
-            return '—'
+        if self.sum_fields:
+            present = [totals[name] for name in self.sum_fields if name in totals]
+            return sum(present) if present else '—'
         amount = totals.get(self.source, 0)
         if not self.divisor:
             return amount if self.source in totals else '—'
@@ -60,14 +77,13 @@ class PivotValue:
 
 @dataclass(eq=False)
 class PivotSource:
+    """Tabular pivot source stored as compact column headers + positional row tuples."""
+
     name: str
     dimensions: tuple[str, ...]
-    rows: list[dict[str, str | float | None]]
+    headers: tuple[str, ...]
+    rows: list[tuple[str | float | int | None, ...]]
     values: list[PivotValue]
-
-    @property
-    def headers(self) -> tuple[str, ...]:
-        return tuple(self.rows[0])
 
     @property
     def fields(self) -> tuple[str, ...]:
@@ -80,13 +96,13 @@ class _Layout:
     name: str
     source: PivotSource
     hierarchy: tuple[str, ...]
-    selected: dict[str, str]
+    selected: dict[str, str | None]
     header_row: int
     labels: list[str]
 
 
 class PivotWorkbook:
-    """Render the initial view, then attach the native pivot parts after XlsxWriter closes."""
+    """Render the initial view, then attach standalone pivot parts after XlsxWriter closes."""
 
     def __init__(self, book, formats):
         self.book = book
@@ -94,31 +110,57 @@ class PivotWorkbook:
         self.number_formats = {}
         self.layouts: list[_Layout] = []
 
-    def add_sheet(self, name, source, hierarchy, selected, *, heading, sort_by):
+    def add_sheet(
+        self,
+        name: str,
+        source: PivotSource,
+        hierarchy: tuple[str, ...],
+        selected: dict[str, str | None],
+        *,
+        heading: str,
+        sort_by: str | Sequence[str],
+        empty_note: str = 'No saved data matches the exported scope.',
+    ) -> None:
         sheet = self.book.add_worksheet(name)
         sheet.set_column(0, 0, 32)
         sheet.write_string(0, 0, heading, self.formats['section'])
         if not source.rows:
-            sheet.write_string(1, 0, 'No saved data matches the exported scope.')
+            sheet.write_string(1, 0, empty_note)
             return
 
         for i, (field, selection) in enumerate(selected.items(), start=2):
             sheet.write_string(i, 0, field, self.formats['meta_key'])
-            sheet.write_string(i, 1, selection, self.formats['meta_val'])
+            sheet.write_string(i, 1, '(All)' if selection is None else selection, self.formats['meta_val'])
+
+        col_idx = {field: i for i, field in enumerate(source.headers)}
+        filter_checks = tuple((col_idx[field], selection) for field, selection in selected.items() if selection is not None)
+        top_idx = col_idx[hierarchy[0]]
+        n_dims = len(source.dimensions)
+        numeric_cols = tuple((i, source.headers[i]) for i in range(n_dims, len(source.headers)))
 
         totals: dict[str, float] = {}
         groups: dict[str, dict[str, float]] = {}
-        numeric_fields = tuple(field for field in source.headers if field not in source.dimensions)
         for record in source.rows:
-            if any(record[field] != selection for field, selection in selected.items()):
+            matched = True
+            for fi, expected in filter_checks:
+                if record[fi] != expected:
+                    matched = False
+                    break
+            if not matched:
                 continue
-            group = groups.setdefault(record[hierarchy[0]], {})
-            for field in numeric_fields:
-                amount = record[field]
+            top_val = str(record[top_idx])
+            group = groups.get(top_val)
+            if group is None:
+                group = {}
+                groups[top_val] = group
+            for ci, field in numeric_cols:
+                amount = record[ci]
                 if amount is not None:
-                    group[field] = group.get(field, 0) + amount
-                    totals[field] = totals.get(field, 0) + amount
-        labels = sorted(groups, key=lambda label: (-groups[label].get(sort_by, 0), label))
+                    group[field] = group.get(field, 0.0) + amount  # type: ignore[operator]
+                    totals[field] = totals.get(field, 0.0) + amount  # type: ignore[operator]
+
+        sort_fields = (sort_by,) if isinstance(sort_by, str) else tuple(sort_by)
+        labels = sorted(groups, key=lambda label: (-sum(groups[label].get(f, 0.0) for f in sort_fields), label))
 
         header_row = len(selected) + 3
         sheet.freeze_panes(header_row + 1, 1)
@@ -143,51 +185,51 @@ class PivotWorkbook:
                     sheet.write_number(row, col, result, self.number_formats[value.number_format])
         self.layouts.append(_Layout(sheet.index + 1, name, source, hierarchy, selected, header_row, labels))
 
-    def write_sources(self) -> None:
-        for source in dict.fromkeys(layout.source for layout in self.layouts):
-            sheet = self.book.add_worksheet(source.name)
-            sheet.hide()
-            for col, field in enumerate(source.headers):
-                sheet.write_string(0, col, field)
-            n_dimensions = len(source.dimensions)
-            for row, record in enumerate(source.rows, start=1):
-                cells = tuple(record.values())
-                for col, label in enumerate(cells[:n_dimensions]):
-                    sheet.write_string(row, col, label)
-                sheet.write_row(row, n_dimensions, cells[n_dimensions:])
-
-    def attach(self, stream: io.BytesIO) -> bytes:
-        if not self.layouts:
+    def attach(
+        self,
+        stream: io.BytesIO,
+        *,
+        patches: dict[str, Callable[[bytes], bytes]] | None = None,
+        compresslevel: int = 6,
+    ) -> bytes:
+        if not self.layouts and not patches:
             return stream.getvalue()
         result = io.BytesIO()
-        with ZipFile(stream) as original, ZipFile(result, 'w', ZIP_DEFLATED) as output:
+        patch_map = patches or {}
+        with ZipFile(stream) as original, ZipFile(result, 'w', ZIP_DEFLATED, compresslevel=compresslevel) as output:
             content_types = ET.fromstring(original.read('[Content_Types].xml'))
             workbook = ET.fromstring(original.read('xl/workbook.xml'))
             relations = ET.fromstring(original.read('xl/_rels/workbook.xml.rels'))
-            caches = ET.SubElement(workbook, f'{{{_SHEET_NS}}}pivotCaches')
-            sources = {}
-            for layout in self.layouts:
-                source = layout.source
-                if source not in sources:
-                    cache_id = len(sources) + 1
-                    shared = _write_cache(output, content_types, cache_id, source)
-                    sources[source] = (cache_id, shared)
-                    rel_id = f'rId{len(relations) + 1}'
-                    _relationship(relations, rel_id, 'pivotCacheDefinition', f'pivotCache/pivotCacheDefinition{cache_id}.xml')
-                    ET.SubElement(caches, f'{{{_SHEET_NS}}}pivotCache', {
-                        'cacheId': str(cache_id), f'{{{_REL_NS}}}id': rel_id,
-                    })
-                cache_id, shared = sources[source]
-                _write_table(output, content_types, layout, cache_id, shared, self.number_formats)
+            if self.layouts:
+                caches = ET.SubElement(workbook, f'{{{_SHEET_NS}}}pivotCaches')
+                sources = {}
+                for layout in self.layouts:
+                    source = layout.source
+                    if source not in sources:
+                        cache_id = len(sources) + 1
+                        shared = _write_cache(output, content_types, cache_id, source)
+                        sources[source] = (cache_id, shared)
+                        rel_id = f'rId{len(relations) + 1}'
+                        _relationship(relations, rel_id, 'pivotCacheDefinition', f'pivotCache/pivotCacheDefinition{cache_id}.xml')
+                        ET.SubElement(caches, f'{{{_SHEET_NS}}}pivotCache', {
+                            'cacheId': str(cache_id), f'{{{_REL_NS}}}id': rel_id,
+                        })
+                    cache_id, shared = sources[source]
+                    _write_table(output, content_types, layout, cache_id, shared, self.number_formats)
 
             updated = {
-                '[Content_Types].xml': content_types,
-                'xl/workbook.xml': workbook,
-                'xl/_rels/workbook.xml.rels': relations,
+                '[Content_Types].xml': ET.tostring(content_types),
+                'xl/workbook.xml': ET.tostring(workbook),
+                'xl/_rels/workbook.xml.rels': ET.tostring(relations),
             }
             for member in original.infolist():
-                node = updated.get(member.filename)
-                output.writestr(member.filename, ET.tostring(node) if node is not None else original.read(member))
+                name = member.filename
+                if name in updated:
+                    output.writestr(name, updated[name])
+                elif name in patch_map:
+                    output.writestr(name, patch_map[name](original.read(name)))
+                else:
+                    output.writestr(name, original.read(name))
         return result.getvalue()
 
 
@@ -202,61 +244,95 @@ def _write_relationship(output, part, kind, target):
     output.writestr(str(path.parent / '_rels' / (path.name + '.rels')), ET.tostring(root))
 
 
-def _write_part(output, content_types, path, kind, root):
+def _write_part_bytes(output, content_types, path, kind, raw: bytes):
     ET.SubElement(content_types, f'{{{_CONTENT_NS}}}Override', PartName='/' + path, ContentType=f'{_MIME}{kind}+xml')
-    output.writestr(path, ET.tostring(root))
+    output.writestr(path, raw)
 
 
-def _write_cache(output, content_types, cache_id, source):
-    fields = source.fields
+def _write_part(output, content_types, path, kind, root):
+    _write_part_bytes(output, content_types, path, kind, ET.tostring(root))
+
+
+def _write_cache(output, content_types, cache_id: int, source: PivotSource) -> dict[str, dict[str, int]]:
     headers = source.headers
-    shared = {field: {} for field in source.dimensions}
-    records = ET.Element('pivotCacheRecords', xmlns=_SHEET_NS, count=str(len(source.rows)))
-    for row in source.rows:
-        record = ET.SubElement(records, 'r')
-        for field in headers:
-            value = row[field]
-            if field in shared:
-                ids = shared[field]
-                ET.SubElement(record, 'x', v=str(ids.setdefault(value, len(ids))))
-            elif value is None:
-                ET.SubElement(record, 'm')
-            else:
-                ET.SubElement(record, 'n', v=str(value))
+    n_dims = len(source.dimensions)
+    n_cols = len(headers)
+    shared_maps: list[dict[str, int]] = [{} for _ in range(n_dims)]
+    has_blank = [False] * n_cols
+    has_number = [False] * n_cols
 
-    cache = ET.Element('pivotCacheDefinition', {
-        'xmlns': _SHEET_NS, f'{{{_REL_NS}}}id': 'rId1',
-        'recordCount': str(len(source.rows)), 'createdVersion': '6',
-        'refreshedVersion': '6', 'minRefreshableVersion': '3',
-    })
-    worksheet = ET.SubElement(cache, 'cacheSource', type='worksheet')
-    ref = xl_range(0, 0, len(source.rows), len(headers) - 1)
-    ET.SubElement(worksheet, 'worksheetSource', sheet=source.name, ref=ref)
-    cache_fields = ET.SubElement(cache, 'cacheFields', count=str(len(fields)))
-    for field in headers:
-        entry = ET.SubElement(cache_fields, 'cacheField', name=field, numFmtId='0')
-        if field in shared:
-            items = ET.SubElement(entry, 'sharedItems', count=str(len(shared[field])))
-            for value in shared[field]:
-                ET.SubElement(items, 's', v=value)
+    parts = [f'<pivotCacheRecords xmlns="{_SHEET_NS}" count="{len(source.rows)}">']
+    append = parts.append
+    num_str = _num_str
+    for row in source.rows:
+        cells = ['<r>']
+        c_append = cells.append
+        for ci in range(n_dims):
+            val = row[ci]
+            sval = val if isinstance(val, str) else str(val)
+            ids = shared_maps[ci]
+            idx = ids.get(sval)
+            if idx is None:
+                idx = len(ids)
+                ids[sval] = idx
+            c_append(f'<x v="{idx}"/>')
+        for ci in range(n_dims, n_cols):
+            val = row[ci]
+            if val is None:
+                has_blank[ci] = True
+                c_append('<m/>')
+            else:
+                has_number[ci] = True
+                c_append(f'<n v="{num_str(val)}"/>')  # type: ignore[arg-type]
+        c_append('</r>')
+        append(''.join(cells))
+    append('</pivotCacheRecords>')
+    records_bytes = ''.join(parts).encode('utf-8')
+
+    shared = {field: shared_maps[i] for i, field in enumerate(source.dimensions)}
+    fields = source.fields
+    ref = xl_range(0, 0, len(source.rows), n_cols - 1)
+    def_parts = [
+        (
+            f'<pivotCacheDefinition xmlns="{_SHEET_NS}" xmlns:r="{_REL_NS}" r:id="rId1" '
+            f'saveData="1" recordCount="{len(source.rows)}" createdVersion="6" '
+            f'refreshedVersion="6" minRefreshableVersion="3">'
+            f'<cacheSource type="worksheet"><worksheetSource sheet="{_xml_attr(source.name)}" ref="{ref}"/></cacheSource>'
+            f'<cacheFields count="{len(fields)}">'
+        ),
+    ]
+    d_append = def_parts.append
+    for ci, field in enumerate(headers):
+        fname = _xml_attr(field)
+        if ci < n_dims:
+            ids = shared_maps[ci]
+            items = ''.join(f'<s v="{_xml_attr(v)}"/>' for v in ids)
+            d_append(f'<cacheField name="{fname}" numFmtId="0"><sharedItems count="{len(ids)}">{items}</sharedItems></cacheField>')
         else:
-            contains_blank = any(row[field] is None for row in source.rows)
-            contains_number = any(row[field] is not None for row in source.rows)
-            ET.SubElement(entry, 'sharedItems', containsSemiMixedTypes='1' if contains_blank else '0', containsString='0',
-                          containsNumber='1' if contains_number else '0', containsBlank='1' if contains_blank else '0')
+            b = '1' if has_blank[ci] else '0'
+            n = '1' if has_number[ci] else '0'
+            d_append(
+                f'<cacheField name="{fname}" numFmtId="0">'
+                f'<sharedItems containsSemiMixedTypes="{b}" containsString="0" containsNumber="{n}" containsBlank="{b}"/>'
+                f'</cacheField>',
+            )
     for value in source.values:
         if value.formula:
-            ET.SubElement(cache_fields, 'cacheField', name=value.field, databaseField='0', formula=value.formula)
+            d_append(
+                f'<cacheField name="{_xml_attr(value.field)}" databaseField="0" formula="{_xml_attr(value.formula)}"/>',
+            )
+    d_append('</cacheFields></pivotCacheDefinition>')
+    cache_bytes = ''.join(def_parts).encode('utf-8')
 
     path = f'xl/pivotCache/pivotCacheDefinition{cache_id}.xml'
     records_name = f'pivotCacheRecords{cache_id}.xml'
-    _write_part(output, content_types, f'xl/pivotCache/{records_name}', 'pivotCacheRecords', records)
-    _write_part(output, content_types, path, 'pivotCacheDefinition', cache)
+    _write_part_bytes(output, content_types, f'xl/pivotCache/{records_name}', 'pivotCacheRecords', records_bytes)
+    _write_part_bytes(output, content_types, path, 'pivotCacheDefinition', cache_bytes)
     _write_relationship(output, path, 'pivotCacheRecords', records_name)
     return shared
 
 
-def _write_table(output, content_types, layout, cache_id, shared, number_formats):
+def _write_table(output, content_types, layout: _Layout, cache_id: int, shared, number_formats):
     values = layout.source.values
     fields = layout.source.fields
     row_fields = layout.hierarchy
@@ -308,7 +384,10 @@ def _write_table(output, content_types, layout, cache_id, shared, number_formats
         ET.SubElement(ET.SubElement(items, 'i', i=str(i)), 'x', v=str(i))
     pages = ET.SubElement(pivot, 'pageFields', count=str(len(page_fields)))
     for field, selected in page_fields.items():
-        ET.SubElement(pages, 'pageField', fld=str(indices[field]), hier='-1', item=str(shared[field][selected]))
+        attrs = {'fld': str(indices[field]), 'hier': '-1'}
+        if selected is not None:
+            attrs['item'] = str(shared[field][selected])
+        ET.SubElement(pages, 'pageField', attrs)
 
     data = ET.SubElement(pivot, 'dataFields', count=str(len(values)))
     for value in values:

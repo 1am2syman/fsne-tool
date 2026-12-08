@@ -10,9 +10,18 @@ import re
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any, ClassVar
+from xml.sax.saxutils import escape
+from zipfile import ZipFile
+
+from openpyxl.xml import functions as ET
+from xlsxwriter.utility import xl_range
 
 from ui.export_pivot import PivotWorkbook
-from ui.export_pivot_reports import MOVE_MEASURES, write_report_pivots
+from ui.export_pivot_reports import (
+    MOVE_MEASURES,
+    extract_status_leaves,
+    write_report_pivots,
+)
 
 EXCEL_EPOCH = dt.date(1899, 12, 30)
 
@@ -23,14 +32,11 @@ SHEET_NAMES: tuple[str, ...] = (
     "town-status",
     "brand-status",
     "not-actionables",
-    "rescue",
-    "rebalance",
-    "loading-watch",
 )
 
-ACTION_PLAN_KEYS: tuple[str, ...] = ("rescue", "rebalance", "loading-watch")
-
 _FILENAME_SAFE = re.compile(r"[^A-Za-z0-9._-]+")
+_XML_ILLEGAL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+_SHEET_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 
 
 def _excel_serial_to_date(value: Any) -> dt.date | str | None:
@@ -51,6 +57,28 @@ def _excel_serial_to_date(value: Any) -> dt.date | str | None:
             return None
         try:
             return dt.date.fromisoformat(text[:10])
+        except ValueError:
+            return text
+    return str(value)
+
+
+def _to_excel_serial(value: Any) -> int | str | None:
+    if value is None:
+        return None
+    if type(value) is int:
+        return value
+    if type(value) is float:
+        return round(value) if math.isfinite(value) else None
+    if isinstance(value, dt.datetime):
+        return (value.date() - EXCEL_EPOCH).days
+    if isinstance(value, dt.date):
+        return (value - EXCEL_EPOCH).days
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            return (dt.date.fromisoformat(text[:10]) - EXCEL_EPOCH).days
         except ValueError:
             return text
     return str(value)
@@ -91,9 +119,22 @@ def export_filename(meta: dict | None, payload: dict) -> str:
     return f"{clean or 'fsne-reports'}.xlsx"
 
 
+def _load_status_slice(path: Path) -> dict:
+    """Parse status.json while skipping the huge unused facet_coverage array."""
+    raw = path.read_text(encoding="utf-8")
+    idx = raw.find(',"facet_coverage":')
+    if idx != -1:
+        end_idx = raw.find(',"bdt":', idx)
+        if end_idx != -1:
+            try:
+                return json.loads(raw[:idx] + raw[end_idx:])
+            except json.JSONDecodeError:
+                pass
+    return json.loads(raw)
+
+
 def load_payload_from_cache(cache_dir: Path) -> dict:
-    """Reconstruct the canonical, global-filter-projected payload from a wire cache dir."""
-    from ui.payload_codec import unpack_payload
+    """Load the scoped export slices from a wire cache dir without unpacking _v: 2 blobs."""
     from ui.wire_cache import SLICE_TO_KEY
 
     packed: dict[str, Any] = {}
@@ -102,12 +143,12 @@ def load_payload_from_cache(cache_dir: Path) -> dict:
         overview = json.loads(overview_path.read_text(encoding="utf-8"))
         if isinstance(overview, dict) and "MEASURES" in overview:
             packed["MEASURES"] = overview["MEASURES"]
-    for slice_name in ("status", "series", "batch", "actionplans", "notactionables"):
+    for slice_name in ("status", "series", "batch", "notactionables"):
         key = SLICE_TO_KEY[slice_name]
         path = cache_dir / f"{slice_name}.json"
         if path.is_file():
-            packed[key] = json.loads(path.read_text(encoding="utf-8"))
-    return unpack_payload(packed)
+            packed[key] = _load_status_slice(path) if slice_name == "status" else json.loads(path.read_text(encoding="utf-8"))
+    return packed
 
 
 class _WorkbookWriter:
@@ -131,7 +172,7 @@ class _WorkbookWriter:
             stream,
             {
                 "in_memory": True,
-                "constant_memory": True,
+                "constant_memory": False,
                 "nan_inf_to_errors": True,
                 "strings_to_urls": False,
             },
@@ -181,76 +222,13 @@ class _WorkbookWriter:
             return
         sheet.write_string(row, col, str(value), fmt if kind in {"meta_key", "meta_val"} else None)
 
-    def write_table(
-        self,
-        sheet_name: str,
-        headers: Sequence[str],
-        rows: Iterable[Sequence[Any]],
-        col_kinds: Sequence[str] | None = None,
-        *,
-        empty_note: str | None = None,
-    ) -> None:
-        sheet = self.book.add_worksheet(sheet_name)
-        kinds = list(col_kinds) if col_kinds is not None else ["text"] * len(headers)
-        fmts = [self.formats.get(k) for k in kinds]
-        is_date = [k == "date" for k in kinds]
-
-        # Set column widths and frozen header before streaming rows (required for constant_memory).
-        for c, heading in enumerate(headers):
-            kind = kinds[c] if c < len(kinds) else "text"
-            min_w = self._KIND_WIDTHS.get(kind, 16)
-            width = min(40, max(min_w, len(str(heading)) + 3))
-            sheet.set_column(c, c, width)
-        sheet.freeze_panes(1, 0)
-
-        header_fmt = self.formats["header"]
-        sheet.set_row(0, 22)
-        for c, heading in enumerate(headers):
-            sheet.write_string(0, c, str(heading), header_fmt)
-
-        write_num = sheet.write_number
-        write_str = sheet.write_string
-        write_bool = sheet.write_boolean
-        write_dt = sheet.write_datetime
-        isfinite = math.isfinite
-
-        row_idx = 0
-        for row in rows:
-            row_idx += 1
-            for c, value in enumerate(row):
-                if value is None:
-                    continue
-                fmt = fmts[c]
-                if is_date[c]:
-                    parsed = _excel_serial_to_date(value)
-                    if isinstance(parsed, dt.date):
-                        write_dt(row_idx, c, dt.datetime(parsed.year, parsed.month, parsed.day), fmt)
-                    elif parsed is not None:
-                        write_str(row_idx, c, str(parsed))
-                elif type(value) is float or type(value) is int:
-                    if isfinite(value):
-                        write_num(row_idx, c, value, fmt)
-                elif type(value) is str:
-                    write_str(row_idx, c, value)
-                elif type(value) is bool:
-                    write_bool(row_idx, c, value)
-                elif isinstance(value, (int, float)):
-                    if isfinite(value):
-                        write_num(row_idx, c, float(value), fmt)
-                else:
-                    write_str(row_idx, c, str(value))
-
-        if row_idx == 0 and empty_note:
-            sheet.write_string(1, 0, empty_note, self.formats["meta_key"])
-        if headers:
-            sheet.autofilter(0, 0, max(row_idx, 1), len(headers) - 1)
-
 
 def _write_overview(
     writer: _WorkbookWriter,
     payload: dict,
     meta: dict | None,
     global_filters: dict | None,
+    status_extracted: dict[str, Any],
 ) -> None:
     sheet = writer.book.add_worksheet("Overview")
     sheet.set_column(0, 0, 26)
@@ -269,13 +247,9 @@ def _write_overview(
         ("Latest snapshot", snapshot_label or "—"),
         ("View state", plan_state),
         ("Global filters", _format_global_filters(global_filters)),
-        ("Units", "All monetary figures are raw BDT and all volumes are KL (no rounding/unit scaling applied)."),
+        ("Units", "Monetary figures are raw BDT (2 decimals) and volumes are KL (4 decimals; no unit scaling applied)."),
         ("Exported sheets", ", ".join(SHEET_NAMES)),
     ]
-    plan_warning = next((page['outcomes_unavailable'] for page in payload.get('ACTIONPLANS', {}).values()
-                         if page.get('outcomes_unavailable')), None)
-    if plan_warning:
-        meta_rows.append(('Plan outcome availability', plan_warning))
     for measure, projection in series.get('measures', {}).items():
         label = MOVE_MEASURES.get(measure, measure)
         if not projection.get('available') and projection.get('reason'):
@@ -283,7 +257,7 @@ def _write_overview(
         missing = projection.get('missing_rows') or {}
         for unit, count in missing.items():
             if count:
-                meta_rows.append((f'{label} ({unit.upper()})', f'{count:,} rows missing saved values'))
+                meta_rows.append((f'{label} ({unit.upper()})', f'{count:,} rows missing saved values (figures show known saved amounts)'))
     sheet.write_string(0, 0, "FSNE Export Summary", writer.formats["section"])
     row = 1
     for key, val in meta_rows:
@@ -368,42 +342,38 @@ def _write_overview(
         sheet.write_string(row, c, heading, writer.formats["header"])
     row += 1
 
-    latest_idx = _latest_month_index(bdt_months)
-    if latest_idx is not None:
-        brand_bdt = _aggregate_brands_at_month(status.get("total") or {}, latest_idx)
-        brand_kl = _aggregate_brands_at_month(status.get("total_kl") or {}, latest_idx)
-        for brand in sorted(brand_bdt, key=lambda b: (-brand_bdt[b][1], -brand_bdt[b][0], b)):
-            sb, eb, lb = brand_bdt[brand]
-            sk, ek, lk = brand_kl.get(brand, (0.0, 0.0, 0.0))
-            values = [
-                brand, sb, eb, (eb / sb if sb else None), lb, (lb / sb if sb else None),
-                sk, ek, lk,
-            ]
-            for c, val in enumerate(values):
-                writer.write_cell(sheet, row, c, val, brand_kinds[c])
-            row += 1
+    brand_bdt, brand_kl = _aggregate_latest_brands(status_extracted)
+    for brand in sorted(brand_bdt, key=lambda b: (-brand_bdt[b][1], -brand_bdt[b][0], b)):
+        sb, eb, lb = brand_bdt[brand]
+        sk, ek, lk = brand_kl.get(brand, (0.0, 0.0, 0.0))
+        values = [
+            brand, sb, eb, (eb / sb if sb else None), lb, (lb / sb if sb else None),
+            sk, ek, lk,
+        ]
+        for c, val in enumerate(values):
+            writer.write_cell(sheet, row, c, val, brand_kinds[c])
+        row += 1
 
 
-def _latest_month_index(months: Sequence[Any]) -> int | None:
-    for idx in range(len(months) - 1, -1, -1):
-        if months[idx] is not None:
-            return idx
-    return None
-
-
-def _aggregate_brands_at_month(tree: dict, month_idx: int) -> dict[str, list[float]]:
-    totals: dict[str, list[float]] = {}
-    for town in tree.get("kids") or ():
-        for brand in town.get("kids") or ():
-            cells = brand.get("m", [None])[month_idx] if month_idx < len(brand.get("m") or ()) else None
-            if not cells:
-                continue
-            acc = totals.setdefault(brand["name"], [0.0, 0.0, 0.0])
-            for cell in cells:
-                acc[0] += cell[0]
-                acc[1] += cell[1]
-                acc[2] += cell[2]
-    return totals
+def _aggregate_latest_brands(status_extracted: dict[str, Any]) -> tuple[dict[str, list[float]], dict[str, list[float]]]:
+    brand_bdt: dict[str, list[float]] = {}
+    brand_kl: dict[str, list[float]] = {}
+    for (_, brand, _), acc in (status_extracted.get('leaves') or {}).items():
+        cur_bdt = acc[2]
+        if cur_bdt:
+            dst = brand_bdt.setdefault(brand, [0.0, 0.0, 0.0])
+            for cell in cur_bdt:
+                dst[0] += cell[0]
+                dst[1] += cell[1]
+                dst[2] += cell[2]
+        cur_kl = acc[4]
+        if cur_kl:
+            dst = brand_kl.setdefault(brand, [0.0, 0.0, 0.0])
+            for cell in cur_kl:
+                dst[0] += cell[0]
+                dst[1] += cell[1]
+                dst[2] += cell[2]
+    return brand_bdt, brand_kl
 
 
 def _batch_column_kind(col: str) -> str:
@@ -423,153 +393,189 @@ def _batch_column_kind(col: str) -> str:
     return "text"
 
 
-def _write_batch_wise(writer: _WorkbookWriter, payload: dict, batch_frame: Any) -> None:
+_KIND_DECIMALS: dict[str, int] = {
+    "bdt": 2,
+    "kl": 4,
+    "dec1": 1,
+    "dec2": 2,
+    "dec4": 4,
+    "pct_ratio": 4,
+}
+
+
+def _fmt_batch_float(value: float, decimals: int) -> str:
+    if value == 0.0:
+        return "0"
+    rounded = round(value, decimals)
+    if rounded == 0.0:
+        return "0"
+    if rounded.is_integer() and abs(rounded) < 1e15:
+        return str(int(rounded))
+    return repr(rounded)
+
+
+def _prepare_batch_wise(writer: _WorkbookWriter, payload: dict, batch_frame: Any) -> dict[str, Any] | None:
+    """Create the styled total-batch-wise shell in XlsxWriter and return row-stream specs."""
     if batch_frame is not None and len(batch_frame.columns) > 0:
         if "total_closing_stock_bdt" in batch_frame.columns:
             batch_frame = batch_frame.sort("total_closing_stock_bdt", descending=True, nulls_last=True)
         headers = list(batch_frame.columns)
         kinds = [_batch_column_kind(c) for c in headers]
-        writer.write_table(
-            "total-batch-wise",
-            headers,
-            batch_frame.iter_rows(),
-            kinds,
-            empty_note="No batch rows match the active global filters.",
-        )
-        return
-
-    rows_data: list[dict] = list(payload.get("BATCH") or ())
-    if not rows_data:
-        writer.write_table("total-batch-wise", ["batch_index"], [], ["text"], empty_note="No batch rows available.")
-        return
-    headers = list(rows_data[0].keys())
-    kinds = [_batch_column_kind(c) for c in headers]
-    writer.write_table(
-        "total-batch-wise",
-        headers,
-        ([row.get(c) for c in headers] for row in rows_data),
-        kinds,
-    )
-
-
-def _write_not_actionables(writer: _WorkbookWriter, payload: dict) -> None:
-    na = payload.get("NOTACTIONABLES") or {}
-    cols: list[str] = list(na.get("cols") or ())
-    headers = ["report_date", "month_label", *cols]
-    col_kind_map = {
-        "days": "int",
-        "stock_bdt": "bdt",
-        "stock_kl": "kl",
-    }
-    kinds = ["date", "text", *(col_kind_map.get(c, "text") for c in cols)]
-
-    rows: list[list[Any]] = []
-    for month in na.get("months") or ():
-        report_date = month.get("date")
-        month_label = month.get("label")
-        for raw in month.get("rows") or ():
-            rows.append([report_date, month_label, *raw])
-
-    writer.write_table(
-        "not-actionables",
-        headers,
-        rows,
-        kinds,
-        empty_note="No batches marked Not actionable in the saved snapshots.",
-    )
-
-
-def _resolve_draft_note(
-    page_key: str,
-    row: dict[str, Any],
-    plan_notes: dict[str, dict] | None,
-) -> tuple[str | None, str | None, str | None]:
-    if not plan_notes or row.get("has_plan"):
-        return None, None, None
-    brand = row.get("brand")
-    material = str(row.get("material")) if row.get("material") is not None else None
-    town = row.get("town")
-    candidates = (
-        ("town", json.dumps([page_key, "town", brand, material, town])),
-        ("sku", json.dumps([page_key, "sku", brand, material, None])),
-        ("brand", json.dumps([page_key, "brand", brand, None, None])),
-    )
-    for scope, k in candidates:
-        note = plan_notes.get(k)
-        if note is not None:
-            from src.rescue import plan_status, plan_text
-
-            cats: list[str] = list(note.get('categories') or ())
-            remarks = note.get("remarks")
-            return plan_text(cats, remarks), plan_status(cats), scope
-    return None, None, None
-
-
-def _write_action_plan(
-    writer: _WorkbookWriter,
-    page_key: str,
-    payload: dict,
-    plan_notes: dict[str, dict] | None,
-    meta: dict | None,
-) -> None:
-    pages = payload.get("ACTIONPLANS") or {}
-    if not pages and page_key == "rescue" and "RESCUE" in payload:
-        page = payload["RESCUE"]
+        row_count = batch_frame.height
+        rows_iter: Iterable[Sequence[Any]] = batch_frame.iter_rows()
+        empty_note = "No batch rows match the active global filters."
     else:
-        page = pages.get(page_key)
+        rows_data: list[dict] = list(payload.get("BATCH") or ())
+        if not rows_data:
+            headers = ["batch_index"]
+            kinds = ["text"]
+            row_count = 0
+            rows_iter = ()
+            empty_note = "No batch rows available."
+        else:
+            headers = list(rows_data[0].keys())
+            kinds = [_batch_column_kind(c) for c in headers]
+            row_count = len(rows_data)
+            rows_iter = ([row.get(c) for c in headers] for row in rows_data)
+            empty_note = "No batch rows available."
 
-    has_rotation = bool(page and "rot_kl" in (page.get("cols") or ()))
-    headers = [
-        "snapshot_date", "batch_index", "brand", "parent_material_code", "parent_desc",
-        "town", "material_code", "material_desc", "batch_code", "rsl_days",
-        "exposure_kl", "exposure_bdt", "lnd_fc_kl", "lnd_fc_bdt",
-        *(["rotation_req_kl", "rotation_req_bdt"] if has_rotation else []),
-        "cases", "action_plan", "mitigation_status", "plan_counted",
-        "lm_report_date", "lm_action_plan", "lm_mitigation_status", "lm_plan_counted",
-        "new_action_plan", "new_mitigation_status", "new_plan_scope",
+    sheet = writer.book.add_worksheet("total-batch-wise")
+    for c, heading in enumerate(headers):
+        kind = kinds[c]
+        min_w = writer._KIND_WIDTHS.get(kind, 16)
+        width = min(40, max(min_w, len(str(heading)) + 3))
+        sheet.set_column(c, c, width, writer.formats.get(kind))
+    sheet.freeze_panes(1, 0)
+    sheet.set_row(0, 22)
+    header_fmt = writer.formats["header"]
+    for c, heading in enumerate(headers):
+        sheet.write_string(0, c, str(heading), header_fmt)
+    if row_count == 0:
+        sheet.write_string(1, 0, empty_note, writer.formats["meta_key"])
+        if headers:
+            sheet.autofilter(0, 0, 1, len(headers) - 1)
+        return None
+    if headers:
+        sheet.autofilter(0, 0, row_count, len(headers) - 1)
+    sheet_idx = sheet.index
+    if sheet_idx is None:
+        raise ValueError("Worksheet index unavailable before workbook close")
+    return {
+        "sheet_path": f"xl/worksheets/sheet{sheet_idx + 1}.xml",
+        "headers": headers,
+        "kinds": kinds,
+        "row_count": row_count,
+        "rows": rows_iter,
+        "date_fmt": writer.formats["date"],
+    }
+
+
+def _build_batch_patches(stream: io.BytesIO, spec: dict[str, Any]) -> dict[str, Any]:
+    """Stream total-batch-wise rows as minimal OOXML with shared strings and column styles."""
+    with ZipFile(stream) as original:
+        sst_raw = original.read("xl/sharedStrings.xml")
+        sheet_raw = original.read(spec["sheet_path"]).decode("utf-8")
+
+    sst_root = ET.fromstring(sst_raw)
+    sst_list: list[str] = []
+    sst_map: dict[str, int] = {}
+    for si in sst_root:
+        text = "".join(si.itertext())
+        if text not in sst_map:
+            sst_map[text] = len(sst_list)
+        sst_list.append(text)
+    existing_count = int(sst_root.attrib.get("count", str(len(sst_list))))
+    added_refs = 0
+
+    def intern(value: str) -> int:
+        nonlocal added_refs
+        added_refs += 1
+        idx = sst_map.get(value)
+        if idx is None:
+            idx = len(sst_list)
+            sst_map[value] = idx
+            sst_list.append(value)
+        return idx
+
+    kinds: list[str] = spec["kinds"]
+    n_cols = len(kinds)
+    is_date = [k == "date" for k in kinds]
+    decimals = [_KIND_DECIMALS.get(k, 4) for k in kinds]
+    date_xf = spec["date_fmt"]._get_xf_index()
+    date_cell_prefix = f'<c s="{date_xf}"><v>'
+
+    row_parts: list[str] = []
+    r_append = row_parts.append
+    isfinite = math.isfinite
+    fmt_float = _fmt_batch_float
+    to_serial = _to_excel_serial
+
+    actual_rows = 0
+    for row in spec["rows"]:
+        actual_rows += 1
+        cells = ["<row>"]
+        c_append = cells.append
+        for c in range(n_cols):
+            val = row[c]
+            if val is None:
+                c_append("<c/>")
+            elif is_date[c]:
+                serial = to_serial(val)
+                if type(serial) is int:
+                    c_append(f"{date_cell_prefix}{serial}</v></c>")
+                elif serial is not None:
+                    c_append(f'<c t="s"><v>{intern(str(serial))}</v></c>')
+                else:
+                    c_append("<c/>")
+            elif type(val) is float:
+                if isfinite(val):
+                    c_append(f"<c><v>{fmt_float(val, decimals[c])}</v></c>")
+                else:
+                    c_append("<c/>")
+            elif type(val) is int:
+                c_append(f"<c><v>{val}</v></c>")
+            elif type(val) is str:
+                c_append(f'<c t="s"><v>{intern(val)}</v></c>')
+            elif type(val) is bool:
+                c_append(f'<c t="b"><v>{1 if val else 0}</v></c>')
+            elif isinstance(val, (int, float)):
+                fval = float(val)
+                if isfinite(fval):
+                    c_append(f"<c><v>{fmt_float(fval, decimals[c])}</v></c>")
+                else:
+                    c_append("<c/>")
+            else:
+                c_append(f'<c t="s"><v>{intern(str(val))}</v></c>')
+        c_append("</row>")
+        r_append("".join(cells))
+
+    full_ref = xl_range(0, 0, actual_rows, n_cols - 1)
+    patched_sheet = re.sub(r'<dimension ref="[^"]*"', f'<dimension ref="{full_ref}"', sheet_raw, count=1)
+    patched_sheet = patched_sheet.replace("</sheetData>", "".join(row_parts) + "</sheetData>", 1)
+    sheet_bytes = patched_sheet.encode("utf-8")
+
+    # Rebuild sharedStrings.xml preserving existing entries verbatim at their original indices.
+    sst_parts = [
+        (
+            f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            f'<sst xmlns="{_SHEET_NS}" count="{existing_count + added_refs}" uniqueCount="{len(sst_list)}">'
+        ),
     ]
-    kinds = [
-        "date", "text", "text", "text", "text",
-        "text", "text", "text", "text", "int",
-        "kl", "bdt", "kl", "bdt",
-        *(["kl", "bdt"] if has_rotation else []),
-        "dec1", "text", "text", "text",
-        "date", "text", "text", "text",
-        "text", "text", "text",
-    ]
+    s_append = sst_parts.append
+    for text in sst_list:
+        clean = _XML_ILLEGAL.sub("", text)
+        esc = escape(clean)
+        if clean != clean.strip() or "\n" in clean or "\t" in clean:
+            s_append(f'<si><t xml:space="preserve">{esc}</t></si>')
+        else:
+            s_append(f"<si><t>{esc}</t></si>")
+    s_append("</sst>")
+    sst_bytes = "".join(sst_parts).encode("utf-8")
 
-    if not page:
-        writer.write_table(page_key, headers, [], kinds, empty_note=f"This run has no {page_key} data.")
-        return
-
-    cols: list[str] = list(page.get("cols") or ())
-    has_current = bool(meta and meta.get("plan_upload"))
-    records = [dict(zip(cols, raw, strict=False)) for raw in (page.get("rows") or ())]
-    records.sort(key=lambda r: -(r.get("lnd_bdt") or 0.0))
-
-    rows: list[list[Any]] = []
-    for r in records:
-        new_plan, new_status, new_scope = _resolve_draft_note(page_key, r, plan_notes)
-        rows.append([
-            page.get("date"), r.get("batch_index"), r.get("brand"), r.get("parent"), r.get("pdesc"),
-            r.get("town"), r.get("material"), r.get("mdesc"), r.get("batch"), r.get("rsl"),
-            r.get("exp_kl"), r.get("exp_bdt"), r.get("lnd_kl"), r.get("lnd_bdt"),
-            *([r.get("rot_kl"), r.get("rot_bdt")] if has_rotation else []),
-            r.get("cs"),
-            r.get("current_plan") if has_current else None,
-            r.get("current_status") if has_current else None,
-            bool(r.get("current_has_plan")) if has_current else False,
-            page.get("lm_date"), r.get("plan"), r.get("status"), bool(r.get("has_plan")),
-            new_plan, new_status, new_scope,
-        ])
-
-    writer.write_table(
-        page_key,
-        headers,
-        rows,
-        kinds,
-        empty_note=f"No {page_key} batches match the active scope.",
-    )
+    return {
+        spec["sheet_path"]: lambda _raw: sheet_bytes,
+        "xl/sharedStrings.xml": lambda _raw: sst_bytes,
+    }
 
 
 def build_workbook(
@@ -578,20 +584,17 @@ def build_workbook(
     batch_frame: Any = None,
     meta: dict | None = None,
     global_filters: dict | None = None,
-    plan_notes: dict[str, dict] | None = None,
 ) -> bytes:
-    """Return the workbook with report sheets and their hidden PivotTable sources."""
+    """Return the workbook with report sheets and standalone embedded PivotTable caches."""
     stream = io.BytesIO()
     writer = _WorkbookWriter(stream)
     pivots = PivotWorkbook(writer.book, writer.formats)
+    status_extracted = extract_status_leaves(payload.get("STATUS") or {})
     try:
-        _write_overview(writer, payload, meta, global_filters)
-        _write_batch_wise(writer, payload, batch_frame)
-        write_report_pivots(pivots, payload)
-        _write_not_actionables(writer, payload)
-        for key in ACTION_PLAN_KEYS:
-            _write_action_plan(writer, key, payload, plan_notes, meta)
-        pivots.write_sources()
+        _write_overview(writer, payload, meta, global_filters, status_extracted)
+        batch_spec = _prepare_batch_wise(writer, payload, batch_frame)
+        write_report_pivots(pivots, payload, status_extracted=status_extracted)
     finally:
         writer.close()
-    return pivots.attach(stream)
+    patches = _build_batch_patches(stream, batch_spec) if batch_spec is not None else None
+    return pivots.attach(stream, patches=patches, compresslevel=6)
