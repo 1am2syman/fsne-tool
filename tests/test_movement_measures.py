@@ -62,7 +62,7 @@ def test_snapshot_membership_and_independent_saved_units():
     result = enrich_payload(original, [lm, cm], cm)
     assert original == before
     series = result['SERIES']
-    assert series['measure_version'] == 4
+    assert series['measure_version'] == 5
     assert series['categories'] == CATEGORIES
     assert set(series['measures']) == {'stock', 'exposure', 'lnd'}
     # Conflicting Good-stock rows (positive exposure) classify as Classification conflict, never Good stock.
@@ -83,7 +83,7 @@ def test_snapshot_membership_and_independent_saved_units():
     assert (lnd['lm'], lnd['o'], lnd['r'], lnd['kl']['r']) == (40, 30, 10, 1)
     assert result['STATUS'] == original['STATUS'] and result['MEASURES'] == original['MEASURES']
     assert unpack_payload(pack_payload(result)) == result
-    assert json.loads(json.dumps(result, allow_nan=False))['SERIES']['measure_version'] == 4
+    assert json.loads(json.dumps(result, allow_nan=False))['SERIES']['measure_version'] == 5
 
 
 def test_partial_saved_units_report_missing_rows_without_discarding_known_values():
@@ -91,6 +91,10 @@ def test_partial_saved_units_report_missing_rows_without_discarding_known_values
     cm = cm.with_columns(pl.Series('exposure_kl', [None, 3., float('nan')]))
     exposure = enrich_payload(payload, [lm, cm], cm)['SERIES']['measures']['exposure']
     assert exposure['missing_rows'] == {'bdt': 0, 'kl': 2}
+    assert exposure['missing_detail'] == [
+        {'date': '2026-09-30', 'month': 'Sep 2026', 'category': 'Classification conflict', 'rsl': '3M - 6M', 'bdt': 0, 'kl': 1},
+        {'date': '2026-09-30', 'month': 'Sep 2026', 'category': 'Classification conflict', 'rsl': '> 10M', 'bdt': 0, 'kl': 1},
+    ]
     assert selected(exposure, '1')['o'] == 50
     assert selected(exposure, '2')['kl']['n'] == 1
 
@@ -237,7 +241,7 @@ def test_old_valid_wire_upgrades_private_snapshots_once(tmp_path, missing):
         connection.close()
         assert read.call_count == 1
     upgraded = json.loads(path.read_text())
-    assert upgraded['SERIES']['measure_version'] == 4
+    assert upgraded['SERIES']['measure_version'] == 5
     assert upgraded['SERIES']['categories'] == CATEGORIES
     assert set(upgraded['SERIES']['measures']) == {'stock', 'exposure', 'lnd'}
     assert upgraded['SERIES']['measures']['lnd']['available'] is False

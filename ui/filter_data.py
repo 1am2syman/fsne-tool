@@ -192,12 +192,28 @@ def enrich_payload(payload: dict, raw_history: Sequence[pl.DataFrame], current: 
             continue
         missing_rows = {unit: window.filter(~pl.col(column).is_finite().fill_null(False)).height
                         for unit, column in zip(('bdt', 'kl'), columns, strict=True)}
-        measures[name] = {'available': True, 'missing_rows': missing_rows,
+        bdt_col, kl_col = columns
+        missing_frame = window.with_columns(
+            (~pl.col(bdt_col).is_finite().fill_null(False)).cast(pl.Int64).alias('_mb'),
+            (~pl.col(kl_col).is_finite().fill_null(False)).cast(pl.Int64).alias('_mk'),
+        ).filter((pl.col('_mb') > 0) | (pl.col('_mk') > 0))
+        missing_detail = []
+        if not missing_frame.is_empty():
+            grouped = missing_frame.group_by('report_date', 'category', RSL).agg(
+                pl.col('_mb').sum().alias('bdt'),
+                pl.col('_mk').sum().alias('kl'),
+            ).sort('report_date', 'category', RSL)
+            missing_detail = [
+                {'date': r['report_date'].isoformat(), 'month': r['report_date'].strftime('%b %Y'),
+                 'category': r['category'], 'rsl': r[RSL], 'bdt': int(r['bdt']), 'kl': int(r['kl'])}
+                for r in grouped.iter_rows(named=True)
+            ]
+        measures[name] = {'available': True, 'missing_rows': missing_rows, 'missing_detail': missing_detail,
                           'facets': _movement_facets(history, series, descriptions, columns, measure=True)}
     regions, _ = shelf_life_facts(data_dir)
     region_map = {r['Town']: r['Region Name'] for r in regions.iter_rows(named=True)} if regions is not None else {}
     result = {**payload, 'SERIES': {**series, 'facets': facets, 'categories': list(CATEGORIES),
-                                    'measure_version': 4, 'measures': measures,
+                                    'measure_version': 5, 'measures': measures,
                                     'materials': materials, 'regions': region_map, 'global_filter_version': 1}}
     pages = payload.get('ACTIONPLANS', {})
     pending = {key: page for key, page in pages.items()

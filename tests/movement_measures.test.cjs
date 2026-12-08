@@ -94,6 +94,22 @@ test('unit switching updates the threshold and redraws after its selector value 
   value(h,"applyBdtScale('lac')");assert.equal(size.textContent,'Amount ≥ 5 Lac BDT');
 });
 
+test('scoped missing saved values disclose a notice without hiding comparisons or waterfall',()=>{
+  const h=setup();
+  h.series.measures.stock.missing_rows={bdt:1529,kl:0};
+  h.series.measures.stock.missing_detail=[{date:'2026-08-30',month:'Aug 2026',category:'Classification conflict',rsl:'> 10M',bdt:1529,kl:0}];
+  select(h,'stock');
+  // All categories + All RSL includes Classification conflict > 10M -> notice shown, comparisons still populated!
+  assert.equal(h.element('#mUnavailable').hidden,false);
+  assert.equal(h.element('#mUnavailable').className,'classification-note');
+  assert.match(h.element('#mUnavailable').textContent,/1529 saved BDT values are missing in Aug 2026/);
+  assert.notEqual(h.rendered.foot[3],'–');
+  assert.match(h.rendered.foot[6],/hm/);
+  // Filtering to Good stock excludes the missing rows -> notice disappears cleanly.
+  value(h,"moveFilters.state.mitigation=new Set(['Good stock']); buildData(); drawM()");
+  assert.equal(h.element('#mUnavailable').hidden,true);
+});
+
 test('initialization waits for hydration and does not decode unused projections',()=>{
   const h=harness();let stockReads=0,lndReads=0;
   h.series._overview_only=true;h.series.measures=undefined;h.ctx.initMovementDefaults();

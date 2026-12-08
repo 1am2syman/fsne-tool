@@ -40,9 +40,9 @@ def _upgrade_ready_payload() -> dict:
     from ui.rescue_data import OUTCOME_METHOD
 
     payload["SERIES"]["global_filter_version"] = 1
-    payload['SERIES']['measure_version'] = 4
+    payload['SERIES']['measure_version'] = 5
     payload['SERIES']['categories'] = ['Actionable', 'Non actionable', 'Incorrect stock', 'Good stock', 'Classification conflict', 'Unclassified']
-    payload['SERIES']['measures'] = {key: {'available': True, 'missing_rows': {'bdt': 0, 'kl': 0}, 'facets': []}
+    payload['SERIES']['measures'] = {key: {'available': True, 'missing_rows': {'bdt': 0, 'kl': 0}, 'missing_detail': [], 'facets': []}
                                      for key in ('stock', 'exposure', 'lnd')}
     payload['STATUS']['reporting_schema'] = 2
     payload["NOTACTIONABLES"] = {"cols": list(NOT_ACTIONABLE_COLS), "groups": ["< 3M"], "months": []}

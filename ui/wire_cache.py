@@ -22,7 +22,7 @@ from pathlib import Path
 
 from ui.payload_codec import _brand_risk_from_tree, pack_payload
 
-WIRE_VERSION = 5
+WIRE_VERSION = 6
 CODEC_VERSION = 4
 
 SLICE_TO_KEY: dict[str, str] = {

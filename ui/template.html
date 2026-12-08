@@ -1027,6 +1027,7 @@ tbody td.hmc:hover .hm{filter:brightness(.95)}
 @media(max-width:700px){#sT td.name{min-width:190px}}
 
 .classification-note{margin:6px 0 0;padding:5px 9px;color:#765b2d;background:#faf7ef;border:1px solid #e7dfcc;border-radius:5px;font-size:11px;line-height:1.4;flex:none}
+#r-move>.classification-note{margin:0 0 8px}
 /* overview: national stock first, then each RSL group, then Exposure, LND FC and the change
    since the previous saved month. One viewport without scrolling from 720p to 1080p: every
    vertical size follows the viewport height; tall screens give extra room to the trends. */
@@ -2914,8 +2915,24 @@ const MOVE_CATEGORIES=['Actionable','Non actionable','Incorrect stock','Good sto
 const moveUsesCategories=()=>Array.isArray(SERIES.categories)&&SERIES.categories.length>0||SERIES.measure_version>=4;
 let moveMeasure='exposure';
 const moveProjection=()=>SERIES.measures?.[moveMeasure];
-const moveMissing=()=>moveProjection()?.missing_rows?.[reportUnit]||0;
 const moveFacets=()=>moveProjection()?.available===true?moveProjection().facets:[];
+function moveMissingInfo(){
+  const proj=moveProjection();if(!proj||proj.available!==true)return {count:0,months:[]};
+  const detail=proj.missing_detail;
+  if(Array.isArray(detail)){
+    const selRsl=new Set(GROUPS.filter((_,i)=>gsel.has(i)));
+    const selMit=moveFilters.state.mitigation;
+    let count=0;const months=new Set();
+    for(const d of detail){
+      const n=d[reportUnit]||0;if(!n)continue;
+      if(!selRsl.has(d.rsl))continue;
+      if(selMit!=null&&!selMit.has(d.category))continue;
+      count+=n;if(d.month)months.add(d.month);
+    }
+    return {count,months:[...months]};
+  }
+  return {count:proj.missing_rows?.[reportUnit]||0,months:[]};
+}
 const moveSource=()=>{const fs=moveFacets();return gsel.size===GROUPS.length?fs:fs.filter(r=>r.m.some(m=>m?.some((c,i)=>c&&gsel.has(i))))};
 function moveMitigationOptions(){
   const values=new Set(Array.isArray(SERIES.categories)&&SERIES.categories.length?SERIES.categories:MOVE_CATEGORIES);
@@ -3003,7 +3020,6 @@ const mval=x=>!x?null:!(x.lm>0)?null:metric==='red'?x.p:(num(x.o)+num(x.n)-x.lm)
 const pastStock=x=>num(x?.o)+num(x?.n);
 const pastCell=x=>metric==='stock'?hm({t:amount(pastStock(x))}):hm(cell(x));
 function cell(x){
-  if(moveMissing())return {t:'–'};
   if(!x)return {t:'·',s:'color:var(--line2)'};
   if(!(x.lm>0))return {t:'new',s:'color:var(--bad);font-style:italic'};
   const v=mval(x),r=Math.round(v*100),pc=Math.abs(r)+'%';
@@ -3024,7 +3040,7 @@ function statusDohCell(r){
   const note=c.missing?`${c.missing} town-parent rate(s) missing; ${f(c.missingStock,3)} KL excluded. DOH uses ${f(c.coveredStock,3)} KL with known demand${c.value==null?'; no covered stock, DOH unavailable':''}`:!c.stock?'No latest stock in selected RSL groups':!c.rate?'No observed demand; unbounded cover':'Stock KL ÷ distinct monthly rates × 30';
   return `<button class="doh-value" type="button" data-doh-status="${esc(r.id)}" title="${esc(base+' · '+note)}" aria-label="Explain DOH for ${esc(r.name)}">${c.value==null?'—':Number.isFinite(c.value)?f(c.value,1):'∞'}${c.missing?' ⚠':''}</button>`;
 }
-const avgCell=a=>a==null||moveMissing()?f(null):`<span class="${a<.1?'badc':''}">${Math.round(a*100)}%</span>`;
+const avgCell=a=>a==null?f(null):`<span class="${a<.1?'badc':''}">${Math.round(a*100)}%</span>`;
 const avgOf=ts=>{let l=0,r=0;ts.forEach(x=>{if(x&&x.lm>0){l+=x.lm;r+=num(x.r)}});return l?r/l:null};
 const latestMonth=SERIES.labels.at(-1), previousMonth=NM>1?SERIES.labels[NM-2]:SERIES.start;
 const components=[
@@ -3033,7 +3049,7 @@ const components=[
  {k:'carried',h:'Carried over',value:x=>x.o},
  {k:'added',h:'Increase',value:x=>x.n,cls:'badc'},
  {k:'closing',h:latestMonth+' closing',value:x=>num(x.o)+num(x.n)}];
-const componentCell=(x,c)=>!x||c.value(x)==null||(moveMissing()&&!['opening','closing'].includes(c.k))?'–':amount(c.value(x));
+const componentCell=(x,c)=>!x||c.value(x)==null?'–':amount(c.value(x));
 const mcols=[
  {k:'brand',h:'Brand / Parent / Town',r:r=>{const label=r.name===''?'(Blanks)':r.name;return `<span class="pn" style="padding-left:${r.level*22}px">${r.kids.length?`<button class="tg" data-tg="${esc(encodeURIComponent(r.id))}" aria-expanded="${!!r.isOpen}" aria-label="${r.isOpen?'Collapse':'Expand'} ${esc(label)}">▸</button>`:''}${esc(label)}${r.dimension==='parent'?`<small>${esc(r.parentCode)}</small>`:''}</span>`},cls:'name'},
  ...SERIES.labels.slice(0,-1).map((l,i)=>({k:'m'+i,h:l,ctr:1,cls:'hmc',r:r=>pastCell(r.m[i])})),
@@ -3078,7 +3094,6 @@ function wfPctText(p){
   return (p>0?'+':'−')+Math.abs(p)+'%';
 }
 function drawDetail(){
-  if(moveMissing()){$('#mv').hidden=true;return}
   const b=moveNodes.get(sel.id);if(!b){$('#mv').hidden=true;return}
   const mv=$('#mv');mv.dataset.mode='waterfall';
   $$('#mvUnit [data-unit]').forEach(btn=>btn.setAttribute('aria-pressed',btn.dataset.unit===reportUnit));
@@ -3376,10 +3391,12 @@ function movementEvolutionSpecs(){
 }
 function drawM(){
   const projection=moveProjection(),unavailable=projection?.available!==true;
-  const missing=moveMissing(),message=$('#mUnavailable');
-  message.hidden=!unavailable&&!missing;
+  const info=moveMissingInfo(),message=$('#mUnavailable');
+  message.hidden=!unavailable&&!info.count;
+  message.className=unavailable?'rc-empty':'classification-note';
+  const where=info.months.length?` in ${info.months.join(', ')}`:' across the report window';
   message.textContent=unavailable?`${MOVE_LABELS[moveMeasure]} unavailable · ${projection?.reason||'Saved measure data is unavailable.'}`:
-    missing?`${f(missing)} saved ${unitLabel()} values are missing across the report window. Opening and closing show known amounts. Movement comparisons are unavailable in this unit.`:'';
+    info.count?`${f(info.count)} saved ${unitLabel()} value${info.count===1?' is':'s are'} missing${where} within the selected scope. Figures show known saved amounts; missing values are not zero.`:'';
   $('#mT').closest('.sheet').hidden=unavailable;
   if(unavailable)return;
   mcols.find(c=>c.k==='now').h=SERIES.start+'→'+latestMonth+' ('+unitLabel()+')';
@@ -5175,8 +5192,7 @@ function movementCsvRows(source,selected,dates,openingDate,measure='Exposure',mi
     for(const unit of ['bdt','kl']){
       const cells=chosen.map(c=>unit==='bdt'?c:c.kl),add=k=>cells.some(c=>c[k]!=null)?sum(cells.map(c=>c[k])):null;
       const lm=add('lm'),carried=add('o'),added=add('n'),closing=num(carried)+num(added),reduction=lm==null?null:lm-num(carried);
-      const partial=Boolean(missing[unit]);
-      Object.assign(row,{['opening_'+unit]:lm,['carried_'+unit]:partial?null:carried,['new_'+unit]:partial?null:added,['closing_'+unit]:closing,['net_reduction_'+unit]:partial?null:reduction,['net_change_pct_'+unit]:!partial&&lm>0?(closing-lm)/lm*100:null,['missing_saved_'+unit+'_rows']:missing[unit]??null});
+      Object.assign(row,{['opening_'+unit]:lm,['carried_'+unit]:carried,['new_'+unit]:added,['closing_'+unit]:closing,['net_reduction_'+unit]:reduction,['net_change_pct_'+unit]:lm>0?(closing-lm)/lm*100:null,['missing_saved_'+unit+'_rows']:missing[unit]??null});
     }
     rows.push(row);
   });

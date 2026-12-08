@@ -86,12 +86,13 @@ def read_raw_reports(history_dir: Path):
 
 def _movement_measures_ready(series: dict) -> bool:
     measures = series.get('measures')
-    return (series.get('measure_version') == 4 and isinstance(measures, dict)
+    return (series.get('measure_version') == 5 and isinstance(measures, dict)
             and set(measures) == {'stock', 'exposure', 'lnd'}
             and isinstance(series.get('categories'), list)
             and all(isinstance(value, dict) and isinstance(value.get('facets'), list)
                     and isinstance(value.get('available'), bool)
-                    and (not value['available'] or isinstance(value.get('missing_rows'), dict))
+                    and (not value['available'] or (isinstance(value.get('missing_rows'), dict)
+                                                    and isinstance(value.get('missing_detail'), list)))
                     for value in measures.values()))
 
 
@@ -198,7 +199,7 @@ def upgrade_report(data: dict, history_dir: Path, report_path: Path, input_dir: 
 
         data.update(enrich_payload(data, history, current, input_dir))
         changed = True
-    elif movement_upgrade and series.get('measure_version') != 4 and isinstance(series.get('measures'), dict):
+    elif movement_upgrade and series.get('measure_version') != 5 and isinstance(series.get('measures'), dict):
         measures = series['measures']
         if 'good_stock' in measures and 'stock' not in measures:
             measures.pop('good_stock', None)
