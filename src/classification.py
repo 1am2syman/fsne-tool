@@ -2,7 +2,10 @@
 
 Labels never change calculated amounts. Unknown labels remain reviewable, and a
 Good label is valid only with two known zero exposure amounts and no contrary
-source evidence. Annotation preserves every original column, including labels.
+source evidence. On fresh >10M stock (rsl_days > 300), genuinely absent demand
+history (null/blank avg_sec_m) still counts in incomplete-input coverage but
+does not contradict Good stock because the FSNE schedule assigns zero risk.
+Annotation preserves every original column, including labels.
 """
 from dataclasses import dataclass
 
@@ -23,10 +26,12 @@ _STATUS_ALIASES = {
 }
 _EXPOSURE = {"bdt": ("exposure_bdt", "exposure"), "kl": ("exposure_kl", "exp_vol")}
 _LND = {"bdt": ("lnd_fc_bdt", "lnd"), "kl": ("lnd_fc_kl", "lnd_vol")}
+_RSL_NOT_ACTIONABLE_DAYS = 90
+_RSL_GOOD_DAYS = 300
+_DEMAND_INPUT = ("avg_sec_m", "avg_sec")
 # These inputs are retained by reports/history. Absent fields permit thin fact
 # frames; present but invalid fields must not certify a calculated zero as safe.
-_INPUTS = (
-    ("avg_sec_m", "avg_sec"),
+_REQUIRED_INPUTS = (
     ("total_closing_stock_kl", "Closing Stock"),
     ("total_closing_stock_bdt", "DB Landing value"),
     ("rsl_days",),
@@ -49,6 +54,10 @@ def canonical_status(value: object) -> str | None:
     return _STATUS_ALIASES.get(lower, text)
 
 
+def _has_any(frame: pl.DataFrame, names: tuple[str, ...]) -> bool:
+    return any(name in frame.columns for name in names)
+
+
 def _number(frame: pl.DataFrame, names: tuple[str, ...]) -> pl.Expr:
     # Schema precedence is deliberate: a null authoritative measure must not be
     # silently replaced by a stale alias from a joined table.
@@ -60,16 +69,71 @@ def _known(value: pl.Expr) -> pl.Expr:
     return value.is_finite().fill_null(False)
 
 
-def _incomplete_inputs(frame: pl.DataFrame) -> pl.Expr:
-    checks = []
-    for names in _INPUTS:
-        if any(name in frame.columns for name in names):
+def _absent(frame: pl.DataFrame, name: str) -> pl.Expr:
+    raw = pl.col(name)
+    if frame.schema[name] == pl.String:
+        return raw.is_null() | (raw.str.strip_chars() == "").fill_null(False)
+    return raw.is_null()
+
+
+def _corrupt_number(frame: pl.DataFrame, names: tuple[str, ...]) -> pl.Expr:
+    """True for NaN/Inf or nonblank cells that fail numeric conversion."""
+    name = next((n for n in names if n in frame.columns), None)
+    if name is None:
+        return pl.repeat(False, pl.len(), dtype=pl.Boolean)
+    num = pl.col(name).cast(pl.Float64, strict=False)
+    nonfinite = (num.is_nan() | num.is_infinite()).fill_null(False)
+    unparseable = (~_absent(frame, name)) & num.is_null()
+    return nonfinite | unparseable
+
+
+def _incomplete_inputs(frame: pl.DataFrame) -> tuple[pl.Expr, pl.Expr]:
+    """Return (any_incomplete, blocking_incomplete) over source inputs.
+
+    On full reports (frames carrying `rsl_days`), both closing-stock inputs and
+    the demand column are expected through their supported aliases: absent stock
+    columns block Good stock, and an absent demand column is counted in
+    incomplete-input coverage. Thin exposure-only frames lacking `rsl_days`
+    retain compatibility by checking only present input columns.
+
+    Fresh >10M stock (rsl_days > 300) without prior secondary-sales history has
+    a genuinely absent avg_sec_m and zero FSNE risk by rule; keep it visible in
+    incomplete-input diagnostics without turning Good stock into a conflict.
+    Corrupt, negative, or non-finite demand rates still block Good stock.
+    """
+    has_rsl = "rsl_days" in frame.columns
+    rsl_over_10m = (
+        _known(_number(frame, ("rsl_days",)))
+        & (_number(frame, ("rsl_days",)) > _RSL_GOOD_DAYS).fill_null(False)
+        if has_rsl
+        else pl.repeat(False, pl.len(), dtype=pl.Boolean)
+    )
+    all_checks, blocking_checks = [], []
+    for names in _REQUIRED_INPUTS:
+        if _has_any(frame, names):
             value = _number(frame, names)
             valid = _known(value)
             if names != ("rsl_days",):
                 valid = valid & (value >= 0).fill_null(False)
-            checks.append(~valid)
-    return pl.any_horizontal(checks) if checks else pl.lit(False)
+            missing_or_invalid = ~valid
+            all_checks.append(missing_or_invalid)
+            blocking_checks.append(missing_or_invalid)
+        elif has_rsl:
+            all_checks.append(pl.repeat(True, pl.len(), dtype=pl.Boolean))
+            blocking_checks.append(pl.repeat(True, pl.len(), dtype=pl.Boolean))
+    demand_col = next((name for name in _DEMAND_INPUT if name in frame.columns), None)
+    if demand_col is not None:
+        value = pl.col(demand_col).cast(pl.Float64, strict=False)
+        valid = _known(value) & (value >= 0).fill_null(False)
+        all_checks.append(~valid)
+        blocking_checks.append(~valid & ~(_absent(frame, demand_col) & rsl_over_10m))
+    elif has_rsl:
+        all_checks.append(pl.repeat(True, pl.len(), dtype=pl.Boolean))
+        blocking_checks.append(~rsl_over_10m)
+    return (
+        pl.any_horizontal(all_checks) if all_checks else pl.repeat(False, pl.len(), dtype=pl.Boolean),
+        pl.any_horizontal(blocking_checks) if blocking_checks else pl.repeat(False, pl.len(), dtype=pl.Boolean),
+    )
 
 
 @dataclass(frozen=True)
@@ -79,6 +143,8 @@ class _Policy:
     issue: pl.Expr
     incomplete: pl.Expr
     unknown: pl.Expr
+    good_valid: pl.Expr
+    suggested: pl.Expr
 
 
 def _policy(frame: pl.DataFrame) -> _Policy:
@@ -91,23 +157,60 @@ def _policy(frame: pl.DataFrame) -> _Policy:
     lnd = [_number(frame, names) for names in _LND.values()]
     positive = pl.any_horizontal([(_known(v) & (v > 0)).fill_null(False) for v in exposure + lnd])
     missing = pl.any_horizontal([~_known(v) for v in exposure])
-    # Missing optional LND fields do not invalidate thin exposure-only frames,
-    # but explicitly invalid LND amounts are contrary evidence in full reports.
+    has_rsl = "rsl_days" in frame.columns
+    # On full reports (with rsl_days), both LND measures must be present and
+    # finite; thin exposure-only frames lacking rsl_days check only present LND.
     lnd_checks = [
         ~_known(_number(frame, names)) for names in _LND.values()
-        if any(name in frame.columns for name in names)
+        if has_rsl or _has_any(frame, names)
     ]
-    invalid_lnd = pl.any_horizontal(lnd_checks) if lnd_checks else pl.lit(False)
+    invalid_lnd = pl.any_horizontal(lnd_checks) if lnd_checks else pl.repeat(False, pl.len(), dtype=pl.Boolean)
     negative = pl.any_horizontal([(_known(v) & (v < 0)).fill_null(False) for v in exposure + lnd])
-    incomplete = _incomplete_inputs(frame)
-    conflict = good & (positive | missing | invalid_lnd | negative | incomplete)
+    corrupt_risk = pl.any_horizontal([
+        _corrupt_number(frame, names) for names in (*_EXPOSURE.values(), *_LND.values())
+    ])
+    rsl = _number(frame, ("rsl_days",))
+    rsl_known = _known(rsl) if has_rsl else pl.repeat(False, pl.len(), dtype=pl.Boolean)
+    rsl_over_10m = rsl_known & (rsl > _RSL_GOOD_DAYS).fill_null(False)
+    rsl_not_over_10m = rsl_known & (rsl <= _RSL_GOOD_DAYS).fill_null(False)
+    incomplete, blocking_incomplete = _incomplete_inputs(frame)
+    # Full reports (with rsl_days) require rsl_days > 300, both LND measures,
+    # and both stock inputs for Good stock; thin exposure-only frames without
+    # rsl_days retain zero-risk validation only.
+    good_valid = ~(positive | missing | invalid_lnd | negative | blocking_incomplete | rsl_not_over_10m)
+    conflict = good & ~good_valid
     issue = (pl.when(unknown).then(pl.lit("Unknown classification"))
              .when(good & positive).then(pl.lit("Good stock has positive exposure or LND"))
              .when(good & missing).then(pl.lit("Good stock has missing exposure amounts"))
              .when(good & (invalid_lnd | negative)).then(pl.lit("Good stock has invalid risk amounts"))
-             .when(good & incomplete).then(pl.lit("Good stock has incomplete source inputs"))
+             .when(good & blocking_incomplete).then(pl.lit("Good stock has incomplete source inputs"))
+             .when(good & rsl_not_over_10m).then(pl.lit("Good stock requires >10M RSL (rsl_days > 300)"))
              .otherwise(pl.lit(None, dtype=pl.String)))
-    return _Policy(label, conflict, issue, incomplete, unknown)
+    risk_suggest_ok = positive & ~negative & ~corrupt_risk & rsl_known
+    suggested = (
+        pl.when(good_valid & rsl_over_10m).then(pl.lit(STATUS_VALUES[3]))
+        .when(risk_suggest_ok & (rsl <= _RSL_NOT_ACTIONABLE_DAYS).fill_null(False)).then(pl.lit(STATUS_VALUES[1]))
+        .when(risk_suggest_ok).then(pl.lit(STATUS_VALUES[0]))
+        .otherwise(pl.lit(None, dtype=pl.String))
+    )
+    return _Policy(label, conflict, issue, incomplete, unknown, good_valid, suggested)
+
+
+def good_eligible(frame: pl.DataFrame) -> pl.Expr:
+    """True where frozen facts satisfy every Good-stock requirement."""
+    return _policy(frame).good_valid.alias("good_valid")
+
+
+def suggest_status(frame: pl.DataFrame) -> pl.Expr:
+    """Rule A calculation-merit status with explicit None (Unclassified) fallback.
+
+    - Finite rsl_days > 300, zero finite Exposure and LND in both units, and
+      valid required inputs -> RSL>10M_Good stock.
+    - Known positive Exposure or LND (with no negative/nonfinite risk anomaly)
+      and finite rsl_days -> Not actionable (<= 90) or Actionable (> 90).
+    - Insufficient or contradictory evidence -> None (displayed as Unclassified).
+    """
+    return _policy(frame).suggested.alias("suggested_status")
 
 
 def annotate(frame: pl.DataFrame) -> pl.DataFrame:

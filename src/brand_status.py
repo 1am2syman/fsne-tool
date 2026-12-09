@@ -13,14 +13,34 @@ ORDER = ['< 3M', '3M - 6M', '6M - 10M', '> 10M']
 METRICS = ['stock', 'exposure', 'lnd']
 KEYS = ['month', 'town', 'brand', 'parent', 'description', 'rsl', 'category']
 COVERAGE = ['rows', 'conflict_rows', 'unclassified_rows', 'unknown_status_rows', 'incomplete_input_rows', 'missing_rows', 'conflict_known_total', 'unclassified_known_total']
+_MEASURES = {
+    'bdt': (
+        ('stock', ('total_closing_stock_bdt', 'DB Landing value'), True),
+        ('exposure', ('exposure_bdt', 'exposure'), False),
+        ('lnd', ('lnd_fc_bdt', 'lnd'), False),
+    ),
+    'kl': (
+        ('stock', ('total_closing_stock_kl', 'Closing Stock'), True),
+        ('exposure', ('exposure_kl', 'exp_vol'), False),
+        ('lnd', ('lnd_fc_kl', 'lnd_vol'), False),
+    ),
+}
+
+
+def _measure(frame: pl.DataFrame, names: tuple[str, ...], *, strict: bool, alias: str) -> pl.Expr:
+    source = next((name for name in names if name in frame.columns), None)
+    if source is None:
+        return pl.repeat(None, pl.len(), dtype=pl.Float64).alias(alias)
+    value = pl.col(source).cast(pl.Float64, strict=strict)
+    return pl.when(value.is_finite()).then(value).otherwise(None).alias(alias)
 
 
 def normalise(frame: pl.DataFrame, unit: str = "bdt") -> pl.DataFrame:
     def text(name: str) -> pl.Expr:
         return pl.col(name).cast(pl.String).str.strip_chars().replace('', None)
 
-    frame = annotate(frame)
-    return frame.select(
+    annotated = annotate(frame)
+    return annotated.select(
         parse_date('report_date').alias('date'),
         text('Town').fill_null('Unknown town').alias('town'),
         text('Brand Name').fill_null('Unknown brand').alias('brand'),
@@ -32,9 +52,8 @@ def normalise(frame: pl.DataFrame, unit: str = "bdt") -> pl.DataFrame:
         'classification_conflict', 'classification_issue', 'exposure_bdt_missing', 'exposure_kl_missing',
         pl.col('classification_unknown_status').cast(pl.Int64).alias('unknown_status_rows'),
         pl.col('classification_incomplete_inputs').cast(pl.Int64).alias('incomplete_input_rows'),
-        *[pl.when(pl.col(source).cast(pl.Float64, strict=target == 'stock').is_finite())
-          .then(pl.col(source).cast(pl.Float64, strict=target == 'stock')).otherwise(None).alias(target)
-          for source, target in zip([f'total_closing_stock_{unit}', f'exposure_{unit}', f'lnd_fc_{unit}'], METRICS, strict=True)],
+        *[_measure(frame, names, strict=strict, alias=target)
+          for target, names, strict in _MEASURES[unit]],
     ).filter(pl.col('date').is_not_null()).with_columns(
         pl.lit(1).alias('rows'),
         pl.col('classification_conflict').cast(pl.Int64).alias('conflict_rows'),

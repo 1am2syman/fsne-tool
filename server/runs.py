@@ -33,7 +33,7 @@ from typing import TYPE_CHECKING
 
 from . import plan_publication
 from .errors import RunError
-from .meta import STATUSES, decorate, previous_month
+from .meta import POLICY_VERSION, STATUSES, TRANSIENT_META, decorate, previous_month
 
 if TYPE_CHECKING:
     from .action_plans import ActionPlanCycle
@@ -204,6 +204,7 @@ class Store:
             self._switching = False
             self._request = threading.local()
             self.lock = threading.RLock()
+            self._classification_cache: dict[str, tuple[tuple[int, int, int, str], dict]] = {}
             self._cycle: ActionPlanCycle | None = None
             self.jobs: queue.Queue[str | None] = queue.Queue()
             self._job_operations = {}
@@ -232,18 +233,16 @@ class Store:
         return self._cycle
 
     def _recover_interrupted(self) -> None:
-        for meta in self.list():
+        for meta in self.list(include_classification=False):
             if meta["status"] in {"queued", "running"}:
                 meta.update(status="bad", error="Interrupted: the server restarted during this run")
                 self._write(meta)
-            elif meta["status"] == "ok":
-                self._backfill_label_counts(meta)
 
     def is_busy(self) -> bool:
         with self.lock:
             if self.process is not None or self.process_run is not None:
                 return True
-            return any(m["status"] in {"queued", "running"} for m in self.list())
+            return any(m["status"] in {"queued", "running"} for m in self.list(include_classification=False))
 
     def reconfigure(self, runs_dir: Path, history_dir: Path, *, seed_history: bool = False,
                     save=None, expected_settings=None) -> None:
@@ -306,6 +305,7 @@ class Store:
         self.dir, self.history_dir = roots.runs.resolve(), roots.history.resolve()
         if self._private_cache:
             self.cache_dir = self.dir / ".fsne-cache"
+        self._classification_cache.clear()
         try:
             self.recover_publications()
             self._recover_interrupted()
@@ -447,45 +447,107 @@ class Store:
         with self.lock:
             target = self.path(meta["id"]) / "meta.json"
             tmp = target.with_suffix(".tmp")
-            record = {key: value for key, value in meta.items() if key not in {"view_label", "view_flag"}}
+            record = {key: value for key, value in meta.items() if key not in TRANSIENT_META}
             tmp.write_text(json.dumps(record, indent=1))
             tmp.replace(target)
 
-    def _backfill_label_counts(self, meta: dict) -> None:
+    def _snapshot_classification(self, run_id: str, meta: dict) -> dict | None:
+        if meta.get("status") != "ok":
+            return None
+        run = self.dir / run_id
+        target = run / "history/snapshot.parquet"
+        if not target.is_file():
+            target = run / "history/snapshot.xlsx"
+        if not target.is_file():
+            return None
+        try:
+            stat = target.stat()
+        except OSError:
+            return None
+        key = (POLICY_VERSION, stat.st_mtime_ns, stat.st_size, target.name)
+        cached = self._classification_cache.get(run_id)
+        if cached is not None and cached[0] == key:
+            return dict(cached[1])
         summary = meta.get("summary") or {}
-        if {"mitigation_carried_batches", "mitigation_unlabelled_batches"} <= summary.keys():
-            return
-        snapshot = self.path(meta["id"]) / "history/snapshot.xlsx"
-        if not snapshot.is_file():
-            return
+        if (summary.get("classification_policy") == POLICY_VERSION
+                and summary.get("classification_snapshot_mtime") == stat.st_mtime_ns
+                and summary.get("classification_snapshot_size") == stat.st_size
+                and isinstance(summary.get("classification"), dict)):
+            diag = dict(summary["classification"])
+            self._classification_cache[run_id] = (key, diag)
+            return dict(diag)
+        import fastexcel
         import polars as pl
 
-        statuses = pl.read_excel(snapshot, columns=["batch_index", "mitigation_status"], infer_schema_length=0)["mitigation_status"]
-        labelled = int(statuses.is_not_null().sum())
-        self.update(meta["id"], summary={**summary, "mitigation_carried_batches": labelled,
-                                        "mitigation_unlabelled_batches": len(statuses) - labelled})
+        try:
+            diag = snapshot_classification_summary(target)
+        except (OSError, ValueError, KeyError, RuntimeError, RunError,
+                pl.exceptions.PolarsError, fastexcel.FastExcelError):
+            return None
+        self._classification_cache[run_id] = (key, diag)
+        return dict(diag)
 
-    def get(self, run_id: str) -> dict:
+    def _decorate_run(self, meta: dict, *, include_classification: bool = True) -> dict:
+        if include_classification and meta.get("status") == "ok":
+            meta = self._backfill_label_counts(meta)
+        decorated = decorate(meta)
+        if include_classification:
+            diag = self._snapshot_classification(decorated["id"], decorated)
+            if diag is not None:
+                decorated["classification"] = diag
+        return decorated
+
+    def _backfill_label_counts(self, meta: dict) -> dict:
+        summary = meta.get("summary") or {}
+        if {"mitigation_carried_batches", "mitigation_unlabelled_batches"} <= summary.keys():
+            return meta
+        snapshot = self.path(meta["id"]) / "history/snapshot.xlsx"
+        if not snapshot.is_file():
+            return meta
+        import fastexcel
+        import polars as pl
+
+        try:
+            statuses = pl.read_excel(snapshot, columns=["batch_index", "mitigation_status"], infer_schema_length=0)["mitigation_status"]
+            labelled = int(statuses.is_not_null().sum())
+        except (OSError, ValueError, KeyError, RuntimeError,
+                pl.exceptions.PolarsError, fastexcel.FastExcelError):
+            return meta
+        updated = {
+            **meta,
+            "summary": {**summary, "mitigation_carried_batches": labelled,
+                        "mitigation_unlabelled_batches": len(statuses) - labelled},
+        }
+        self._write(updated)
+        return updated
+
+    def get(self, run_id: str, *, include_classification: bool = True) -> dict:
         with self.lock:
             try:
-                return decorate(json.loads((self.path(run_id) / "meta.json").read_text()))
+                return self._decorate_run(
+                    json.loads((self.path(run_id) / "meta.json").read_text()),
+                    include_classification=include_classification,
+                )
             except FileNotFoundError:
                 raise RunError("Unknown run") from None
 
     def update(self, run_id: str, **fields: object) -> dict:
         with self.lock:
-            meta = self.get(run_id)
+            meta = self.get(run_id, include_classification=False)
             meta.update(fields)
             self._write(meta)
-            return decorate(meta)
+            return self._decorate_run(meta, include_classification=meta.get("status") == "ok")
 
-    def list(self) -> list[dict]:
+    def list(self, *, include_classification: bool = True) -> list[dict]:
         with self.lock:
             self.recover_publications()
             metas = []
             for p in sorted(self.dir.glob("RUN-*/meta.json"), reverse=True):
                 try:
-                    metas.append(decorate(json.loads(p.read_text())))
+                    metas.append(self._decorate_run(
+                        json.loads(p.read_text()),
+                        include_classification=include_classification,
+                    ))
                 except (OSError, ValueError):
                     continue
             return sorted(metas, key=lambda m: int(m["id"][4:]), reverse=True)
@@ -495,7 +557,7 @@ class Store:
         with self.lock:
             sequence = self.dir / ".last-run-id"
             last = int(sequence.read_text()) if sequence.exists() else 0
-            n = 1 + max(last, max((int(m["id"][4:]) for m in self.list()), default=0))
+            n = 1 + max(last, max((int(m["id"][4:]) for m in self.list(include_classification=False)), default=0))
             sequence.write_text(str(n))
             run_id = f"RUN-{n:04d}"
             (self.dir / run_id / "input").mkdir(parents=True)
@@ -718,6 +780,7 @@ class Store:
                 # Later runs must keep their own history after this source is deleted.
                 self._detach_history(run_id)
                 remove_run_tree(self.path(run_id))
+                self._classification_cache.pop(run_id, None)
             except OSError as exc:
                 # rmtree may have removed meta.json before encountering a locked
                 # file. Keep the run visible so the user can close it and retry.
@@ -728,7 +791,7 @@ class Store:
 
     def _detach_history(self, run_id: str) -> None:
         source = self.path(run_id).resolve()
-        for other in self.list():
+        for other in self.list(include_classification=False):
             if other["id"] == run_id:
                 continue
             for link in (self.path(other["id"]) / "history").glob("*.xlsx"):
@@ -741,7 +804,7 @@ class Store:
     def freeze_history_links(self, sources: list[Path]) -> None:
         """Keep older runs readable when a shared export is replaced or removed."""
         targets = {p.resolve() for p in sources}
-        for meta in self.list():
+        for meta in self.list(include_classification=False):
             for folder in ("history", "history-source"):
                 for link in (self.path(meta["id"]) / folder).glob("*.xlsx"):
                     if link.is_symlink() and link.resolve() in targets:
@@ -780,8 +843,17 @@ class Store:
             import polars as pl
 
             paths = sorted((run / "history").glob("saved-*.xlsx"))
-            accepted = (read_saved_report(run / "history/snapshot.xlsx")
-                        if meta.get("plan_upload") and (run / "history/snapshot.xlsx").exists() else None)
+            snapshot_xlsx = run / "history/snapshot.xlsx"
+            accepted = None
+            defaults = None
+            if snapshot_xlsx.exists():
+                has_accepted = bool(meta.get("accepted_revision") or meta.get("plan_upload"))
+                if has_accepted:
+                    accepted = read_saved_report(snapshot_xlsx)
+                elif meta.get("baseline_policy") != POLICY_VERSION:
+                    # Pre-v3 legacy unaccepted snapshot: keep saved entries as
+                    # defaults while still allowing current draft notes to overlay.
+                    defaults = read_saved_report(snapshot_xlsx)
             identity = {**signature, "run_id": run_id, "export_id": uuid.uuid4().hex}
             exports = run / "exports"
             exports.mkdir(exist_ok=True)
@@ -790,7 +862,7 @@ class Store:
                 frame = write_action_plan(
                     pl.read_parquet(parquet), meta["report_date"], staged / "workbook.xlsx",
                     {} if meta.get("history_override") else history_by_date(paths),
-                    entries=plan_notes.entries(run, plans), accepted=accepted,
+                    entries=plan_notes.entries(run, plans), accepted=accepted, defaults=defaults,
                 )
                 op = getattr(self._request, "operation", None)
                 if op is not None and op.cancel_event.is_set():
@@ -969,7 +1041,8 @@ class Store:
                 sorted((run / "history-source").glob("*.xlsx")),
                 label_counts=label_counts, carry_labels=not self.get(run_id).get("history_override", False),
             )
-        self.update(run_id, action_plan_format=0, summary={**self.get(run_id).get("summary", {}), **label_counts})
+        self.update(run_id, action_plan_format=0, baseline_policy=POLICY_VERSION,
+                    summary={**self.get(run_id, include_classification=False).get("summary", {}), **label_counts})
 
         self._step(run_id, 4, total, "building the stock-movement history")
         for query, name in (("movement_series", "movement_series"), ("movement_parents", "movement_parents")):
@@ -980,7 +1053,11 @@ class Store:
             run_id, "ui/build.py", "--data-dir", str(data), "--history-dir", str(hist),
             "--output-dir", str(out), "--payload", str(run / "data.json"), "--finalize-snapshot",
         )
-        self.update(run_id, summary={**self.get(run_id).get("summary", {}), **run_summary(out, hist, report_date)})
+        self._classification_cache.pop(run_id, None)
+        final_snap = hist / "snapshot.parquet"
+        snap_meta = snapshot_summary_fields(final_snap) if final_snap.is_file() else {}
+        self.update(run_id, summary={**self.get(run_id, include_classification=False).get("summary", {}),
+                                     **run_summary(out, hist, report_date), **snap_meta})
         return rows
 
     def history_paths(self) -> list[Path]:
@@ -988,7 +1065,7 @@ class Store:
         paths = sorted(self.history_dir.glob("*.xlsx"))
         paths.extend(
             self.path(m["id"]) / "history" / "snapshot.xlsx"
-            for m in reversed(self.list()) if m["status"] == "ok" and m["plan_state"] == "settled"
+            for m in reversed(self.list(include_classification=False)) if m["status"] == "ok" and m["plan_state"] == "settled"
         )
         return paths
 
@@ -1200,13 +1277,13 @@ def previous_plan(report_date: str, by_date: dict[str, Path]):
     return read_saved_report(by_date[max(candidates)]) if candidates else None
 
 
-def write_action_plan(frame, report_date: str, target: Path, by_date: dict[str, Path], entries=None, *, accepted=None):
+def write_action_plan(frame, report_date: str, target: Path, by_date: dict[str, Path], entries=None, *, accepted=None, defaults=None):
     """Use the same exact/fallback pair as snapshots; notes are draft prefills."""
     from .plan_baseline import build_baseline
 
     columns = ("action_plan", "mitigation_status")
     planning = [f"lm_{c}" for c in columns] + list(columns)
-    frame = build_baseline(frame, previous_plan(report_date, by_date), accepted=accepted, notes=entries)
+    frame = build_baseline(frame, previous_plan(report_date, by_date), accepted=accepted, notes=entries, defaults=defaults)
     frame = frame.select(*[c for c in frame.columns if c not in planning], *planning)
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target.parent) as staging:
@@ -1270,10 +1347,13 @@ def snapshot(
     )
     saved = build_baseline(saved, previous_plan(report_date, by_date) if carry_labels else None)
     if label_counts is not None:
-        labelled = saved["mitigation_status"].is_not_null().sum()
+        classified = int(saved["mitigation_status"].is_not_null().sum())
+        lm_matched = int(saved["lm_mitigation_status"].is_not_null().sum())
         label_counts.update(
-            mitigation_carried_batches=int(labelled),
-            mitigation_unlabelled_batches=saved.height - int(labelled),
+            mitigation_calculated_batches=classified,
+            mitigation_unclassified_batches=saved.height - classified,
+            mitigation_carried_batches=lm_matched,
+            mitigation_unlabelled_batches=saved.height - classified,
         )
     hist_dir.mkdir(parents=True, exist_ok=True)
     for old in hist_dir.iterdir():
@@ -1283,3 +1363,56 @@ def snapshot(
     saved.write_excel(hist_dir / "snapshot.xlsx", worksheet="Sheet1", float_precision=15)
     saved.write_parquet(hist_dir / "snapshot.parquet")
     return frame.height
+
+
+def snapshot_classification_summary(path: Path) -> dict:
+    """Live classification diagnostics derived from an authoritative snapshot file."""
+    import polars as pl
+
+    from src.classification import annotate, coverage, report_category
+    from src.saved_reports import read_saved_report
+
+    frame = pl.read_parquet(path) if path.suffix == ".parquet" else read_saved_report(path)
+    ann = annotate(frame).with_columns(report_category(frame))
+    cov = coverage(frame)
+    bdt = cov["units"]["bdt"]
+    kl = cov["units"]["kl"]
+    conflict_mask = ann["classification_conflict"]
+    unclass_mask = ann["category"] == "Unclassified"
+    conflict_bdt_known = int((conflict_mask & ~ann["exposure_bdt_missing"]).sum())
+    conflict_kl_known = int((conflict_mask & ~ann["exposure_kl_missing"]).sum())
+    unclass_bdt_known = int((unclass_mask & ~ann["exposure_bdt_missing"]).sum())
+    unclass_kl_known = int((unclass_mask & ~ann["exposure_kl_missing"]).sum())
+    return {
+        "rows": int(cov["rows"]),
+        "conflicts": int(cov["conflict_rows"]),
+        "unclassified": int(cov["unclassified_rows"]),
+        "unknown_status": int(cov["unknown_status_rows"]),
+        "classified": int(cov["rows"] - cov["unclassified_rows"]),
+        "incomplete_inputs": int(cov["incomplete_input_rows"]),
+        "conflict_bdt": float(bdt["conflict_known_total"]) if conflict_bdt_known else None,
+        "conflict_kl": float(kl["conflict_known_total"]) if conflict_kl_known else None,
+        "unclassified_bdt": float(bdt["unclassified_known_total"]) if unclass_bdt_known else None,
+        "unclassified_kl": float(kl["unclassified_known_total"]) if unclass_kl_known else None,
+        "conflict_bdt_known_rows": conflict_bdt_known,
+        "conflict_kl_known_rows": conflict_kl_known,
+        "unclassified_bdt_known_rows": unclass_bdt_known,
+        "unclassified_kl_known_rows": unclass_kl_known,
+        "bdt_missing": int(bdt["missing_rows"]),
+        "kl_missing": int(kl["missing_rows"]),
+    }
+
+
+def snapshot_summary_fields(path: Path) -> dict:
+    """Persist policy-stamped classification diagnostics beside snapshot mtime/size."""
+    stat = path.stat()
+    diag = snapshot_classification_summary(path)
+    return {
+        "mitigation_calculated_batches": diag["classified"],
+        "mitigation_unclassified_batches": diag["unclassified"],
+        "mitigation_unlabelled_batches": diag["unclassified"],
+        "classification": diag,
+        "classification_policy": POLICY_VERSION,
+        "classification_snapshot_mtime": stat.st_mtime_ns,
+        "classification_snapshot_size": stat.st_size,
+    }

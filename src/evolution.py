@@ -89,7 +89,7 @@ LENSES = [
 LENS_BY_ID = {lens["id"]: lens for lens in LENSES}
 UNITS = {"bdt": {"div": CR, "label": "Cr", "title": "Cr BDT", "scale": 1.0}, "kl": {"div": 1000.0, "label": "KL", "title": "KL", "scale": 1000.0}}
 
-SCHEMA = 26
+SCHEMA = 27  # Policy v3: Good stock requires >10M RSL (rsl_days > 300) and complete stock/LND inputs.
 MAX_SELECTION_DEPTH = 32
 FILTER_KEYS = ("town", "parent", "material", "brand", "rsl", "category", "mitigation")
 MIN_LINK = 0.5  # a link below half a BDT (or half a litre) is rounding noise; the cut is made after summing the link

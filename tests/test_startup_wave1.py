@@ -23,6 +23,7 @@ from server.meta import (
     MOVEMENT_METHOD,
     MOVEMENT_SCOPE,
     NOT_ACTIONABLE_COLS,
+    POLICY_VERSION,
 )
 from server.runs import Store
 from tests.test_payload_codec import _sample_payload
@@ -44,7 +45,9 @@ def _upgrade_ready_payload() -> dict:
     payload['SERIES']['categories'] = ['Actionable', 'Non actionable', 'Incorrect stock', 'Good stock', 'Classification conflict', 'Unclassified']
     payload['SERIES']['measures'] = {key: {'available': True, 'missing_rows': {'bdt': 0, 'kl': 0}, 'missing_detail': [], 'facets': []}
                                      for key in ('stock', 'exposure', 'lnd')}
+    payload['SERIES']['classification_policy'] = POLICY_VERSION
     payload['STATUS']['reporting_schema'] = 2
+    payload['STATUS']['classification_policy'] = POLICY_VERSION
     payload["NOTACTIONABLES"] = {"cols": list(NOT_ACTIONABLE_COLS), "groups": ["< 3M"], "months": []}
     payload["ACTIONPLANS"] = {
         "rescue": {
@@ -82,6 +85,49 @@ class Wave1StartupTests(unittest.TestCase):
         )
         self.assertEqual(res.returncode, 0, res.stderr or res.stdout)
         self.assertEqual(res.stdout.strip(), "OK")
+
+    def test_store_startup_with_legacy_completed_run_missing_summary_avoids_polars(self):
+        import polars as pl
+
+        with tempfile.TemporaryDirectory(prefix="fsne-w1-legacy-boot-") as temp:
+            root = Path(temp)
+            run_dir = root / "runs" / "RUN-0001"
+            (run_dir / "history").mkdir(parents=True)
+            (root / "history").mkdir(parents=True)
+            pl.DataFrame({
+                "batch_index": ["b1", "b2"],
+                "mitigation_status": ["Actionable", None],
+                "exposure_bdt": [10.0, 20.0],
+                "exposure_kl": [0.1, 0.2],
+            }).write_excel(run_dir / "history" / "snapshot.xlsx")
+            (run_dir / "meta.json").write_text(json.dumps({
+                "id": "RUN-0001", "label": "Legacy run", "status": "ok",
+                "plan_state": "provisional", "report_date": "2026-08-31",
+                "created": "2026-09-01T00:00:00+00:00", "summary": {},
+            }))
+            script = (
+                "import sys\n"
+                "from pathlib import Path\n"
+                "from server.runs import Store\n"
+                f"s = Store(Path({str(root / 'runs')!r}), Path({str(root / 'history')!r}), start_worker=False)\n"
+                "heavy = [m for m in ('polars', 'openpyxl', 'fastexcel', 'xlsxwriter') if m in sys.modules]\n"
+                "assert not heavy, f'Heavy packages imported during legacy Store startup: {heavy}'\n"
+                "meta = s.get('RUN-0001')\n"
+                "assert meta['summary']['mitigation_carried_batches'] == 1\n"
+                "assert meta['summary']['mitigation_unlabelled_batches'] == 1\n"
+                "s.close()\n"
+                "print('OK')\n"
+            )
+            res = subprocess.run(
+                [sys.executable, "-c", script],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr or res.stdout)
+            self.assertEqual(res.stdout.strip(), "OK")
 
     def test_live_wire_cache_thin_shell_assets_samples_and_zero_data_reread(self):
         with tempfile.TemporaryDirectory(prefix="fsne-w1-wire-") as temp:

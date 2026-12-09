@@ -15,6 +15,7 @@
 'use strict';
 const GOOD = 'RSL>10M_Good stock';
 const STATUSES = Object.freeze(['Actionable', 'Not actionable', 'Incorrect Stock', GOOD]);
+const CONFLICT_STATUSES = Object.freeze(['Actionable', 'Not actionable', 'Incorrect Stock']);
 const CHOICES = Object.freeze(['keep', 'use', 'set']);
 const PAGE_SIZE = 50;
 const LIST_PREVIEW = 20;
@@ -28,9 +29,15 @@ const FILTERS = Object.freeze({
   plans: 'Plan remark changes',
   all: 'All reviewed rows',
 });
+const CONFLICT_FILTERS = Object.freeze({
+  all: 'All conflicts',
+  pending: 'Needs a decision',
+  decided: 'Decided',
+});
 const SOURCES = {
-  returned: 'Returned workbook', accepted: 'Accepted plan', previous_exact: 'Carried from last month',
-  previous_fallback: 'Carried from last month (matched batch)', blank: 'No earlier entry', notes: 'Draft note',
+  returned: 'Returned workbook', accepted: 'Accepted plan', calculated: 'Calculated from report',
+  previous_exact: 'Carried from last month', previous_fallback: 'Carried from last month (matched batch)',
+  blank: 'No earlier entry', notes: 'Draft note',
 };
 const KINDS = {classification: 'Status change', cleared: 'Status cleared', conflict: 'Classification conflict', plan: 'Plan remark change'};
 
@@ -67,9 +74,10 @@ function rowFacts(row) {
   const conflict = row.classification_conflict === true;
   const unknownBefore = before != null && !isStatus(before);
   const unknownProposal = proposed != null && !isStatus(proposed);
-  // The server marks a row as a conflict when the accepted or proposed Good label contradicts the
-  // frozen facts; for other rows, nonzero or unavailable exposure already rules Good out.
-  const goodBlocked = (conflict && (before === GOOD || proposed === GOOD)) || exposureAtRisk(row);
+  // Prefer the server's authoritative Good-eligibility flag when present; fall back to
+  // conflict/exposure heuristics only for thin rows lacking good_valid.
+  const goodBlocked = row.good_valid === false
+    || (row.good_valid !== true && ((conflict && (before === GOOD || proposed === GOOD)) || exposureAtRisk(row)));
   let useProblem = null;
   if (unknownProposal) useProblem = `“${proposed}” is not a recognised status. Keep the accepted status or set one.`;
   else if (proposed === GOOD && goodBlocked) useProblem = 'Good stock is not valid for this batch: ' + (row.issue || 'its exposure is positive or unavailable') + '.';
@@ -79,8 +87,10 @@ function rowFacts(row) {
     keepNeedsReason: conflict && before === GOOD,
     keepLabel: unknownBefore ? 'Keep as Unclassified' : 'Keep accepted',
     planChanged: text(row.before_plan) !== text(row.proposed_plan),
-    // Conflicts and unrecognised statuses always need an individual decision.
+    // Routine changes and valid conflict resolutions are approved by separate explicit grouped actions.
+    // Unresolved conflicts and unrecognised statuses still carry useProblem and need individual decisions.
     groupEligible: required && !conflict && !useProblem,
+    conflictResolvable: required && conflict && !useProblem,
   };
 }
 
@@ -179,6 +189,24 @@ class PlanReview {
   /** Explicit grouped approval. Returns how many rows it decided; Undo reverts only those. */
   useEligible() {
     const rows = this.eligible();
+    for (const r of rows) this.decisions.set(r.index, {...this.decisions.get(r.index), choice: 'use'});
+    this.lastGroup = rows.map(r => r.index);
+    return rows.length;
+  }
+
+  /** Conflict rows whose returned status validly resolves the conflict, still undecided. */
+  resolvableConflicts() {
+    return this.rows.filter(r => r.facts.conflictResolvable && !this.decisions.get(r.index)?.choice);
+  }
+
+  /** True when this check includes any valid conflict resolutions (decided or undecided). */
+  hasResolvableConflicts() {
+    return this.rows.some(r => r.facts.conflictResolvable);
+  }
+
+  /** Explicit grouped approval for valid conflict resolutions. Undo reverts only those. */
+  useConflictResolutions() {
+    const rows = this.resolvableConflicts();
     for (const r of rows) this.decisions.set(r.index, {...this.decisions.get(r.index), choice: 'use'});
     this.lastGroup = rows.map(r => r.index);
     return rows.length;
@@ -362,6 +390,11 @@ function groupLabel(review) {
   return eligible ? `Use proposed for ${plural(eligible, 'eligible row')}` : 'No undecided rows are eligible for Use proposed';
 }
 
+function conflictGroupLabel(review) {
+  const resolvable = review.resolvableConflicts().length;
+  return resolvable ? `Use proposed for ${plural(resolvable, 'resolved conflict')}` : 'No undecided resolved conflicts';
+}
+
 function listPreview(items, line) {
   const shown = items.slice(0, LIST_PREVIEW).map(item => `<li>${line(item)}</li>`).join('');
   const more = items.length > LIST_PREVIEW ? `<li class="pr-more">and ${count(items.length - LIST_PREVIEW)} more</li>` : '';
@@ -407,6 +440,9 @@ function reviewMarkup(review, filename = '') {
     + `<div class="plan-review-tools"><label class="pr-search"><span>Search</span><input type="search" id="prSearch" value="${esc(review.query)}" placeholder="Batch, status, remark or issue"></label>`
     + `<label class="pr-filter"><span>Show</span><select id="prFilter">${filters}</select></label>`
     + `<button type="button" class="btn sm" id="prGroupUse"${review.eligible().length ? '' : ' disabled'}>${esc(groupLabel(review))}</button>`
+    + (review.hasResolvableConflicts()
+      ? `<button type="button" class="btn sm" id="prGroupResolve"${review.resolvableConflicts().length ? '' : ' disabled'}>${esc(conflictGroupLabel(review))}</button>`
+      : '')
     + `<button type="button" class="btn sm ghost" id="prUndoGroup"${review.lastGroup.length ? '' : ' hidden'}>Undo</button></div>`
     + `<p class="pr-pending${review.pendingCount() ? ' is-pending' : ''}" id="prPending" role="status" aria-live="polite">${esc(pendingText(review))}</p>`
     + '<div class="plan-review-scroll"><table class="plan-review-table"><caption class="sr-only">Returned classifications needing review</caption><thead><tr>'
@@ -417,7 +453,8 @@ function reviewMarkup(review, filename = '') {
 
 /* ---- Failure advice: stale or replaced checks need a fresh file, never a forced accept. ---- */
 
-/** {kind, advice} for a server error: 'export' needs a fresh download, 'recheck' needs a new check. */
+/** {kind, advice} for a server error: 'export' needs a fresh download, 'recheck' needs a new check,
+ *  'refresh-conflicts' needs a fresh conflict list for the updated revision. */
 function failureAdvice(message) {
   const m = text(message);
   if (/download a fresh|different run|identity was changed|untagged/i.test(m)) {
@@ -425,6 +462,9 @@ function failureAdvice(message) {
   }
   if (/check (the file|it) again|plan check has expired|run changed during upload/i.test(m)) {
     return {kind: 'recheck', advice: 'Nothing was published. Check the returned file again to start a fresh review.'};
+  }
+  if (/changed while you were reviewing|refresh conflicts/i.test(m)) {
+    return {kind: 'refresh-conflicts', advice: 'Nothing was published. Refresh conflicts to load the latest revision.'};
   }
   return {kind: null, advice: ''};
 }
@@ -436,12 +476,488 @@ function errorBatch(message, review) {
   return key && review.rows.some(r => r.key === key) ? key : null;
 }
 
+/* ---- In-app conflict resolver ---- */
+
+/** Sparse in-app resolution state for one published snapshot revision. Nothing is preselected. */
+class ConflictResolver {
+  constructor(data, {pageSize = PAGE_SIZE} = {}) {
+    if (!data || typeof data.revision !== 'string' || !data.revision || !Array.isArray(data.rows)) {
+      throw new Error('This conflict response has no row details. Refresh conflicts and try again.');
+    }
+    const seen = new Set();
+    for (const row of data.rows) {
+      if (row == null || row.batch_index == null || seen.has(String(row.batch_index))) {
+        throw new Error('The conflict response repeats or omits a batch. Refresh conflicts and try again.');
+      }
+      seen.add(String(row.batch_index));
+    }
+    this.data = data;
+    this.revision = data.revision;
+    this.pageSize = pageSize;
+    this.rows = data.rows.map((row, index) => ({index, key: String(row.batch_index), row}));
+    this.decisions = new Map();
+    this.query = '';
+    this.filter = 'all';
+    this.issueFilter = '';
+    this.page = 0;
+    this.expired = false;
+    this.lastBulk = [];
+  }
+
+  entry(index) {
+    const entry = this.rows[index];
+    if (!entry) throw new Error('Unknown conflict row');
+    return entry;
+  }
+
+  decision(index) {
+    return this.decisions.get(index);
+  }
+
+  issues() {
+    return [...new Set(this.rows.map(r => r.row.issue).filter(Boolean))];
+  }
+
+  setStatus(index, status) {
+    this.entry(index);
+    if (status !== undefined && status !== null && !CONFLICT_STATUSES.includes(status)) {
+      throw new Error('Choose a valid non-Good status or Unclassified.');
+    }
+    const prev = this.decisions.get(index) || {};
+    if (status === undefined && !text(prev.reason).trim()) this.decisions.delete(index);
+    else this.decisions.set(index, {...prev, status});
+    this.lastBulk = [];
+  }
+
+  setReason(index, reason) {
+    this.entry(index);
+    const trimmed = text(reason).slice(0, REASON_LIMIT);
+    const prev = this.decisions.get(index) || {};
+    if (prev.status === undefined && !trimmed.trim()) this.decisions.delete(index);
+    else this.decisions.set(index, {...prev, reason: trimmed});
+    this.lastBulk = [];
+  }
+
+  problem(index) {
+    this.entry(index);
+    const d = this.decisions.get(index);
+    if (!d) return null;
+    const reason = text(d.reason).trim();
+    if (d.status === undefined && !reason) return null;
+    if (d.status === undefined) return 'Choose a status or clear the reason.';
+    if (d.status !== null && !CONFLICT_STATUSES.includes(d.status)) return 'Choose a valid non-Good status or Unclassified.';
+    return reason ? null : 'Give a reason for this resolution.';
+  }
+
+  isDecided(index) {
+    const d = this.decisions.get(index);
+    return !!d && d.status !== undefined && !this.problem(index);
+  }
+
+  decidedCount() {
+    return this.rows.filter(r => this.isDecided(r.index)).length;
+  }
+
+  incompleteCount() {
+    return this.rows.filter(r => this.problem(r.index)).length;
+  }
+
+  remainingCount() {
+    return this.rows.length - this.decidedCount();
+  }
+
+  ready() {
+    return !this.expired && this.decidedCount() > 0 && this.incompleteCount() === 0;
+  }
+
+  expire() {
+    this.expired = true;
+  }
+
+  matches(entry) {
+    const {row} = entry;
+    if (this.filter === 'pending' && this.isDecided(entry.index)) return false;
+    if (this.filter === 'decided' && !this.isDecided(entry.index)) return false;
+    if (this.issueFilter && row.issue !== this.issueFilter) return false;
+    const query = this.query.trim().toLowerCase();
+    if (!query) return true;
+    return [row.batch_index, row.town, row.brand, row.material_desc, row.rsl_group,
+      row.lm_mitigation_status, row.current_status, row.action_plan, row.issue, row.suggested_status]
+      .some(value => value != null && String(value).toLowerCase().includes(query));
+  }
+
+  matching() {
+    return this.rows.filter(entry => this.matches(entry));
+  }
+
+  undecidedMatching() {
+    return this.matching().filter(entry => !this.isDecided(entry.index));
+  }
+
+  undecidedSuggested() {
+    return this.undecidedMatching().filter(entry => CONFLICT_STATUSES.includes(entry.row.suggested_status));
+  }
+
+  hasAnySuggested() {
+    return this.rows.some(entry => CONFLICT_STATUSES.includes(entry.row.suggested_status));
+  }
+
+  applySuggested(reason) {
+    const clean = text(reason).trim().slice(0, REASON_LIMIT);
+    if (!clean) throw new Error('Give a shared reason before applying a bulk resolution.');
+    const targets = this.undecidedSuggested();
+    this.lastBulk = targets.map(entry => ({
+      index: entry.index,
+      prev: this.decisions.has(entry.index) ? {...this.decisions.get(entry.index)} : null,
+    }));
+    for (const entry of targets) this.decisions.set(entry.index, {status: entry.row.suggested_status, reason: clean});
+    return targets.length;
+  }
+
+  applyBulkStatus(status, reason) {
+    if (status !== null && !CONFLICT_STATUSES.includes(status)) {
+      throw new Error('Choose a valid status or Unclassified.');
+    }
+    const clean = text(reason).trim().slice(0, REASON_LIMIT);
+    if (!clean) throw new Error('Give a shared reason before applying a bulk resolution.');
+    const targets = this.undecidedMatching();
+    this.lastBulk = targets.map(entry => ({
+      index: entry.index,
+      prev: this.decisions.has(entry.index) ? {...this.decisions.get(entry.index)} : null,
+    }));
+    for (const entry of targets) this.decisions.set(entry.index, {status, reason: clean});
+    return {applied: targets.length, cleared: status === null ? targets.length : 0};
+  }
+
+  undoBulk() {
+    const undone = this.lastBulk.length;
+    for (const item of this.lastBulk) {
+      if (item.prev) this.decisions.set(item.index, item.prev);
+      else this.decisions.delete(item.index);
+    }
+    this.lastBulk = [];
+    return undone;
+  }
+
+  setFilter(filter) {
+    if (!CONFLICT_FILTERS[filter]) throw new Error('Unknown conflict filter');
+    this.filter = filter;
+    this.page = 0;
+  }
+
+  setIssueFilter(issue) {
+    this.issueFilter = text(issue);
+    this.page = 0;
+  }
+
+  setQuery(query) {
+    this.query = text(query);
+    this.page = 0;
+  }
+
+  setPage(page) {
+    this.page = Math.max(0, Math.floor(Number(page) || 0));
+  }
+
+  view() {
+    const matching = this.matching();
+    const pages = Math.max(1, Math.ceil(matching.length / this.pageSize));
+    this.page = Math.min(this.page, pages - 1);
+    const start = this.page * this.pageSize;
+    return {items: matching.slice(start, start + this.pageSize), total: matching.length, page: this.page, pages, start};
+  }
+
+  reveal(key) {
+    if (!this.rows.some(r => r.key === key)) return false;
+    this.filter = 'all';
+    this.issueFilter = '';
+    this.query = key;
+    this.page = 0;
+    return true;
+  }
+
+  payload() {
+    if (this.expired) throw new Error('This run changed while you were reviewing. Refresh conflicts and try again.');
+    const incomplete = this.incompleteCount();
+    if (incomplete) throw new Error(plural(incomplete, 'conflict row') + ' has an incomplete resolution.');
+    const decisions = {};
+    for (const r of this.rows) {
+      if (this.isDecided(r.index)) {
+        const d = this.decisions.get(r.index);
+        decisions[r.key] = {status: d.status, reason: text(d.reason).trim()};
+      }
+    }
+    if (!Object.keys(decisions).length) throw new Error('Choose at least one conflict resolution.');
+    return {revision: this.revision, decisions};
+  }
+}
+
+function riskAmountsMarkup(row) {
+  const exp = amountMarkup(row.exposure_bdt, 'BDT') + amountMarkup(row.exposure_kl, 'KL');
+  const lnd = amountMarkup(row.lnd_fc_bdt, 'BDT') + amountMarkup(row.lnd_fc_kl, 'KL');
+  return `<div class="pr-exp">${exp}</div><div class="pr-lnd"><small>LND:</small> ${lnd}</div>`;
+}
+
+function conflictRowState(resolver, index) {
+  const d = resolver.decision(index) || {};
+  const problem = resolver.problem(index);
+  const decided = resolver.isDecided(index);
+  return {
+    status: d.status === undefined ? '' : d.status === null ? BLANK : d.status,
+    reason: text(d.reason),
+    problem,
+    decided,
+  };
+}
+
+function conflictRowMarkup(resolver, entry) {
+  const {index, key, row} = entry;
+  const state = conflictRowState(resolver, index), label = esc(key);
+  const meta = [row.town, row.material_desc, row.rsl_days != null ? `${count(row.rsl_days)}d RSL` : row.rsl_group].filter(Boolean).join(' · ');
+  const options = [['', 'Choose status…'], ...CONFLICT_STATUSES.map(s => [s, s]), [BLANK, 'Unclassified (blank)']]
+    .map(([value, caption]) => `<option value="${esc(value)}"${state.status === value ? ' selected' : ''}>${esc(caption)}</option>`).join('');
+  const suggestChip = CONFLICT_STATUSES.includes(row.suggested_status)
+    ? `<span class="pr-suggest-chip">Suggested: ${esc(row.suggested_status)}</span>` : '';
+  const quickSuggest = CONFLICT_STATUSES.includes(row.suggested_status)
+    ? `<button type="button" class="btn sm ghost pr-suggest-btn" data-use-suggested="${index}">Use ${esc(row.suggested_status)}</button>` : '';
+  const lmPlan = row.lm_action_plan ? `<small class="pr-plan" title="${esc(row.lm_action_plan)}">Plan: ${esc(String(row.lm_action_plan).length > 72 ? String(row.lm_action_plan).slice(0, 71) + '…' : row.lm_action_plan)}</small>` : '';
+  const planNote = row.action_plan ? `<small class="pr-plan" title="${esc(row.action_plan)}">Plan: ${esc(String(row.action_plan).length > 72 ? String(row.action_plan).slice(0, 71) + '…' : row.action_plan)}</small>` : '';
+  return `<tr data-i="${index}" class="is-conflict"><th scope="row"><span class="pr-batch">${label}</span>${meta ? `<small>${esc(meta)}</small>` : ''}</th>`
+    + `<td>${statusMarkup(row.lm_mitigation_status ?? null)}${lmPlan}</td>`
+    + `<td>${statusMarkup(row.current_status ?? GOOD)}${planNote}</td>`
+    + `<td class="pr-amounts">${riskAmountsMarkup(row)}</td>`
+    + `<td><span class="pr-issue is-conflict">${esc(row.issue || 'Classification conflict')}</span>${suggestChip}</td>`
+    + `<td class="pr-decision"><div class="pr-choice${state.problem ? ' is-problem' : ''}${state.decided ? ' is-decided' : ''}" data-i="${index}">`
+    + `<div class="pr-resolve-row"><select data-cr-role="status" data-i="${index}" aria-label="New status for batch ${label}">${options}</select>${quickSuggest}</div>`
+    + `<input type="text" class="pr-reason" data-cr-role="reason" data-i="${index}" maxlength="${REASON_LIMIT}" value="${esc(state.reason)}" placeholder="Reason (required)" aria-label="Resolution reason for batch ${label}">`
+    + `<small class="pr-row-note${state.problem ? ' is-problem' : ''}" id="cr-note-${index}" aria-live="polite">${esc(state.problem || '')}</small></div></td></tr>`;
+}
+
+function conflictRowsMarkup(resolver, view = resolver.view()) {
+  if (!view.items.length) return `<tr class="pr-empty"><td colspan="6">${resolver.query || resolver.issueFilter ? 'No conflict rows match this filter.' : 'No rows in this view.'}</td></tr>`;
+  return view.items.map(entry => conflictRowMarkup(resolver, entry)).join('');
+}
+
+function conflictPendingText(resolver) {
+  if (resolver.expired) return 'This run changed while you were reviewing. Refresh conflicts to continue.';
+  const total = resolver.rows.length, decided = resolver.decidedCount(), incomplete = resolver.incompleteCount();
+  if (incomplete) return `${plural(incomplete, 'row')} need both a status and a reason before applying.`;
+  if (!decided) return `0 of ${count(total)} conflicts decided. Resolve all ${count(total)} to unblock settlement.`;
+  const remaining = total - decided;
+  if (remaining) return `${count(decided)} of ${count(total)} conflicts decided (${count(remaining)} will remain blocked until resolved).`;
+  return `All ${count(total)} conflicts decided. Applying updates this run without replacing sales’ workbook.`;
+}
+
+function conflictBulkButtonLabel(resolver, bulkStatus) {
+  const n = resolver.undecidedMatching().length;
+  if (!n) return 'No undecided matching conflicts';
+  if (bulkStatus === BLANK) return `Clear ${plural(n, 'conflict')} to Unclassified`;
+  if (CONFLICT_STATUSES.includes(bulkStatus)) return `Set ${plural(n, 'conflict')} to ${bulkStatus}`;
+  return `Apply status to ${plural(n, 'visible conflict')}`;
+}
+
+function conflictSuggestedButtonLabel(resolver) {
+  const n = resolver.undecidedSuggested().length;
+  return n ? `Apply suggested to ${plural(n, 'conflict')}` : 'No undecided suggested conflicts';
+}
+
+/** Complete in-app conflict resolver modal body. */
+function conflictMarkup(resolver) {
+  const cov = resolver.data.coverage || {}, bdt = cov.units?.bdt, kl = cov.units?.kl;
+  const total = resolver.rows.length, decided = resolver.decidedCount();
+  const chips = [
+    [plural(total, 'conflict'), 'is-bad'],
+    bdt ? [`Conflict exposure: ${amountText(bdt.conflict_known_total, 'BDT') ?? 'Unavailable'} BDT`
+      + (kl ? ` · ${amountText(kl.conflict_known_total, 'KL') ?? 'Unavailable'} KL` : ''), ''] : null,
+    [`${count(decided)} decided`, decided === total && total ? 'is-next' : ''],
+    [`${count(total - decided)} remaining`, ''],
+  ].filter(Boolean).map(([label, cls]) => `<span class="pr-chip ${cls}">${esc(label)}</span>`).join('');
+  const filters = Object.entries(CONFLICT_FILTERS)
+    .map(([v, l]) => `<option value="${v}"${resolver.filter === v ? ' selected' : ''}>${l}</option>`).join('');
+  const issues = [['', 'All issues'], ...resolver.issues().map(i => [i, i])]
+    .map(([v, l]) => `<option value="${esc(v)}"${resolver.issueFilter === v ? ' selected' : ''}>${esc(l)}</option>`).join('');
+  const bulkOptions = [['', 'Choose bulk status…'], ...CONFLICT_STATUSES.map(s => [s, s]), [BLANK, 'Unclassified (blank)']]
+    .map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('');
+  const view = resolver.view();
+  return `<div class="plan-review conflict-resolver"><div class="plan-review-summary" id="crChips">${chips}</div>`
+    + '<p class="pr-lede">Resolve Good stock classification conflicts directly in the app. Untouched rows, action plan remarks and frozen exposure amounts stay unchanged, and every decision is recorded in the audit trail.</p>'
+    + `<div class="plan-review-tools"><label class="pr-search"><span>Search</span><input type="search" id="crSearch" value="${esc(resolver.query)}" placeholder="Batch, town, SKU, remark or issue"></label>`
+    + `<label class="pr-filter"><span>Show</span><select id="crFilter">${filters}</select></label>`
+    + `<label class="pr-filter"><span>Issue</span><select id="crIssue">${issues}</select></label></div>`
+    + `<div class="pr-bulk-bar"><label><span>Bulk status</span><select id="crBulkStatus">${bulkOptions}</select></label>`
+    + `<label class="pr-bulk-reason"><span>Shared reason (required for bulk)</span><input type="text" id="crBulkReason" maxlength="${REASON_LIMIT}" placeholder="e.g. Positive frozen exposure verified"></label>`
+    + (resolver.hasAnySuggested()
+      ? `<button type="button" class="btn sm soft" id="crApplySuggested" disabled>${esc(conflictSuggestedButtonLabel(resolver))}</button>` : '')
+    + `<button type="button" class="btn sm" id="crApplyBulk" disabled>${esc(conflictBulkButtonLabel(resolver, ''))}</button>`
+    + `<button type="button" class="btn sm ghost" id="crUndoBulk"${resolver.lastBulk.length ? '' : ' hidden'}>Undo</button></div>`
+    + `<p class="pr-pending${resolver.remainingCount() ? ' is-pending' : ''}" id="crPending" role="status" aria-live="polite">${esc(conflictPendingText(resolver))}</p>`
+    + '<div class="plan-review-scroll"><table class="plan-review-table conflict-table"><caption class="sr-only">Good stock classification conflicts</caption><thead><tr>'
+    + '<th scope="col">Batch</th><th scope="col">Last month</th><th scope="col">Current</th><th scope="col">Frozen risk</th><th scope="col">Issue &amp; suggestion</th><th scope="col">Resolution</th>'
+    + `</tr></thead><tbody id="crRows">${conflictRowsMarkup(resolver, view)}</tbody></table></div>`
+    + `<nav class="plan-review-pager" id="crPager" aria-label="Conflict pages">${pagerMarkup(view)}</nav></div>`;
+}
+
+const activeMounts = new WeakMap();
+function attachMount(container, host, listeners) {
+  const prev = activeMounts.get(container);
+  if (prev) prev();
+  for (const [type, fn] of listeners) host.addEventListener(type, fn);
+  const dispose = () => {
+    for (const [type, fn] of listeners) host.removeEventListener?.(type, fn);
+    if (activeMounts.get(container) === dispose) activeMounts.delete(container);
+  };
+  activeMounts.set(container, dispose);
+  return dispose;
+}
+
+function mountConflictResolver(container, resolver, {onChange = () => {}, announce = () => {}} = {}) {
+  container.html = conflictMarkup(resolver);
+  const host = container.querySelector('.plan-review') || container;
+  const q = selector => host.querySelector(selector);
+  function summary() {
+    const pending = q('#crPending');
+    pending.textContent = conflictPendingText(resolver);
+    pending.classList.toggle('is-pending', resolver.remainingCount() > 0 || resolver.incompleteCount() > 0);
+    const bulkStatus = q('#crBulkStatus').value;
+    const bulkReason = text(q('#crBulkReason').value).trim();
+    const applyBulk = q('#crApplyBulk');
+    applyBulk.textContent = conflictBulkButtonLabel(resolver, bulkStatus);
+    applyBulk.disabled = resolver.expired || !bulkStatus || !bulkReason || !resolver.undecidedMatching().length;
+    const applySuggested = q('#crApplySuggested');
+    if (applySuggested) {
+      applySuggested.textContent = conflictSuggestedButtonLabel(resolver);
+      applySuggested.disabled = resolver.expired || !bulkReason || !resolver.undecidedSuggested().length;
+    }
+    q('#crUndoBulk').hidden = !resolver.lastBulk.length;
+    const chips = q('#crChips');
+    if (chips) {
+      const total = resolver.rows.length, decided = resolver.decidedCount();
+      const cov = resolver.data.coverage || {}, bdt = cov.units?.bdt, kl = cov.units?.kl;
+      chips.html = [
+        [plural(total, 'conflict'), 'is-bad'],
+        bdt ? [`Conflict exposure: ${amountText(bdt.conflict_known_total, 'BDT') ?? 'Unavailable'} BDT`
+          + (kl ? ` · ${amountText(kl.conflict_known_total, 'KL') ?? 'Unavailable'} KL` : ''), ''] : null,
+        [`${count(decided)} decided`, decided === total && total ? 'is-next' : ''],
+        [`${count(total - decided)} remaining`, ''],
+      ].filter(Boolean).map(([label, cls]) => `<span class="pr-chip ${cls}">${esc(label)}</span>`).join('');
+    }
+    onChange();
+  }
+  function syncRow(index) {
+    const cell = host.querySelector(`.pr-choice[data-i="${index}"]`);
+    if (!cell) return;
+    const state = conflictRowState(resolver, index);
+    const select = cell.querySelector('[data-cr-role="status"]');
+    const reason = cell.querySelector('[data-cr-role="reason"]');
+    if (select.value !== state.status) select.value = state.status;
+    if (reason.value !== state.reason) reason.value = state.reason;
+    const note = cell.querySelector('.pr-row-note');
+    note.textContent = state.problem || '';
+    note.classList.toggle('is-problem', !!state.problem);
+    cell.classList.toggle('is-problem', !!state.problem);
+    cell.classList.toggle('is-decided', state.decided);
+  }
+  function draw() {
+    const view = resolver.view();
+    q('#crRows').html = conflictRowsMarkup(resolver, view);
+    q('#crPager').html = pagerMarkup(view);
+    q('#crFilter').value = resolver.filter;
+    q('#crIssue').value = resolver.issueFilter;
+    if (q('#crSearch').value !== resolver.query) q('#crSearch').value = resolver.query;
+    summary();
+  }
+  const index = el => Number(el.dataset.i);
+  const onChangeEvent = event => {
+    const el = event.target;
+    if (el.matches('select[data-cr-role="status"]')) {
+      resolver.setStatus(index(el), el.value === '' ? undefined : el.value === BLANK ? null : el.value);
+      syncRow(index(el));
+    } else if (el.id === 'crFilter') {
+      resolver.setFilter(el.value);
+      draw();
+      return;
+    } else if (el.id === 'crIssue') {
+      resolver.setIssueFilter(el.value);
+      draw();
+      return;
+    } else if (el.id === 'crBulkStatus') {
+      summary();
+      return;
+    } else return;
+    summary();
+  };
+  const onInputEvent = event => {
+    const el = event.target;
+    if (el.matches('input[data-cr-role="reason"]')) {
+      resolver.setReason(index(el), el.value);
+      syncRow(index(el));
+      summary();
+    } else if (el.id === 'crSearch') {
+      resolver.setQuery(el.value);
+      draw();
+    } else if (el.id === 'crBulkReason') {
+      summary();
+    }
+  };
+  const onClickEvent = event => {
+    const pageButton = event.target.closest('[data-page]');
+    if (pageButton && !pageButton.disabled) {
+      const direction = pageButton.dataset.dir;
+      resolver.setPage(pageButton.dataset.page);
+      draw();
+      q('.plan-review-scroll').scrollTop = 0;
+      (q(`#crPager [data-dir="${direction}"]:not([disabled])`) || q('#crPager [data-dir]:not([disabled])'))?.focus();
+      return;
+    }
+    const useSuggested = event.target.closest('[data-use-suggested]');
+    if (useSuggested) {
+      const i = Number(useSuggested.dataset.useSuggested);
+      const suggested = resolver.entry(i).row.suggested_status;
+      if (CONFLICT_STATUSES.includes(suggested)) {
+        resolver.setStatus(i, suggested);
+        const bulkReason = text(q('#crBulkReason').value).trim();
+        if (!text(resolver.decision(i)?.reason).trim() && bulkReason) resolver.setReason(i, bulkReason);
+        syncRow(i);
+        summary();
+        host.querySelector(`.pr-choice[data-i="${i}"] [data-cr-role="reason"]`)?.focus();
+      }
+      return;
+    }
+    if (event.target.closest('#crApplySuggested')) {
+      const n = resolver.applySuggested(q('#crBulkReason').value);
+      draw();
+      announce(`Applied calculated suggestions to ${plural(n, 'conflict')}.`);
+    } else if (event.target.closest('#crApplyBulk')) {
+      const raw = q('#crBulkStatus').value;
+      const status = raw === BLANK ? null : raw;
+      const {applied, cleared} = resolver.applyBulkStatus(status, q('#crBulkReason').value);
+      draw();
+      announce(cleared ? `Cleared ${plural(cleared, 'conflict')} to Unclassified.` : `Set ${plural(applied, 'conflict')} to ${status}.`);
+    } else if (event.target.closest('#crUndoBulk')) {
+      const n = resolver.undoBulk();
+      draw();
+      announce(`Undid bulk resolution on ${plural(n, 'conflict')}.`);
+    }
+  };
+  const dispose = attachMount(container, host, [['change', onChangeEvent], ['input', onInputEvent], ['click', onClickEvent]]);
+  summary();
+  return {draw, summary, dispose};
+}
+
 /* ---- Settlement summary ---- */
 
 function unitCoverage(units, unit, label) {
   const u = units?.[unit];
   if (!u) return '';
   return `<dt>${label} known</dt><dd>${count(u.known_rows)} batches${u.missing_rows ? ` <span class="pr-missing">· ${count(u.missing_rows)} unavailable</span>` : ''}</dd>`;
+}
+
+function unclassifiedExposureMarkup(units, unclassified) {
+  if (!unclassified || !units) return '';
+  const bdt = amountText(units.bdt?.unclassified_known_total, 'BDT');
+  const kl = amountText(units.kl?.unclassified_known_total, 'KL');
+  if (bdt == null && kl == null) return '';
+  return `<dt>Unclassified exposure</dt><dd>${[bdt != null ? `${esc(bdt)} BDT` : '', kl != null ? `${esc(kl)} KL` : ''].filter(Boolean).join(' · ')}</dd>`;
 }
 
 /** Settlement dialog body. Conflicts are a blocker the server also enforces. */
@@ -452,10 +968,12 @@ function settlementMarkup(check) {
     ? new Date(check.month + '-01T00:00:00Z').toLocaleDateString('en-GB', {month: 'long', year: 'numeric', timeZone: 'UTC'}) : text(check.month);
   const rows = Array.isArray(check.conflict_rows) ? check.conflict_rows : [];
   const blocker = conflicts ? `<div class="plan-blocker" role="alert"><b>Settlement is blocked by ${plural(conflicts, 'Good stock classification conflict')}.</b>`
-    + '<p>These batches are labelled Good stock, but their frozen exposure is positive, unavailable or based on incomplete inputs. Upload a revised action plan that resolves them, then settle.</p>'
-    + listPreview(rows, r => `<b>${esc(r.batch_index)}</b>: ${esc(r.classification_issue || 'Classification conflict')}`) + '</div>' : '';
+    + '<p>These batches are labelled Good stock, but their frozen risk facts contradict Good stock. Resolve them directly in the app or upload a revised action plan, then settle.</p>'
+    + listPreview(rows, r => `<b>${esc(r.batch_index)}</b>: ${esc(r.classification_issue || 'Classification conflict')}`)
+    + '<div class="plan-blocker-actions"><button type="button" class="btn sm soft" data-resolve-conflicts>Resolve conflicts in app</button></div></div>' : '';
   return `${blocker}<p><b>${esc(month)}</b> · ${plural(check.batches, 'batch', 'batches')} · ${count(check.without_status)} Unclassified${unknown ? ` (${count(unknown)} with an unrecognised status)` : ''}.</p>`
     + `<dl class="plan-checks plan-coverage">${unitCoverage(coverage.units, 'bdt', 'Exposure in BDT')}${unitCoverage(coverage.units, 'kl', 'Exposure in KL')}`
+    + `${unclassifiedExposureMarkup(coverage.units, check.without_status)}`
     + `<dt>Classification conflicts</dt><dd>${count(conflicts)}</dd></dl>`
     + '<p>Unavailable amounts are not counted as zero. Settling publishes the frozen snapshot to history and archives other runs for this month.</p>';
 }
@@ -465,7 +983,8 @@ function settlementMarkup(check) {
 /** Bind a review to its rendered body. Decisions update rows in place so focus and typed text stay. */
 function mountReview(container, review, {filename = '', onChange = () => {}, announce = () => {}} = {}) {
   container.html = reviewMarkup(review, filename);
-  const q = selector => container.querySelector(selector);
+  const host = container.querySelector('.plan-review') || container;
+  const q = selector => host.querySelector(selector);
   function summary() {
     const pending = q('#prPending');
     pending.textContent = pendingText(review);
@@ -473,11 +992,16 @@ function mountReview(container, review, {filename = '', onChange = () => {}, ann
     const group = q('#prGroupUse');
     group.textContent = groupLabel(review);
     group.disabled = review.expired || !review.eligible().length;
+    const resolve = q('#prGroupResolve');
+    if (resolve) {
+      resolve.textContent = conflictGroupLabel(review);
+      resolve.disabled = review.expired || !review.resolvableConflicts().length;
+    }
     q('#prUndoGroup').hidden = !review.lastGroup.length;
     onChange();
   }
   function syncRow(index) {
-    const cell = container.querySelector(`fieldset.pr-choice[data-i="${index}"]`);
+    const cell = host.querySelector(`fieldset.pr-choice[data-i="${index}"]`);
     if (!cell) return;
     const state = decisionState(review, index);
     cell.querySelectorAll('input[data-choice]').forEach(input => {input.checked = input.value === state.choice;});
@@ -501,7 +1025,7 @@ function mountReview(container, review, {filename = '', onChange = () => {}, ann
     summary();
   }
   const index = el => Number(el.dataset.i);
-  container.addEventListener('change', event => {
+  const onChangeEvent = event => {
     const el = event.target;
     if (el.matches('input[data-choice]')) {
       // Focus stays on the radio: arrow keys also fire change, and moving focus into the status
@@ -517,8 +1041,8 @@ function mountReview(container, review, {filename = '', onChange = () => {}, ann
       return;
     } else return;
     summary();
-  });
-  container.addEventListener('input', event => {
+  };
+  const onInputEvent = event => {
     const el = event.target;
     if (el.matches('input[data-role="reason"]')) {
       review.setReason(index(el), el.value);
@@ -528,8 +1052,8 @@ function mountReview(container, review, {filename = '', onChange = () => {}, ann
       review.setQuery(el.value);
       draw();
     }
-  });
-  container.addEventListener('click', event => {
+  };
+  const onClickEvent = event => {
     const pageButton = event.target.closest('[data-page]');
     if (pageButton && !pageButton.disabled) {
       const direction = pageButton.dataset.dir;
@@ -542,19 +1066,26 @@ function mountReview(container, review, {filename = '', onChange = () => {}, ann
       const n = review.useEligible();
       draw();
       announce(`Use proposed applied to ${plural(n, 'row')}. Conflicts and unrecognised statuses still need individual decisions.`);
+    } else if (event.target.closest('#prGroupResolve')) {
+      const n = review.useConflictResolutions();
+      draw();
+      announce(`Use proposed applied to ${plural(n, 'resolved conflict')}. Unresolved conflicts and unrecognised statuses still need individual decisions.`);
     } else if (event.target.closest('#prUndoGroup')) {
       const n = review.undoGroup();
       draw();
       announce(`Removed the grouped choice from ${plural(n, 'row')}.`);
     }
-  });
-  return {draw, summary};
+  };
+  const dispose = attachMount(container, host, [['change', onChangeEvent], ['input', onInputEvent], ['click', onClickEvent]]);
+  return {draw, summary, dispose};
 }
 
 const api = {
-  GOOD, STATUSES, CHOICES, FILTERS, BLANK, PAGE_SIZE, PlanReview,
+  GOOD, STATUSES, CONFLICT_STATUSES, CHOICES, FILTERS, CONFLICT_FILTERS, BLANK, PAGE_SIZE,
+  PlanReview, ConflictResolver,
   rowFacts, decisionProblem, serializeDecision, amountText, sourceText,
   reviewMarkup, rowsMarkup, rowMarkup, pagerMarkup, settlementMarkup, failureAdvice, errorBatch, mountReview,
+  conflictMarkup, conflictRowsMarkup, conflictRowMarkup, mountConflictResolver,
 };
 root.FSNEPlanReview = api;
 if (typeof module !== 'undefined') module.exports = api;

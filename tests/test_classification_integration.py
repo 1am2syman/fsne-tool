@@ -110,3 +110,161 @@ def test_keep_conflict_is_explicit_and_never_unblocks_settlement(completed):
         store.cycle.settle(ident, {'confirm': True, 'snapshot': diagnostics['snapshot']}, 'Reviewer')
     assert list(store.history_dir.glob('*')) == []
     assert coverage(pl.read_parquet(folder / 'history/snapshot.parquet'))['units']['bdt']['known_total'] == 200
+
+
+def test_in_app_conflict_resolution_rebuilds_real_reports_and_conserves_totals(completed):
+    store, ident, folder = completed
+    before = json.loads((folder / 'data.json').read_text())
+    preserved = {name: (folder / name).read_bytes() for name in [
+        'output/inferred_report.parquet', 'history/saved-0000.xlsx', 'history/saved-0000.parquet',
+    ]}
+    conflicts = store.cycle.conflicts_check(ident)
+    assert conflicts['conflicts'] == 2
+    decisions = {row['batch_index']: {'status': row['suggested_status'] or 'Actionable', 'reason': 'Resolved in app'}
+                 for row in conflicts['rows']}
+    updated = store.cycle.resolve_conflicts(ident, conflicts['revision'], decisions, 'Reviewer')
+    assert updated['plan_state'] == 'provisional'
+    assert updated['classification']['conflicts'] == 0
+    after = json.loads((folder / 'data.json').read_text())
+    assert totals(before) == totals(after)
+    for name, content in preserved.items():
+        assert (folder / name).read_bytes() == content, name
+    snapshot = pl.read_parquet(folder / 'history/snapshot.parquet')
+    assert snapshot['action_plan'].to_list() == ['Original NPD remark'] * 2
+    assert store.cycle.settlement_check(ident)['conflicts'] == 0
+    assert not (folder / 'accepted-plan.xlsx').exists()
+    audit = json.loads((folder / 'plan-audit.json').read_text())
+    assert audit['source'] == 'in_app'
+    assert len(audit['decisions']) == 2
+
+
+def test_policy_upgrade_invalidates_stale_wire_cache_and_upgrades_300d_good_stock(completed):
+    import http.client
+    import threading
+
+    from server.app import make_server
+    from server.meta import POLICY_VERSION
+    from ui.payload_codec import unpack_payload
+    from ui.wire_cache import write_wire_cache
+
+    store, ident, folder = completed
+    # Craft a completed pre-v3 run: Good stock at exactly rsl_days=300 with zero risk and complete inputs.
+    snap = pl.read_parquet(folder / 'history/snapshot.parquet').with_columns(
+        pl.lit(300).alias('rsl_days'),
+        pl.lit(0.0).alias('exposure_bdt'), pl.lit(0.0).alias('exposure_kl'),
+        pl.lit(0.0).alias('lnd_fc_bdt'), pl.lit(0.0).alias('lnd_fc_kl'),
+        pl.lit(1.0).alias('avg_sec_m'),
+        pl.lit('RSL>10M_Good stock').alias('mitigation_status'),
+    )
+    snap.write_excel(folder / 'history/snapshot.xlsx', worksheet='Sheet1', float_precision=15)
+    snap.write_parquet(folder / 'history/snapshot.parquet')
+    store._classification_cache.pop(ident, None)
+
+    # Simulate stale pre-v3 data.json (reporting_schema=2, no classification_policy, Good stock category) and wire cache.
+    stale_payload = json.loads((folder / 'data.json').read_text())
+    stale_payload['STATUS'].pop('classification_policy', None)
+    stale_payload['SERIES'].pop('classification_policy', None)
+    for facet in stale_payload['STATUS'].get('facets', []):
+        facet['category'] = 'Good stock'
+    (folder / 'data.json').write_text(json.dumps(stale_payload, separators=(',', ':')))
+    wire_dir = write_wire_cache(stale_payload, folder / 'data.json', folder / 'wire')
+    manifest_path = wire_dir / 'manifest.json'
+    old_manifest = json.loads(manifest_path.read_text())
+    old_manifest.pop('classification_policy', None)
+    manifest_path.write_text(json.dumps(old_manifest))
+
+    # Settlement and live run card see the v3 300-day conflict; opening the dashboard must upgrade to match.
+    assert store.get(ident)['classification']['conflicts'] == 2
+    assert store.cycle.settlement_check(ident)['conflicts'] == 2
+
+    server = make_server(store, port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        conn = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=30)
+        try:
+            conn.request('GET', f'/?run={ident}')
+            resp = conn.getresponse()
+            assert resp.status == 200
+            resp.read()
+            conn.request('GET', f'/api/runs/{ident}/data/status')
+            sr = conn.getresponse()
+            assert sr.status == 200
+            status = unpack_payload({'STATUS': json.loads(sr.read())})['STATUS']
+            assert status['classification_policy'] == POLICY_VERSION
+            assert status['coverage'][-1]['conflict_rows'] == 2
+            assert {f['category'] for f in status['facets'] if f['m'][-1] is not None} == {'Classification conflict'}
+            new_manifest = json.loads(manifest_path.read_text())
+            assert new_manifest['classification_policy'] == POLICY_VERSION
+        finally:
+            conn.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+def test_policy_upgrade_succeeds_when_legacy_snapshot_misses_stock_bdt_and_lnd_kl(completed):
+    import http.client
+    import threading
+
+    from server.app import make_server
+    from server.meta import POLICY_VERSION
+    from ui.payload_codec import unpack_payload
+
+    store, ident, folder = completed
+    # Legacy snapshot lacking both total_closing_stock_bdt and lnd_fc_kl triggers both movement and status upgrades.
+    for stem in ('saved-0000', 'snapshot'):
+        dropped = pl.read_parquet(folder / f'history/{stem}.parquet').drop('total_closing_stock_bdt', 'lnd_fc_kl')
+        dropped.write_excel(folder / f'history/{stem}.xlsx', worksheet='Sheet1', float_precision=15)
+        dropped.write_parquet(folder / f'history/{stem}.parquet')
+    stale = json.loads((folder / 'data.json').read_text())
+    stale['STATUS'].pop('classification_policy', None)
+    stale['SERIES'].pop('classification_policy', None)
+    (folder / 'data.json').write_text(json.dumps(stale, separators=(',', ':')))
+
+    server = make_server(store, port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        conn = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=30)
+        try:
+            conn.request('GET', f'/?run={ident}')
+            resp = conn.getresponse()
+            assert resp.status == 200
+            resp.read()
+            conn.request('GET', f'/api/runs/{ident}/data/status')
+            sr = conn.getresponse()
+            assert sr.status == 200
+            status = unpack_payload({'STATUS': json.loads(sr.read())})['STATUS']
+            assert status['classification_policy'] == POLICY_VERSION
+            assert status['coverage'][-1]['conflict_rows'] == 2
+        finally:
+            conn.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+def test_in_app_resolution_real_rebuild_succeeds_with_numeric_batch_index(completed):
+    store, ident, folder = completed
+    # Store integer batch_index in both inferred_report.parquet and saved history snapshots.
+    inferred = pl.read_parquet(folder / 'output/inferred_report.parquet')
+    ids = pl.Series('batch_index', [42 + i for i in range(inferred.height)], dtype=pl.Int64)
+    inferred.with_columns(ids).write_parquet(folder / 'output/inferred_report.parquet')
+    for stem in ('saved-0000', 'snapshot'):
+        frame = pl.read_parquet(folder / f'history/{stem}.parquet').with_columns(ids)
+        frame.write_excel(folder / f'history/{stem}.xlsx', worksheet='Sheet1', float_precision=15)
+        frame.write_parquet(folder / f'history/{stem}.parquet')
+    store._classification_cache.pop(ident, None)
+
+    conflicts = store.cycle.conflicts_check(ident)
+    assert conflicts['conflicts'] == 2
+    assert [row['batch_index'] for row in conflicts['rows']] == ['42', '43']
+    decisions = {row['batch_index']: {'status': 'Actionable', 'reason': 'Numeric key real rebuild'}
+                 for row in conflicts['rows']}
+    # Real rebuild (not fake_rebuild) exercises ui/build.py --frozen and src/rescue.py joins end-to-end.
+    updated = store.cycle.resolve_conflicts(ident, conflicts['revision'], decisions, 'Reviewer')
+    assert updated['classification']['conflicts'] == 0
+    assert store.cycle.settlement_check(ident)['conflicts'] == 0

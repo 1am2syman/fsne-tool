@@ -262,11 +262,25 @@
   const elapsed = iso => duration(Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 1000)));
   const plural = (n, one, many = one + 's') => f(n) + ' ' + (n === 1 ? one : many);
   const millions = n => Math.abs(n / 1e6).toLocaleString('en-GB', {minimumFractionDigits: 1, maximumFractionDigits: 1}) + 'M';
+  const formatUnitAmount = (value, unit) => {
+    if (value == null || value === '' || !Number.isFinite(Number(value))) return null;
+    const n = Number(value);
+    if (unit === 'BDT' && Math.abs(n) >= 1e6) return (n < 0 ? '−' : '') + millions(n) + ' BDT';
+    const formatted = window.FSNEPlanReview?.amountText
+      ? FSNEPlanReview.amountText(n, unit)
+      : (n < 0 ? '−' : '') + Math.abs(n).toLocaleString('en-GB', {maximumFractionDigits: unit === 'KL' ? 3 : 0});
+    return formatted == null ? null : `${formatted} ${unit}`;
+  };
+  const exposurePair = (bdt, kl) => {
+    const parts = [formatUnitAmount(bdt, 'BDT'), formatUnitAmount(kl, 'KL')].filter(Boolean);
+    return parts.length ? ` (${parts.join(' · ')})` : '';
+  };
   const sentence = text => text ? text[0].toUpperCase() + text.slice(1) : '';
 
   function resultsUrl(id) {
     return basePath + '?run=' + encodeURIComponent(id) + '#results';
   }
+  const runConflicts = r => Number(r?.classification?.conflicts || 0);
   /** Row and pane status for one run, from its stored lifecycle facts: [badge class, text]. */
   function runState(r) {
     switch (r.status) {
@@ -284,6 +298,8 @@
     if (r.out_of_date) return ['is-warn', 'Out of date'];
     // Archived runs are set aside: describe them, do not nudge.
     if (runTab(r) === 'archive') return ['', r.plan_upload ? 'Plan returned' : 'Pre-action plan'];
+    const conflicts = runConflicts(r);
+    if (conflicts > 0) return ['is-warn', plural(conflicts, 'conflict')];
     return r.plan_upload ? ['is-next', 'Ready to settle'] : ['', 'Awaiting plan'];
   }
   /** A report month's headline from all of its runs, active and archived: [node, badge class, badge, note HTML].
@@ -300,7 +316,16 @@
     const current = monthRuns.filter(r => r.status === 'ok' && !r.out_of_date && !r.archived);
     const others = current.length > 1 ? ' Settling archives the month’s other runs.' : '';
     const planned = current.find(r => r.plan_upload);
+    if (planned && runConflicts(planned) > 0) {
+      return ['warn', 'is-warn', plural(runConflicts(planned), 'conflict'),
+        `Resolve classification conflicts in ${id(planned)} before settling.` + others];
+    }
     if (planned) return ['current', 'is-next', 'Ready to settle', `Settle ${id(planned)} to put this month in history.` + others];
+    const conflicted = current.find(r => runConflicts(r) > 0);
+    if (conflicted) {
+      return ['warn', 'is-warn', plural(runConflicts(conflicted), 'conflict'),
+        `Resolve classification conflicts in ${id(conflicted)} before settling.` + others];
+    }
     if (current.length) return ['current', '', 'Awaiting plan', `Send ${id(current[0])}’s input file to sales, then upload what they return.` + others];
     if (monthRuns.some(r => ['queued', 'running'].includes(r.status))) return ['todo', 'is-run', 'Calculating', 'Not in history yet.'];
     return ['todo', '', 'Not settled', 'No completed run for this month yet.'];
@@ -336,14 +361,24 @@
       close = runStep('locked', 'Month settled', [r.out_of_date ? 'Calculate a new run to settle this month.' : 'Archived attempt. Restore it to continue working.']);
     } else {
       const reopened = r.reopened ? `Reopened ${esc(shortDate(r.reopened.time))}` + (r.reopened.commit?.ok ? '' : ` · <span class="run-warn" title="${esc(r.reopened.commit?.error || '')}">history removal not committed</span>`) : '';
-      close = runStep(plan ? 'current' : 'todo', 'Month settled', [reopened, plan ? 'Publishes this snapshot to history.' : 'Settling without a returned plan keeps carried-over statuses.'],
-        `<button type="button" class="btn run-btn soft" data-settle="${id}">${ICON.settle}Settle month</button>`);
+      const conflicts = runConflicts(r);
+      if (conflicts > 0) {
+        const expText = exposurePair(r.classification?.conflict_bdt, r.classification?.conflict_kl);
+        close = runStep('warn', 'Month settled', [
+          reopened,
+          `<span class="run-warn">${esc(plural(conflicts, 'Good stock conflict'))}${esc(expText)} must be resolved before settling.</span>`,
+        ], `<button type="button" class="btn run-btn soft" data-resolve="${id}">${ICON.alert}Resolve conflicts</button>`
+          + `<button type="button" class="btn run-btn" data-settle="${id}">${ICON.settle}Settle month</button>`);
+      } else {
+        close = runStep(plan ? 'current' : 'todo', 'Month settled', [reopened, plan ? 'Publishes this snapshot to history.' : 'Settling without a returned plan keeps current calculated/reviewed statuses.'],
+          `<button type="button" class="btn run-btn soft" data-settle="${id}">${ICON.settle}Settle month</button>`);
+      }
     }
     return `<ol class="run-steps" aria-label="Action plan cycle for ${id}">${calculated}${returned}${close}</ol>`;
   }
   /** The figures a completed run produced. Older runs show only what they recorded. */
   function runFacts(r) {
-    const s = r.summary || {}, checks = r.plan_upload?.checks;
+    const s = r.summary || {}, checks = r.plan_upload?.checks, c = r.classification;
     const missing = '<dd class="is-missing" title="Not recorded for this run">—</dd>';
     const fact = (label, dd, help = '') => `<dt${help ? ` title="${esc(help)}"` : ''}>${label}</dt>${dd ?? missing}`;
     const change = n => {
@@ -352,7 +387,14 @@
     };
     const money = (value, delta) => value == null ? null : `<dd>${millions(value)} BDT${change(delta)}</dd>`;
     let statuses = null;
-    if (checks) statuses = `<dd>${f(checks.batches_matched - checks.blank_statuses)} filled<span>${f(checks.blank_statuses)} blank · ${f(checks.unrecognised_statuses)} unrecognised</span></dd>`;
+    if (c) {
+      const parts = [
+        `${f(c.unclassified)} unclassified${c.unclassified ? exposurePair(c.unclassified_bdt, c.unclassified_kl) : ''}`,
+        c.conflicts ? `<b class="run-warn">${esc(plural(c.conflicts, 'conflict'))}</b>` : '0 conflicts',
+      ];
+      statuses = `<dd>${f(c.classified)} classified<span>${parts.join(' · ')}</span></dd>`;
+    } else if (checks) statuses = `<dd>${f(checks.batches_matched - checks.blank_statuses)} filled<span>${f(checks.blank_statuses)} blank · ${f(checks.unrecognised_statuses)} unrecognised</span></dd>`;
+    else if (s.mitigation_calculated_batches != null) statuses = `<dd>${f(s.mitigation_calculated_batches)} calculated<span>${f(s.mitigation_unclassified_batches)} unclassified</span></dd>`;
     else if (s.mitigation_carried_batches != null) statuses = `<dd>${f(s.mitigation_carried_batches)} carried<span>${f(s.mitigation_unlabelled_batches)} new, unlabelled</span></dd>`;
     let gaps = null;
     if (s.materials_missing_hierarchy != null) {
@@ -361,7 +403,7 @@
     }
     const note = s.previous_report_date && (s.stock_change_bdt != null || s.exposure_change_bdt != null) ? `<p class="run-facts-note">Changes are against the ${esc(dateText(s.previous_report_date))} report.</p>` : '';
     return `<dl class="run-facts">${fact('Batches', r.rows == null ? null : `<dd>${f(r.rows)}</dd>`)}${fact('Closing stock', money(s.total_closing_stock_bdt, s.stock_change_bdt))}`
-      + `${fact('Exposure', money(s.exposure_bdt, s.exposure_change_bdt))}${fact(checks ? 'Returned statuses' : 'Statuses', statuses)}`
+      + `${fact('Exposure', money(s.exposure_bdt, s.exposure_change_bdt))}${fact(c ? 'Snapshot statuses' : checks ? 'Returned statuses' : 'Statuses', statuses)}`
       + `${fact('Data gaps', gaps, 'Materials missing from the product hierarchy, batches without a DB Landing value, and sales months capped as outliers')}</dl>${note}`;
   }
   function runProgress(r) {
@@ -475,7 +517,12 @@
     $('#planDialogError').hidden = true;
     $('#planConfirm').textContent = label;
     const mayClose = () => writingGeneration !== generation && (!closeWarning() || confirm(closeWarning()));
-    const requestClose = () => {if (generation === dialogGeneration && mayClose()) dialog.close();};
+    const requestClose = () => {
+      if (generation === dialogGeneration && mayClose()) {
+        dialogGeneration++;
+        dialog.close();
+      }
+    };
     requestDialogClose = requestClose;
     $('#planCancel').onclick = requestClose;
     dialog.oncancel = e => {e.preventDefault(); requestClose();};
@@ -495,15 +542,18 @@
     if (!dialog.open) dialog.showModal();
     return sync;
   }
-  /** Plain server message, with a fresh-download or check-again prompt when the file or check is stale. */
+  /** Plain server message, with a fresh-download, check-again, or refresh-conflicts prompt when stale. */
   function dialogError(message, runId) {
     const {kind, advice} = FSNEPlanReview.failureAdvice(message);
     const link = kind === 'export' && runId ? ` <a href="${esc(apiUrl('runs/' + runId + '/report.xlsx'))}" download>Download a fresh input file</a>` : '';
     const again = kind === 'recheck' && runId ? ' <button type="button" class="btn sm" data-recheck>Check a file again</button>' : '';
-    $('#planDialogError').html = esc(message) + (advice ? ` <span>${esc(advice)}</span>` : '') + link + again;
+    const refreshBtn = kind === 'refresh-conflicts' && runId ? ' <button type="button" class="btn sm" data-refresh-conflicts>Refresh conflicts</button>' : '';
+    $('#planDialogError').html = esc(message) + (advice ? ` <span>${esc(advice)}</span>` : '') + link + again + refreshBtn;
     $('#planDialogError').hidden = false;
     const recheck = $('#planDialogError [data-recheck]');
     if (recheck) recheck.onclick = () => uploadPlan(runId);
+    const refreshConflicts = $('#planDialogError [data-refresh-conflicts]');
+    if (refreshConflicts) refreshConflicts.onclick = () => resolveConflicts(runId);
   }
   function reloadReport() {
     if (reloadingReport) return;
@@ -517,6 +567,7 @@
   });
   async function cycleDone(meta, message) {
     reloadAfterDialog = false;
+    dialogGeneration++;
     $('#planDialog').close();
     $('#appNotice').textContent = message + (meta.plan_state === 'settled' && !meta.settlement.commit.ok ? ' · settled, not committed' : '');
     const tab = runTab(meta);
@@ -559,15 +610,56 @@
     controller = FSNEPlanReview.mountReview($('#planBody'), review, {filename, onChange: sync, announce: text => {$('#appNotice').textContent = text;}});
     sync();
   }
+  async function resolveConflicts(id) {
+    const startGen = dialogGeneration;
+    try {
+      const data = await api('runs/' + id + '/conflicts');
+      if (dialogGeneration !== startGen) return;
+      if (!Number(data.conflicts || 0)) {
+        if ($('#planDialog').open) {
+          dialogGeneration++;
+          $('#planDialog').close();
+        }
+        await refresh();
+        $('#appNotice').textContent = id + ' · No classification conflicts remain.';
+        return;
+      }
+      const resolver = new FSNEPlanReview.ConflictResolver(data);
+      let controller = null;
+      const sync = cycleDialog('Resolve classification conflicts', '', 'Apply resolutions', async () => {
+        try {
+          const meta = await api('runs/' + id + '/conflicts/resolve', {
+            method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify(resolver.payload()), signal: AbortSignal.timeout(65 * 60 * 1000),
+          });
+          const remaining = Number(meta.classification?.conflicts || 0);
+          await cycleDone(meta, id + (remaining ? ` · ${plural(remaining, 'conflict')} remaining` : ' · All conflicts resolved'));
+        } catch (e) {
+          if (FSNEPlanReview.failureAdvice(e.message).kind === 'refresh-conflicts') resolver.expire();
+          const key = FSNEPlanReview.errorBatch(e.message, resolver);
+          if (key && resolver.reveal(key)) controller.draw();
+          else controller.summary();
+          throw e;
+        }
+      }, {ready: () => resolver.ready(), runId: id, review: true,
+        closeWarning: () => resolver.decisions.size && !resolver.expired ? 'Close this conflict resolver? Your unsaved resolutions will be discarded.' : ''});
+      controller = FSNEPlanReview.mountConflictResolver($('#planBody'), resolver, {
+        onChange: sync, announce: text => {$('#appNotice').textContent = text;},
+      });
+      sync();
+    } catch (e) {error(e.message);}
+  }
   async function settleMonth(id) {
     try {
       const check = await api('runs/' + id + '/settlement-check');
       const blocked = Number(check.conflicts || 0) > 0;
-      const sync = cycleDialog('Settle month', FSNEPlanReview.settlementMarkup(check) + (check.without_plan && !blocked ? '<p class="plan-warning"><b>No action plan has been uploaded.</b> The final file will contain carried-over statuses.</p><label class="plan-confirmation"><input id="settleWithoutPlan" type="checkbox">I confirm settlement without a returned plan, using carried-over statuses.</label>' : ''), check.without_plan ? 'Settle without a plan' : 'Confirm settlement', async () => {
+      const sync = cycleDialog('Settle month', FSNEPlanReview.settlementMarkup(check) + (check.without_plan && !blocked ? '<p class="plan-warning"><b>No action plan has been uploaded.</b> The final file will contain the run’s current calculated and reviewed statuses.</p><label class="plan-confirmation"><input id="settleWithoutPlan" type="checkbox">I confirm settlement without a returned plan, using the current statuses.</label>' : ''), check.without_plan ? 'Settle without a plan' : 'Confirm settlement', async () => {
         const meta = await post('runs/' + id + '/settle', {confirm:true, snapshot:check.snapshot, confirm_without_plan:check.without_plan});
         await cycleDone(meta, id + ' · Final view');
       }, {ready: () => !blocked && (!check.without_plan || !!$('#settleWithoutPlan')?.checked), runId: id});
       if (check.without_plan && !blocked) $('#settleWithoutPlan').onchange = sync;
+      const openResolver = $('#planBody [data-resolve-conflicts]');
+      if (openResolver) openResolver.onclick = () => resolveConflicts(id);
     } catch (e) {error(e.message);}
   }
   function reopenMonth(id) {
@@ -606,7 +698,7 @@
   // Polling redraws only when a run or the selection changed, so focus and scroll survive.
   let drawnKey = '', drawnIds = null;
   const selectedRun = {runs: null, settled: null, archive: null};
-  const FOCUS_KEYS = ['select', 'open', 'plan', 'settle', 'reopen', 'log', 'archive', 'delete', 'cancel'];
+  const FOCUS_KEYS = ['select', 'open', 'plan', 'resolve', 'settle', 'reopen', 'log', 'archive', 'delete', 'cancel'];
   /** Selector that finds the focused run control again after a redraw, or null. */
   function focusTarget(el) {
     const list = el?.closest?.(Object.values(RUN_LISTS).join(', '));
@@ -666,6 +758,7 @@
       reloadReport();
     });
     $$('[data-plan]').forEach(b => b.onclick = () => uploadPlan(b.dataset.plan));
+    $$('[data-resolve]').forEach(b => b.onclick = () => resolveConflicts(b.dataset.resolve));
     $$('[data-settle]').forEach(b => b.onclick = () => settleMonth(b.dataset.settle));
     $$('[data-reopen]').forEach(b => b.onclick = () => reopenMonth(b.dataset.reopen));
     $$('[data-archive]').forEach(b => b.onclick = async () => {
@@ -722,7 +815,7 @@
     if (reloadingReport) return;
     runs = await api('runs'); drawRuns();
     const current = runs.find(r => r.id === loadedRun?.id);
-    const version = r => JSON.stringify([r?.plan_state, r?.plan_upload?.revision, r?.out_of_date, r?.settlement?.commit, r?.reopened]);
+    const version = r => JSON.stringify([r?.plan_state, r?.accepted_revision, r?.plan_upload?.revision, r?.classification?.conflicts, r?.out_of_date, r?.settlement?.commit, r?.reopened]);
     if (current && version(current) !== version(loadedRun)) {reloadReport(); return;}
     const run = runs.find(r => r.id === trackedRun);
     if (run && !busy && !draft && ['ok', 'bad', 'cancelled'].includes(run.status)) {

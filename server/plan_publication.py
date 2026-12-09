@@ -134,7 +134,9 @@ def publish(run: Path, stage: Path, names: list[str], *, previous_revision: str,
     if (run / JOURNAL).exists():
         raise RunError("Recover the previous publication before publishing")
     files = {name: digest(stage / name) if (stage / name).is_file() else None for name in names}
-    preserve_revision(run, previous_revision, names + ["output/inferred_report.parquet", "plan_notes.json"])
+    preserve_revision(run, previous_revision, list(dict.fromkeys([
+        *names, "accepted-plan.xlsx", "output/inferred_report.parquet", "plan_notes.json",
+    ])))
     sync_tree(stage)
     sync_dir(run)
     if operation is not None:

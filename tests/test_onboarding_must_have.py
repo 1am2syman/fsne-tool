@@ -41,8 +41,14 @@ def test_snapshot_does_not_synthesize_labels_from_ambiguous_prior_pairs(tmp_path
     result = pl.read_excel(tmp_path / "history" / "snapshot.xlsx")
     assert result["mitigation_status"].to_list() == [None, None, None]
     assert result["action_plan"].to_list() == [None, None, None]
-    assert all("Ambiguous" in value for value in result["planning_issue"].head(2))
-    assert counts == {"mitigation_carried_batches": 0, "mitigation_unlabelled_batches": 3}
+    assert result["lm_mitigation_status"].to_list() == [None, None, None]
+    assert result["lm_action_plan"].to_list() == [None, None, None]
+    assert counts == {
+        "mitigation_calculated_batches": 0,
+        "mitigation_unclassified_batches": 3,
+        "mitigation_carried_batches": 0,
+        "mitigation_unlabelled_batches": 3,
+    }
 
 
 def test_invalid_uploads_are_rejected_without_replacing_previous_files(tmp_path):

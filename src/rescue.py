@@ -146,7 +146,7 @@ def canonical_parents(current: pl.DataFrame) -> pl.DataFrame:
 
 def batches(current: pl.DataFrame, plans: pl.DataFrame, page: Page = RESCUE) -> pl.DataFrame:
     """The page's current batches with last month's exact plan; new batches have none."""
-    rows = current.filter(pl.col("rsl_group") == page.band)
+    rows = current.with_columns(pl.col("batch_index").cast(pl.String)).filter(pl.col("rsl_group") == page.band)
     if page.exposure_only:
         rows = rows.filter(pl.col("exposure_kl") > 0)
     return (

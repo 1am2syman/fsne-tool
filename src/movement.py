@@ -83,7 +83,9 @@ def normalise(frame: pl.DataFrame) -> pl.DataFrame:
         _optional(frame, "Material Code").alias("material_code"),
         _optional(frame, "parent_material_code").alias("parent_code"),
         _optional(frame, "material_desc").alias("material_desc"),
-        pl.col("total_closing_stock_bdt").cast(pl.Float64, strict=False),
+        pl.col("total_closing_stock_bdt").cast(pl.Float64, strict=False)
+        if "total_closing_stock_bdt" in frame.columns
+        else pl.lit(None, dtype=pl.Float64).alias("total_closing_stock_bdt"),
         pl.col("total_closing_stock_kl").cast(pl.Float64, strict=False)
         if "total_closing_stock_kl" in frame.columns
         else pl.lit(None, dtype=pl.Float64).alias("total_closing_stock_kl"),

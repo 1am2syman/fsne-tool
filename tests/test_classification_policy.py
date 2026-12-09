@@ -85,7 +85,10 @@ def test_one_known_zero_cannot_certify_good_when_other_unit_is_missing(unit, abs
 @pytest.mark.parametrize("column", ["avg_sec_m", "avg_sec", "total_closing_stock_kl",
                                     "total_closing_stock_bdt", "Closing Stock", "DB Landing value", "rsl_days"])
 def test_present_missing_source_inputs_prevent_zero_good(column):
-    frame = facts(**{column: None})
+    extra = {column: None}
+    if column == "rsl_days":
+        extra.update(lnd_fc_bdt=0., lnd_fc_kl=0., total_closing_stock_kl=1., total_closing_stock_bdt=100.)
+    frame = facts(**extra)
     assert label(frame) == "Classification conflict"
     assert classification.coverage(frame)["incomplete_input_rows"] == 1
     assert "source inputs" in classification.annotate(frame).item(0, "classification_issue")
@@ -117,17 +120,64 @@ def test_known_zero_good_with_complete_sources_and_nullable_doh_is_valid():
     assert classification.coverage(frame)["incomplete_input_rows"] == 0
 
 
-def test_real_report_missing_demand_is_not_risk_free_good():
+def test_real_report_missing_demand_on_over_10m_stock_is_valid_good():
     stock = pl.DataFrame({"batch_index": ["batch"], "Town": ["Town"], "Brand Name": ["Brand"],
                           "parent_material_code": [1], "Material Code": [1], "material_desc": ["SKU"],
                           "Batch code": ["B"], "Expiry Date": [date(2028, 1, 1)],
                           "Closing Stock": [10.], "NOS": [100.], "DB Landing value": [1000.],
                           "avg_sec": [None], "Primary Sales": [0.], "Secondary Sales": [0.]})
     calculated = report.transform(stock, date(2026, 1, 1)).with_columns(pl.lit("Good stock").alias("mitigation_status"))
+    assert calculated.item(0, "rsl_days") > 300
     assert calculated.item(0, "exposure_kl") == 0.
     assert calculated.item(0, "exposure_bdt") == 0.
-    assert label(calculated) == "Classification conflict"
+    assert label(calculated) == "Good stock"
+    annotated = classification.annotate(calculated)
+    assert annotated.item(0, "classification_conflict") is False
+    assert annotated.item(0, "classification_issue") is None
     assert classification.coverage(calculated)["incomplete_input_rows"] == 1
+
+
+@pytest.mark.parametrize("raw_demand", [None, "", "   "])
+def test_over_10m_absent_demand_from_excel_strings_is_valid_good(raw_demand):
+    frame = pl.DataFrame({
+        "mitigation_status": ["RSL>10M_Good stock"],
+        "exposure_bdt": ["0"], "exposure_kl": ["0"],
+        "lnd_fc_bdt": ["0"], "lnd_fc_kl": ["0"],
+        "avg_sec_m": pl.Series([raw_demand], dtype=pl.String),
+        "total_closing_stock_kl": ["1.5"], "total_closing_stock_bdt": ["1000"],
+        "rsl_days": ["305"],
+    })
+    assert label(frame) == "Good stock"
+    assert classification.annotate(frame).item(0, "classification_conflict") is False
+    assert classification.coverage(frame)["incomplete_input_rows"] == 1
+
+
+@pytest.mark.parametrize("rsl_days", [300, 180, None])
+def test_missing_demand_without_over_10m_rsl_still_conflicts(rsl_days):
+    frame = facts(avg_sec_m=None, total_closing_stock_kl=1., total_closing_stock_bdt=100.,
+                  lnd_fc_bdt=0., lnd_fc_kl=0., rsl_days=rsl_days)
+    assert label(frame) == "Classification conflict"
+    assert "source inputs" in classification.annotate(frame).item(0, "classification_issue")
+    assert classification.coverage(frame)["incomplete_input_rows"] == 1
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), -1., "bad"])
+def test_invalid_demand_on_over_10m_stock_still_conflicts(value):
+    frame = facts(avg_sec_m=value, total_closing_stock_kl=1., total_closing_stock_bdt=100.,
+                  lnd_fc_bdt=0., lnd_fc_kl=0., rsl_days=400)
+    assert label(frame) == "Classification conflict"
+    assert "source inputs" in classification.annotate(frame).item(0, "classification_issue")
+    assert classification.coverage(frame)["incomplete_input_rows"] == 1
+
+
+@pytest.mark.parametrize("missing_col", ["total_closing_stock_kl", "total_closing_stock_bdt"])
+def test_missing_stock_inputs_on_over_10m_stock_still_conflict(missing_col):
+    extra = {"avg_sec_m": None, "total_closing_stock_kl": 1., "total_closing_stock_bdt": 100.,
+             "lnd_fc_bdt": 0., "lnd_fc_kl": 0., "rsl_days": 400}
+    extra[missing_col] = None
+    frame = facts(**extra)
+    assert label(frame) == "Classification conflict"
+    assert "source inputs" in classification.annotate(frame).item(0, "classification_issue")
 
 
 def test_aliases_and_authoritative_schema_precedence():
@@ -195,3 +245,102 @@ def test_explicit_invalid_lnd_prevents_good_but_absent_lnd_supports_thin_frames(
         assert label(facts(lnd_fc_bdt=value)) == "Classification conflict"
     assert label(facts(lnd=1e-12, lnd_vol=0.)) == "Classification conflict"
     assert "Classification conflict" in CATEGORIES
+
+
+@pytest.mark.parametrize("rsl_days", [300, 180, 90, 0, -10])
+def test_good_stock_requires_rsl_strictly_above_300_on_full_reports(rsl_days):
+    frame = facts(avg_sec_m=1.0, total_closing_stock_kl=1.0, total_closing_stock_bdt=100.0,
+                  lnd_fc_bdt=0.0, lnd_fc_kl=0.0, rsl_days=rsl_days)
+    annotated = classification.annotate(frame)
+    assert label(frame) == "Classification conflict"
+    assert annotated.item(0, "classification_conflict") is True
+    assert "rsl_days > 300" in annotated.item(0, "classification_issue")
+    assert frame.select(classification.good_eligible(frame)).item() is False
+
+
+@pytest.mark.parametrize(("kwargs", "expected"), [
+    # Fresh >10M zero-risk stock (with known or genuinely absent demand) -> Good stock
+    ({"bdt": 0., "kl": 0., "lnd_fc_bdt": 0., "lnd_fc_kl": 0., "avg_sec_m": 1., "total_closing_stock_kl": 1., "total_closing_stock_bdt": 10., "rsl_days": 301}, "RSL>10M_Good stock"),
+    ({"bdt": 0., "kl": 0., "lnd_fc_bdt": 0., "lnd_fc_kl": 0., "avg_sec_m": None, "total_closing_stock_kl": 1., "total_closing_stock_bdt": 10., "rsl_days": 301}, "RSL>10M_Good stock"),
+    # Positive known risk -> Not actionable (<=90d, including expired) or Actionable (>90d)
+    ({"bdt": 50., "kl": 1., "lnd_fc_bdt": 50., "lnd_fc_kl": 1., "avg_sec_m": 1., "total_closing_stock_kl": 1., "total_closing_stock_bdt": 50., "rsl_days": 90}, "Not actionable"),
+    ({"bdt": 50., "kl": 1., "lnd_fc_bdt": 50., "lnd_fc_kl": 1., "avg_sec_m": 1., "total_closing_stock_kl": 1., "total_closing_stock_bdt": 50., "rsl_days": -5}, "Not actionable"),
+    ({"bdt": 50., "kl": 1., "lnd_fc_bdt": 0., "lnd_fc_kl": 0., "avg_sec_m": 1., "total_closing_stock_kl": 1., "total_closing_stock_bdt": 50., "rsl_days": 91}, "Actionable"),
+    ({"bdt": None, "kl": 1., "lnd_fc_bdt": None, "lnd_fc_kl": 0., "avg_sec_m": 1., "total_closing_stock_kl": 1., "total_closing_stock_bdt": None, "rsl_days": 120}, "Actionable"),
+    # Insufficient or contradictory evidence -> None (Unclassified)
+    ({"bdt": 0., "kl": 0., "lnd_fc_bdt": 0., "lnd_fc_kl": 0., "avg_sec_m": 1., "total_closing_stock_kl": 1., "total_closing_stock_bdt": 10., "rsl_days": 300}, None),
+    ({"bdt": None, "kl": 0., "lnd_fc_bdt": None, "lnd_fc_kl": 0., "avg_sec_m": 1., "total_closing_stock_kl": 1., "total_closing_stock_bdt": None, "rsl_days": 400}, None),
+    ({"bdt": -1., "kl": 1., "lnd_fc_bdt": 0., "lnd_fc_kl": 0., "avg_sec_m": 1., "total_closing_stock_kl": 1., "total_closing_stock_bdt": 10., "rsl_days": 120}, None),
+    ({"bdt": float("inf"), "kl": 1., "lnd_fc_bdt": 0., "lnd_fc_kl": 0., "avg_sec_m": 1., "total_closing_stock_kl": 1., "total_closing_stock_bdt": 10., "rsl_days": 120}, None),
+    ({"bdt": 50., "kl": 1., "lnd_fc_bdt": 0., "lnd_fc_kl": 0., "avg_sec_m": 1., "total_closing_stock_kl": 1., "total_closing_stock_bdt": 50., "rsl_days": None}, None),
+    ({"bdt": 0., "kl": 0., "lnd_fc_bdt": 0., "lnd_fc_kl": 0., "avg_sec_m": -1., "total_closing_stock_kl": 1., "total_closing_stock_bdt": 10., "rsl_days": 400}, None),
+])
+def test_rule_a_suggest_status_and_zero_conflict_invariant(kwargs, expected):
+    frame = facts(status=None, **kwargs)
+    suggested = frame.select(classification.suggest_status(frame)).item()
+    assert suggested == expected
+    applied = frame.with_columns(pl.lit(suggested, dtype=pl.String).alias("mitigation_status"))
+    assert classification.annotate(applied).item(0, "classification_conflict") is False
+
+
+@pytest.mark.parametrize("dropped", ["lnd_fc_bdt", "lnd_fc_kl", "total_closing_stock_kl", "total_closing_stock_bdt"])
+def test_dropped_lnd_or_stock_columns_on_full_report_block_good_and_suggestion(dropped):
+    full = facts(bdt=0., kl=0., lnd_fc_bdt=0., lnd_fc_kl=0., avg_sec_m=1.,
+                 total_closing_stock_kl=1., total_closing_stock_bdt=100., rsl_days=350)
+    assert label(full) == "Good stock"
+    assert full.select(classification.good_eligible(full)).item() is True
+    assert full.select(classification.suggest_status(full)).item() == "RSL>10M_Good stock"
+
+    partial = full.drop(dropped)
+    assert partial.select(classification.good_eligible(partial)).item() is False
+    assert partial.select(classification.suggest_status(partial)).item() is None
+    assert label(partial) == "Classification conflict"
+    assert classification.annotate(partial).item(0, "classification_conflict") is True
+
+
+def test_full_report_supported_aliases_satisfy_good_and_absent_demand_counts_in_coverage():
+    aliased = pl.DataFrame({
+        "mitigation_status": ["RSL>10M_Good stock"],
+        "exposure": [0.0], "exp_vol": [0.0],
+        "lnd": [0.0], "lnd_vol": [0.0],
+        "Closing Stock": [2.0], "DB Landing value": [200.0],
+        "rsl_days": [350],
+    })
+    assert aliased.select(classification.good_eligible(aliased)).item() is True
+    assert aliased.select(classification.suggest_status(aliased)).item() == "RSL>10M_Good stock"
+    assert label(aliased) == "Good stock"
+    assert classification.annotate(aliased).item(0, "classification_incomplete_inputs") is True
+    assert classification.coverage(aliased)["incomplete_input_rows"] == 1
+    # Dropping avg_sec_m on <=300d still conflicts.
+    aged = aliased.with_columns(pl.lit(300).alias("rsl_days"))
+    assert aged.select(classification.good_eligible(aged)).item() is False
+    assert label(aged) == "Classification conflict"
+
+
+@pytest.mark.parametrize("col", ["exposure_bdt", "exposure_kl", "lnd_fc_bdt", "lnd_fc_kl"])
+@pytest.mark.parametrize("corrupt", ["bad", "N/A", "nan", "inf"])
+def test_corrupt_nonblank_risk_string_blocks_rule_a_suggestion(col, corrupt):
+    frame = pl.DataFrame({
+        "mitigation_status": [None],
+        "exposure_bdt": ["0.0"], "exposure_kl": ["2.0"],
+        "lnd_fc_bdt": ["0.0"], "lnd_fc_kl": ["0.0"],
+        "avg_sec_m": [1.0], "total_closing_stock_kl": [2.0], "total_closing_stock_bdt": [100.0],
+        "rsl_days": [120],
+    }).with_columns(pl.lit(corrupt, dtype=pl.String).alias(col))
+    if col == "exposure_kl":
+        frame = frame.with_columns(pl.lit("50.0", dtype=pl.String).alias("exposure_bdt"))
+    assert frame.select(classification.suggest_status(frame)).item() is None
+
+
+@pytest.mark.parametrize("missing_val", [None, "", "   "])
+def test_genuinely_missing_or_blank_bdt_with_positive_kl_still_suggests(missing_val):
+    frame = pl.DataFrame({
+        "mitigation_status": [None],
+        "exposure_bdt": pl.Series([missing_val], dtype=pl.String),
+        "exposure_kl": ["2.0"],
+        "lnd_fc_bdt": pl.Series([missing_val], dtype=pl.String),
+        "lnd_fc_kl": ["0.0"],
+        "avg_sec_m": [1.0], "total_closing_stock_kl": [2.0], "total_closing_stock_bdt": [100.0],
+        "rsl_days": [120],
+    })
+    assert frame.select(classification.suggest_status(frame)).item() == "Actionable"

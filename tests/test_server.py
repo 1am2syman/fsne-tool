@@ -152,9 +152,14 @@ class ServerTests(unittest.TestCase):
     def test_private_snapshot_dates_manual_labels_and_asof_history(self):
         source = self.root / "source"
         source.mkdir()
-        stock = pl.DataFrame({"report_date": [date(2026, 8, 30)], "batch_index": ["b"],
-                              "Expiry Date": [date(2027, 8, 30)], "total_closing_stock_kl": [1.0]})
-        saved = stock.with_columns(pl.lit("Actionable").alias("mitigation_status"), pl.lit("Sell").alias("action_plan"))
+        stock = pl.DataFrame({
+            "report_date": [date(2026, 8, 30)], "batch_index": ["b"],
+            "Expiry Date": [date(2027, 8, 30)], "total_closing_stock_kl": [1.0],
+            "total_closing_stock_bdt": [100.0], "avg_sec_m": [0.5],
+            "rsl_days": [120], "exposure_bdt": [50.0], "exposure_kl": [0.5],
+            "lnd_fc_bdt": [0.0], "lnd_fc_kl": [0.0],
+        })
+        saved = stock.with_columns(pl.lit("Incorrect Stock").alias("mitigation_status"), pl.lit("Sell").alias("action_plan"))
         paths = []
         for name, dt in [("old", date(2026, 7, 30)), ("same", date(2026, 8, 30)), ("future", date(2026, 9, 30))]:
             path = source / f"{name}.xlsx"
@@ -168,8 +173,10 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(len(list(history.glob("*.xlsx"))), 2)
         current = pl.read_excel(history / "snapshot.xlsx")
         self.assertEqual(current["report_date"][0], date(2026,8,30))
+        self.assertEqual(current["lm_mitigation_status"][0], "Incorrect Stock")
+        self.assertEqual(current["lm_action_plan"][0], "Sell")
         self.assertEqual(current["mitigation_status"][0], "Actionable")
-        self.assertEqual(current["action_plan"][0], "Sell")
+        self.assertIsNone(current["action_plan"][0])
         self.assertEqual(len(list(source.glob("*.xlsx"))), 3)
 
     def test_desktop_backend_cannot_open_browser(self):

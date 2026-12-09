@@ -60,8 +60,18 @@ def seed(store, report_date="2026-08-30", keys=("exact-1-2", "similar-3-4", "new
     folder = store.path(run["id"])
     (folder / "output").mkdir()
     (folder / "history").mkdir()
-    frame = pl.DataFrame({"batch_index": keys, "report_date": [45000] * len(keys),
-                          "Expiry Date": [46000] * len(keys), "total_closing_stock_kl": [3.5] * len(keys)})
+    n = len(keys)
+    frame = pl.DataFrame({
+        "batch_index": keys, "report_date": [45000] * n,
+        "Expiry Date": [46000] * n, "total_closing_stock_kl": [3.5] * n,
+        "total_closing_stock_bdt": [350.0] * n,
+        "avg_sec_m": [1.0] * n,
+        "rsl_days": [120, 80, 400][:n] if n <= 3 else [120] * n,
+        "exposure_bdt": [100.0, 100.0, 0.0][:n] if n <= 3 else [100.0] * n,
+        "exposure_kl": [1.0, 1.0, 0.0][:n] if n <= 3 else [1.0] * n,
+        "lnd_fc_bdt": [0.0, 50.0, 0.0][:n] if n <= 3 else [0.0] * n,
+        "lnd_fc_kl": [0.0, 0.5, 0.0][:n] if n <= 3 else [0.0] * n,
+    })
     frame.write_parquet(folder / "output" / "inferred_report.parquet")
     store.update(run["id"], status="ok", report_date=report_date, started="2026-11-10T12:00:00+00:00")
     return run["id"], folder
@@ -143,17 +153,21 @@ def export():
         planning = ("lm_action_plan", "lm_mitigation_status", "action_plan", "mitigation_status")
         assert headers[-4:] == planning and len(set(headers)) == len(headers)
         assert len(rows) == 3 and [row[0] for row in rows] == ["exact-1-2", "similar-3-4", "new"]
-        assert rows[0][-4:] == ("Last month plan", "Actionable", "Last month plan", "Actionable")
-        assert rows[1][-4:] == ("Unique fallback plan", "Other", "Unique fallback plan", "Other")
-        assert rows[2][-4:] == (None, None, None, None)
+        assert rows[0][-4:] == ("Last month plan", "Actionable", None, "Actionable")
+        assert rows[1][-4:] == (None, None, None, "Not actionable")
+        assert rows[2][-4:] == (None, None, None, "RSL>10M_Good stock")
         assert all(row[3] == 3.5 for row in rows)
         for period, previous in [("2027-01-15", "2026-12-31"), ("2026-03-01", "2026-02-28")]:
             ident, path = seed(store, period)
             history(path, "saved-0000.xlsx", previous, ["exact-1-2"], ["Previous year/month"], legacy=True)
-            assert download(port, ident)[2][0][-4:] == ("Previous year/month", "Actionable", "Previous year/month", "Actionable")
+            assert download(port, ident)[2][0][-4:] == ("Previous year/month", "Actionable", None, "Actionable")
         missing, path = seed(store)
         history(path, "saved-0000.xlsx", "2026-06-30", ["exact-1-2"], ["Never use June"])
-        assert all(row[-4:] == (None,) * 4 for row in download(port, missing)[2])
+        assert [row[-4:] for row in download(port, missing)[2]] == [
+            (None, None, None, "Actionable"),
+            (None, None, None, "Not actionable"),
+            (None, None, None, "RSL>10M_Good stock"),
+        ]
         duplicate, path = seed(store)
         history(path, "saved-0000.xlsx", "2026-07-31", ["exact-1-2", "exact-1-2"])
         code, _, content = request(port, "GET", f"/api/runs/{duplicate}/report.xlsx")
@@ -163,7 +177,17 @@ def export():
         # Rewriting Excel does not invalidate its authoritative frozen Parquet.
         (path / "history" / "saved-0000.parquet").unlink(missing_ok=True)
         history(path, "saved-0000.xlsx", "2026-07-31", ["exact-1-2"])
-        assert download(port, duplicate)[2][0][-4:] == ("Sell", "Actionable", "Sell", "Actionable")
+        assert download(port, duplicate)[2][0][-4:] == ("Sell", "Actionable", None, "Actionable")
+        # Provisional accepted_revision (e.g. from in-app resolution) survives download even without plan_upload.
+        prov_id, prov_path = seed(store, keys=("exact-1-2",))
+        snap = pl.read_parquet(prov_path / "output" / "inferred_report.parquet").with_columns(
+            pl.lit("Incorrect Stock").alias("mitigation_status"),
+            pl.lit(None, dtype=pl.String).alias("action_plan"),
+        )
+        snap.write_excel(prov_path / "history" / "snapshot.xlsx", worksheet="Sheet1", float_precision=15)
+        snap.write_parquet(prov_path / "history" / "snapshot.parquet")
+        store.update(prov_id, accepted_revision="rev-in-app")
+        assert download(port, prov_id)[2][0][-4:] == (None, None, None, "Incorrect Stock")
     print("EXPORT_REGRESSION_PASSED")
 
 

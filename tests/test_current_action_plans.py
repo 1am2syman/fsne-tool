@@ -161,13 +161,21 @@ class ExistingRunTests(unittest.TestCase):
             self.assertEqual(response.status, 200)
             response.read()
 
-    def test_current_coverage_requires_an_accepted_upload_even_after_settlement(self):
-        for state, uploaded, expected in [('provisional', False, 'false'), ('plan_uploaded', True, 'true'),
-                                           ('settled', True, 'true'), ('settled', False, 'false')]:
+    def test_current_coverage_requires_an_accepted_upload_or_revision_even_after_settlement(self):
+        for state, uploaded, accepted_rev, expected in [
+            ('provisional', False, None, 'false'),
+            ('provisional', False, 'rev-in-app', 'true'),
+            ('plan_uploaded', True, 'october', 'true'),
+            ('settled', True, 'october', 'true'),
+            ('settled', False, None, 'false'),
+        ]:
             meta = {'id': self.run_dir_id, 'label': 'October plans', 'plan_state': state,
+                    'accepted_revision': accepted_rev,
                     'plan_upload': {'revision': 'october'} if uploaded else None}
-            with self.subTest(state=state, uploaded=uploaded):
-                self.assertIn(f'data-accepted="{expected}"', render(self.data, meta))
+            with self.subTest(state=state, uploaded=uploaded, accepted_rev=accepted_rev):
+                html = render(self.data, meta)
+                self.assertIn(f'data-accepted="{expected}"', html)
+                self.assertIn(f'data-state="{state}"', html)
 
 
 if __name__ == '__main__':

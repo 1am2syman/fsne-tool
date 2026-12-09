@@ -64,6 +64,7 @@ from .meta import (
     MOVEMENT_METHOD,
     MOVEMENT_SCOPE,
     NOT_ACTIONABLE_COLS,
+    POLICY_VERSION,
     run_revision,
 )
 from .runs import ROOT, SLOTS, RunError, Store
@@ -142,11 +143,13 @@ def upgrade_report(data: dict, history_dir: Path, report_path: Path, input_dir: 
     movement_upgrade = 'SERIES' in data and (
         series.get('scope') != MOVEMENT_SCOPE or series.get('method') != MOVEMENT_METHOD
         or series.get('global_filter_version') != 1 or not _movement_measures_ready(series)
+        or series.get('classification_policy') != POLICY_VERSION
         or not {'facets', 'materials', 'regions'} <= series.keys()
         or any('mitigation' not in row for row in series.get('facets', []))
     )
     status_upgrade = bool(status.get('total') and (
-        status.get('reporting_schema') != 2 or 'facets' not in status
+        status.get('reporting_schema') != 2 or status.get('classification_policy') != POLICY_VERSION
+        or 'facets' not in status
         or any('material' not in row for row in status.get('facets', []))
     ))
     other_upgrade = data.get('NOTACTIONABLES', {}).get('cols') != NOT_ACTIONABLE_COLS
@@ -1060,9 +1063,9 @@ def make_handler(store: Store, *, diagnostics: Diagnostics | None = None,
             )
 
         def _run_route(self, method: str, run_id: str, rest: str, query: str = "") -> None:
-            body = self._body_json(limit=32 << 20 if rest == "action-plan/accept" else 1 << 16) if method == "POST" else {}
+            body = self._body_json(limit=32 << 20 if rest in {"action-plan/accept", "conflicts/resolve"} else 1 << 16) if method == "POST" else {}
             store.get(run_id)
-            if method == "POST" and rest not in {"start", "action-plan/accept", "settle", "reopen"}:
+            if method == "POST" and rest not in {"start", "action-plan/accept", "conflicts/resolve", "settle", "reopen"}:
                 store._request.operation.enter_publication()
             if rest.startswith("data/") and method in {"GET", "HEAD"}:
                 return self._run_slice(run_id, unquote(rest[len("data/"):]), query)
@@ -1109,6 +1112,14 @@ def make_handler(store: Store, *, diagnostics: Diagnostics | None = None,
             if rest == "action-plan/accept" and method == "POST":
                 with self._watch_disconnect():
                     return self._json(store.cycle.accept(run_id, str(body.get("token", "")), self._user(), decisions=body.get("decisions")))
+            if rest == "conflicts" and method == "GET":
+                with store.lock:
+                    return self._json(store.cycle.conflicts_check(run_id))
+            if rest == "conflicts/resolve" and method == "POST":
+                with self._watch_disconnect():
+                    return self._json(store.cycle.resolve_conflicts(
+                        run_id, str(body.get("revision", "")), body.get("decisions"), self._user(),
+                    ))
             if rest == "settlement-check" and method == "GET":
                 with store.lock:
                     return self._json(store.cycle.settlement_check(run_id))

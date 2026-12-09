@@ -49,7 +49,7 @@ def with_current_plans(pages: dict[str, dict], snapshot: pl.DataFrame) -> dict[s
         keep = [i for i, c in enumerate(page['cols']) if c not in CURRENT_COLS]
         batch = page['cols'].index('batch_index')
         result[key] = {**page, 'cols': [page['cols'][i] for i in keep] + CURRENT_COLS,
-                       'rows': [[row[i] for i in keep] + list(plans.get(row[batch], (None, None, False)))
+                       'rows': [[row[i] for i in keep] + list(plans.get(str(row[batch]), (None, None, False)))
                                 for row in page['rows']]}
     return result
 
