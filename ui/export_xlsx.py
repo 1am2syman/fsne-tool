@@ -22,6 +22,7 @@ from ui.export_pivot_reports import (
     extract_status_leaves,
     write_report_pivots,
 )
+from ui.movement_balances import snapshot_missing_counts
 
 EXCEL_EPOCH = dt.date(1899, 12, 30)
 
@@ -254,7 +255,8 @@ def _write_overview(
         label = MOVE_MEASURES.get(measure, measure)
         if not projection.get('available') and projection.get('reason'):
             meta_rows.append((label, projection['reason']))
-        missing = projection.get('missing_rows') or {}
+        missing = (snapshot_missing_counts(series['balance_data'], measure) if series.get('balance_data')
+                   else projection.get('missing_rows') or {})
         for unit, count in missing.items():
             if count:
                 meta_rows.append((f'{label} ({unit.upper()})', f'{count:,} rows missing saved values (figures show known saved amounts)'))
