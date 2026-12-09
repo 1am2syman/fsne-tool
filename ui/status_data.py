@@ -1,12 +1,13 @@
 """Assemble the already-aggregated brand-status rows into UI JSON."""
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 import polars as pl
 
+from server.meta import POLICY_VERSION
 from src.brand_status import METRICS, ORDER, aggregate, normalise
-from src.classification import annotate, coverage
+from src.classification import annotate, coverage, suggest_status
 from src.io import date as parse_date
 from src.movement import read_raw_reports
 from src.stock_categories import CATEGORIES
@@ -16,8 +17,10 @@ def finalize_snapshot(current: pl.DataFrame, history_dir: Path) -> pl.DataFrame:
     """Finalize a new run's current snapshot once, after final inference.
 
     Call only while the run is unpublished. Earlier saved months are untouched.
-    Exact identities must match; every final report fact wins, while all manual
-    planning/provenance columns absent from inference stay on the snapshot.
+    Exact identities must match; every final report fact wins. Unaccepted
+    calculated defaults (`planning_source` in `{"calculated", "blank"}`) are
+    recomputed from the finalized facts, while accepted/manual planning columns
+    and `lm_*` references stay preserved.
     """
     target = history_dir / 'snapshot.parquet'
     saved = pl.read_parquet(target)
@@ -33,9 +36,22 @@ def finalize_snapshot(current: pl.DataFrame, history_dir: Path) -> pl.DataFrame:
         raise ValueError('Final snapshot date differs from final report')
     manual = [c for c in saved.columns if c not in current.columns
               or c in {'mitigation_status', 'action_plan', 'mitigation_status_category', 'action_plan_remarks', 'original_status'}
-              or c.startswith(('planning_', 'lm_'))]
+              or c.startswith(('planning_', 'lm_', 'note_proposed_'))]
     facts = current.drop([c for c in manual if c in current.columns])
-    finalized = annotate(facts.join(saved.select('batch_index', *manual), on='batch_index', validate='1:1'))
+    joined = facts.join(saved.select('batch_index', *manual), on='batch_index', validate='1:1')
+    if 'planning_source' in joined.columns:
+        recalc = pl.col('planning_source').cast(pl.String).is_in(['calculated', 'blank']).fill_null(False)
+        suggested = suggest_status(joined)
+        joined = joined.with_columns(
+            pl.when(recalc).then(suggested).otherwise(pl.col('mitigation_status')).alias('mitigation_status'),
+            pl.when(recalc).then(suggested).otherwise(
+                pl.col('original_status') if 'original_status' in joined.columns else pl.col('mitigation_status')
+            ).alias('original_status'),
+            pl.when(recalc & suggested.is_not_null()).then(pl.lit('calculated'))
+            .when(recalc).then(pl.lit('blank'))
+            .otherwise(pl.col('planning_source')).alias('planning_source'),
+        )
+    finalized = annotate(joined)
     # Stage both files fully before replacing. Readers prefer Parquet, which is
     # replaced last, so an earlier failure leaves the read snapshot unchanged.
     staged_excel = history_dir / 'snapshot.xlsx.finalizing'
@@ -150,12 +166,26 @@ def with_categories(status: dict, history: Sequence[pl.DataFrame], *, current: p
             counts['known_total'] += row['exposure']
             counts['conflict_known_total'] += row['conflict_known_total']
             counts['unclassified_known_total'] += row['unclassified_known_total']
+    # Evaluate monthly coverage against each snapshot's original schema so an
+    # older frame lacking rsl_days does not inherit null rsl_days from later months.
+    parsed = [f.with_columns(parse_date('report_date').alias('_report_date')) for f in frames]
     diagnostics = []
-    raw = pl.concat([f.with_columns(parse_date('report_date')) for f in frames], how='diagonal_relaxed')
     for month in month_dates:
-        selected = raw.filter(pl.col('report_date').dt.truncate('1mo') == month)
-        selected = selected.filter(pl.col('report_date') == pl.col('report_date').max())
+        slices = [f.filter(pl.col('_report_date').dt.truncate('1mo') == month) for f in parsed]
+        slices = [s for s in slices if not s.is_empty()]
+        if not slices:
+            diagnostics.append(coverage(pl.DataFrame()))
+            continue
+        dates = [d for s in slices if isinstance((d := s['_report_date'].max()), date)]
+        if not dates:
+            diagnostics.append(coverage(pl.DataFrame()))
+            continue
+        latest_day = max(dates)
+        latest = [s.filter(pl.col('_report_date') == latest_day).drop('_report_date') for s in slices]
+        latest = [s for s in latest if not s.is_empty()]
+        selected = latest[0] if len(latest) == 1 else pl.concat(latest, how='diagonal_relaxed')
         diagnostics.append(coverage(selected))
     return {**status, **totals, 'total_kl': volume['total'], 'categories': CATEGORIES,
             'facets': list(facets.values()), 'coverage': diagnostics, 'reporting_schema': 2,
+            'classification_policy': POLICY_VERSION,
             'basis': 'Accepted saved snapshot; known BDT and KL summed independently'}

@@ -21,6 +21,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from server.meta import POLICY_VERSION
 from ui.payload_codec import _brand_risk_from_tree, pack_payload
 
 WIRE_VERSION = 7  # Rebuild pre-endpoint caches once so completed runs acquire continuous balances.
@@ -81,7 +82,7 @@ def build_overview(packed: dict) -> dict:
     n_months = len(labels)
 
     ov_status: dict = {"_overview_only": True}
-    for key in ("labels", "groups", "categories", "coverage", "reporting_schema"):
+    for key in ("labels", "groups", "categories", "coverage", "reporting_schema", "classification_policy"):
         if key in status:
             ov_status[key] = status[key]
     if isinstance(status.get("total"), dict):
@@ -123,6 +124,7 @@ def is_valid(cache_dir: Path, source_path: Path, rules: dict | None = None) -> b
     if (
         manifest.get("version") != WIRE_VERSION
         or manifest.get("codec_version") != CODEC_VERSION
+        or manifest.get("classification_policy") != POLICY_VERSION
         or manifest.get("data_mtime_ns") != st.st_mtime_ns
         or manifest.get("data_size") != st.st_size
         or manifest.get("global_filters_hash") != global_filters_hash(rules)
@@ -205,6 +207,7 @@ def write_wire_cache(
         manifest = {
             "version": WIRE_VERSION,
             "codec_version": CODEC_VERSION,
+            "classification_policy": POLICY_VERSION,
             "data_mtime_ns": st.st_mtime_ns,
             "data_size": st.st_size,
             "global_filters_hash": global_filters_hash(rules),
@@ -220,7 +223,8 @@ def write_wire_cache(
                     try:
                         sib_manifest = json.loads((sibling / "manifest.json").read_text(encoding="utf-8"))
                         if (
-                            sib_manifest.get("data_mtime_ns") == st.st_mtime_ns
+                            sib_manifest.get("classification_policy") == POLICY_VERSION
+                            and sib_manifest.get("data_mtime_ns") == st.st_mtime_ns
                             and sib_manifest.get("data_size") == st.st_size
                         ):
                             continue

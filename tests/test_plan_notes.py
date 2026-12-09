@@ -195,7 +195,7 @@ class PlanNotesHttpTest(unittest.TestCase):
             self.assertEqual(rows["b1"], ("Sales push; Trade offer (TLO / QDD / 2+1); QDD in Sep", "Actionable"))
             self.assertEqual(rows["b2"], rows["b1"])
             self.assertEqual(rows["b3"], ("Liquidation - Modern Trade", "Actionable"))
-            self.assertEqual(rows["b4"], ("Sales Push", "Actionable"))
+            self.assertEqual(rows["b4"], (None, None))
             self.assertEqual(rows["b5"], (None, None))
 
             request(port, "POST", base, {"scope": "brand", "brand": "A", "categories": [], "remarks": ""})

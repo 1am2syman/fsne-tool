@@ -12,7 +12,7 @@ This change makes the round trip a first-class part of a run and makes it visibl
 
 | State | Trigger | "Open results" label | Tab flag | History |
 | --- | --- | --- | --- | --- |
-| Provisional | Run completes | Pre-action plan view | Pre-action plan view: statuses carried over from the previous month, N new batches unlabelled | Nothing written to `history/` |
+| Provisional | Run completes | Pre-action plan view | Pre-action plan view: calculated from current report (N classified, M unclassified) | Nothing written to `history/` |
 | Plan uploaded | Sales file uploaded | Action plan view (not settled) | Action plan view (not settled) | Nothing written to `history/` |
 | Settled | "Settle month" confirmed | Final view | Final view | Written to the configured history folder; committed locally when it lives inside a Git repository |
 
@@ -30,24 +30,27 @@ The state is stored in the run's metadata (state, upload time, uploader, file na
 ## Action plan input file
 
 - Same rows and columns as today: the report, `lm_action_plan`, `lm_mitigation_status`, `action_plan`, `mitigation_status`.
-- `mitigation_status` has a dropdown. Values seen in saved history: `Actionable`, `Not actionable`, `Incorrect Stock`, `RSL>10M_Good stock`.
+- `lm_action_plan` and `lm_mitigation_status` hold the previous calendar month's settled values matched by exact `batch_index` (matching the Rescue, Rebalance and Loading-Watch action plan pages).
+- `mitigation_status` has a dropdown (`Actionable`, `Not actionable`, `Incorrect Stock`, `RSL>10M_Good stock`). Before acceptance, unaccepted rows start with a Rule A calculation-merit status from the finalized report (`RSL>10M_Good stock` when `rsl_days > 300` with zero Exposure and LND in both units; `Not actionable` for positive risk at `rsl_days <= 90`; `Actionable` for positive risk at `rsl_days > 90`; blank `Unclassified` when evidence is insufficient).
+- `action_plan` starts blank on unaccepted rows (never copied from `lm_action_plan`). Current-month meeting draft notes (`plan_notes.json`) overlay unaccepted rows as a coherent `(action_plan, mitigation_status)` pair.
 - Every column except `action_plan` and `mitigation_status` is locked.
-- Current entries use the same inherited or accepted baseline as the dashboard. A hidden identity binds the exact download to this run, frozen report, accepted revision and draft-note stamp. Keep it when returning the file. Accepted labels and clears survive fresh downloads.
+- A hidden identity binds the exact download to this run, frozen report, accepted revision, draft-note stamp and policy version. Keep it when returning the file. Accepted labels, remarks and explicit clears—from either an accepted workbook or an in-app conflict resolution—survive fresh downloads.
 
-## Upload
+## Upload and direct conflict resolution
 
 - One file, as returned by sales. Nobody removes the `lm_` columns by hand.
 - Entry columns are joined to the run's frozen facts by `batch_index`. Identity columns are validated against the server's exact exported baseline. Protected numeric edits are listed and ignored; sorting and Excel precision noise do not count as semantic changes.
 - The file must hold exactly the run's batches: the set of `batch_index` values equals the run's, with none missing, none extra and none repeated. Row order does not matter.
-- Before acceptance, one review table shows accepted versus proposed classifications, frozen amounts, provenance, issues and routine remark edits. Every new, changed, cleared, unknown or contradictory classification needs an explicit Keep, Use proposed or Set status decision. Nothing is selected by default. A partly filled plan is acceptable after its required decisions are resolved.
+- Before acceptance, one review table shows current versus proposed classifications, frozen amounts, provenance, issues and routine remark edits. Every new, changed, cleared, unknown or contradictory classification needs an explicit Keep, Use proposed or Set status decision. Nothing is selected by default. A partly filled plan is acceptable after its required decisions are resolved.
 - Blocking: untagged/stale/wrong-run files, changed identities or columns, duplicate/missing/extra batches, unresolved decisions, and new inconsistent Good stock labels. Unknown labels must be resolved to a recognized status or explicitly retained as Unclassified.
-- An unchanged inherited Good conflict still needs review. Keeping it requires a reason and leaves settlement blocked. Correcting it changes classification only; frozen risk amounts remain intact.
-- Acceptance stages the complete snapshot, movement, dashboard, caches and audit revision, rechecks the token/source identity, then publishes under a durable recovery journal and reader lock. The numeric report and earlier snapshots are not recalculated. A fresh download reflects resolved entries; the archived returned workbook remains a proposal.
+- An unchanged inherited or retained Good conflict still needs review. Keeping it requires a reason and leaves settlement blocked. Correcting it changes classification only; frozen risk amounts remain intact.
+- **Direct in-app conflict resolution:** When an unsettled run has Good stock conflicts, the run card shows the live conflict count (instead of "Ready to settle") with a **Resolve conflicts** button, and the settlement blocker links directly to the same in-app modal (`GET /api/runs/<id>/conflicts`, `POST /api/runs/<id>/conflicts/resolve`). Reviewers can inspect frozen Exposure/LND, `lm_*`, remarks and Rule A suggestions, resolve rows individually or in bulk with a shared reason and Undo, and publish through the same atomic revision journal and `plan-audit.json` (`source: "in_app"`). Resolving conflicts in-app advances `accepted_revision` without altering `plan_state` (`provisional` stays `provisional`; `plan_uploaded` stays `plan_uploaded`) and without creating or overwriting `accepted-plan.xlsx`.
+- Acceptance and in-app conflict resolution stage the complete snapshot, movement, dashboard, caches and audit revision, recheck the revision/source identity, then publish under a durable recovery journal and reader lock. The numeric report and earlier snapshots are not recalculated. A fresh download reflects resolved entries; the archived returned workbook remains a proposal.
 
 ## Settle month
 
-- Confirmation shows the month, batch count, blank statuses, per-unit measurement coverage and classification conflicts. Every unresolved Good stock conflict blocks settlement.
-- Settling with no plan uploaded is allowed behind a stronger confirmation, so a month where sales never responds does not block the next one. The settled file then holds the carried-over statuses.
+- Confirmation shows the month, batch count, blank statuses, Unclassified exposure amounts (BDT and KL), per-unit measurement coverage and classification conflicts. Every unresolved Good stock conflict blocks settlement and offers direct in-app resolution.
+- Settling with no plan uploaded is allowed behind a stronger confirmation, so a month where sales never responds does not block the next one. The settled file holds the run's current calculated and reviewed statuses (with blank remarks unless accepted).
 - One settled run per calendar month. Settling a run archives the month's other runs.
 - Settling writes the run's complete frozen snapshot to `<history folder>/<report date>.parquet` and an Excel export to `<history folder>/<report date>.xlsx` (`Documents/FSNE/history` by default; change it on the Storage page or with `FSNE_HISTORY_DIR`). When that folder lives inside a Git repository, both files and any replaced exports for that month are committed locally together; otherwise the files are written without a commit. It never pushes.
 - When a commit is expected and fails (no git, no identity, any other error), the run stays settled and shows "settled, not committed".
@@ -68,7 +71,7 @@ The state is stored in the run's metadata (state, upload time, uploader, file na
 
 - Pushing to a remote.
 - Several returned files per month, or merging files.
-- Arbitrary status editing outside an uploaded-file review. Reviewers may resolve proposed classifications in the review table. Plan notes fill blank workbook entries; differing notes remain unapplied proposals. See [action-plan-pages.md](action-plan-pages.md).
+- Arbitrary free-form status editing outside returned-plan review and in-app Good-stock conflict resolution. Reviewers resolve returned proposals in the review table and current Good-stock conflicts in the in-app resolver. Plan notes overlay unaccepted workbook entries; differing notes remain unapplied proposals once a revision is accepted. See [action-plan-pages.md](action-plan-pages.md).
 - Roles or permissions.
 
 ## Original lifecycle acceptance gates

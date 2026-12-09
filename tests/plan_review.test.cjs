@@ -64,7 +64,9 @@ test('grouped use covers only undecided, unconflicted, valid rows and can be und
   const review = new R.PlanReview(check(rows));
   review.choose(indexOf(review, 'decided'), 'keep');
   assert.deepEqual(review.eligible().map(r => r.key), ['plain', 'cleared']);
+  assert.deepEqual(review.resolvableConflicts().map(r => r.key), ['resolving-conflict']);
   assert.match(R.reviewMarkup(review), /Use proposed for 2 eligible rows/);
+  assert.match(R.reviewMarkup(review), /id="prGroupResolve"[^>]*>Use proposed for 1 resolved conflict</);
   assert.equal(review.useEligible(), 2);
   assert.equal(review.decision(indexOf(review, 'decided')).choice, 'keep');
   for (const key of ['conflict', 'resolving-conflict', 'unknown', 'bad-good']) assert.equal(review.decision(indexOf(review, key)), undefined, key);
@@ -73,6 +75,37 @@ test('grouped use covers only undecided, unconflicted, valid rows and can be und
   assert.equal(review.undoGroup(), 2);
   assert.equal(review.decision(indexOf(review, 'plain')), undefined);
   assert.equal(review.decision(indexOf(review, 'decided')).choice, 'keep');
+});
+
+test('grouped conflict resolution approves only valid conflict resolutions and can be undone', () => {
+  const rows = [
+    statusChange('plain', 'Actionable', 'Not actionable'),
+    inheritedConflict('still-good'),
+    statusChange('resolved-actionable', GOOD, 'Actionable', {classification_conflict: true, issue: 'Good stock has positive exposure or LND'}),
+    statusChange('resolved-cleared', GOOD, null, {classification_conflict: true, issue: 'Good stock has missing exposure amounts', exposure_bdt: null}),
+    statusChange('conflict-unknown', GOOD, 'Pending TM', {classification_conflict: true, issue: 'Unknown classification'}),
+    statusChange('bad-good', 'Actionable', GOOD, {classification_conflict: true, issue: 'Good stock has positive exposure or LND'}),
+  ];
+  const review = new R.PlanReview(check(rows));
+  assert.equal(review.hasResolvableConflicts(), true);
+  assert.deepEqual(review.resolvableConflicts().map(r => r.key), ['resolved-actionable', 'resolved-cleared']);
+  assert.match(R.reviewMarkup(review), /Use proposed for 2 resolved conflicts/);
+  assert.equal(review.useEligible(), 1);
+  assert.equal(review.useConflictResolutions(), 2);
+  assert.equal(review.decision(indexOf(review, 'plain')).choice, 'use');
+  assert.equal(review.decision(indexOf(review, 'resolved-actionable')).choice, 'use');
+  assert.equal(review.decision(indexOf(review, 'resolved-cleared')).choice, 'use');
+  for (const key of ['still-good', 'conflict-unknown', 'bad-good']) assert.equal(review.decision(indexOf(review, key)), undefined, key);
+  assert.equal(review.pendingCount(), 3);
+  assert.equal(review.undoGroup(), 2);
+  assert.equal(review.decision(indexOf(review, 'resolved-actionable')), undefined);
+  assert.equal(review.decision(indexOf(review, 'resolved-cleared')), undefined);
+  // Undo reverted only the last grouped action; the earlier routine approval stayed.
+  assert.equal(review.decision(indexOf(review, 'plain')).choice, 'use');
+  // Without any resolvable conflicts, the conflict bulk button is omitted.
+  const noResolvable = new R.PlanReview(check([statusChange('p', 'Actionable', 'Not actionable'), inheritedConflict('c')]));
+  assert.equal(noResolvable.hasResolvableConflicts(), false);
+  assert.doesNotMatch(R.reviewMarkup(noResolvable), /id="prGroupResolve"/);
 });
 
 test('a contradicted Good stock proposal cannot be used or set', () => {
@@ -278,16 +311,180 @@ test('server failures map to a fresh download or a new check, never a forced acc
   assert.equal(R.errorBatch('Explicit classification decision required: other', review), null);
 });
 
-test('settlement shows the conflict blocker and per-unit amount coverage', () => {
+test('settlement shows the conflict blocker, unclassified exposure and in-app resolve button', () => {
   const coverage = {rows: 10, conflict_rows: 2, unclassified_rows: 3, unknown_status_rows: 1,
-    units: {bdt: {known_rows: 9, missing_rows: 1, known_total: 5}, kl: {known_rows: 10, missing_rows: 0, known_total: 1}}};
+    units: {bdt: {known_rows: 9, missing_rows: 1, known_total: 5, unclassified_known_total: 2500},
+      kl: {known_rows: 10, missing_rows: 0, known_total: 1, unclassified_known_total: 0.125}}};
   const html = R.settlementMarkup({month: '2026-08', batches: 10, without_status: 3, conflicts: 2, coverage,
     conflict_rows: [{batch_index: 'b1', classification_issue: 'Good stock has positive exposure or LND'}, {batch_index: 'b2', classification_issue: null}]});
   assert.match(html, /role="alert"><b>Settlement is blocked by 2 Good stock classification conflicts/);
+  assert.match(html, /data-resolve-conflicts>Resolve conflicts in app</);
   assert.match(html, /August 2026<\/b> · 10 batches · 3 Unclassified \(1 with an unrecognised status\)/);
   assert.match(html, /Exposure in BDT known<\/dt><dd>9 batches <span class="pr-missing">· 1 unavailable/);
   assert.match(html, /Exposure in KL known<\/dt><dd>10 batches<\/dd>/);
+  assert.match(html, /Unclassified exposure<\/dt><dd>2,500 BDT · 0.125 KL<\/dd>/);
   assert.match(html, /<b>b1<\/b>: Good stock has positive exposure or LND/);
   const clear = R.settlementMarkup({month: '2026-08', batches: 1, without_status: 0, conflicts: 0, coverage: {}});
   assert.doesNotMatch(clear, /blocked/);
+  assert.doesNotMatch(clear, /data-resolve-conflicts/);
+});
+
+test('rowFacts honors authoritative server good_valid even when exposure is zero', () => {
+  const rowZeroExpBadLnd = statusChange('lnd-only', 'Actionable', GOOD, {
+    exposure_bdt: 0, exposure_kl: 0, good_valid: false, issue: 'Good stock requires >10M RSL (rsl_days > 300)',
+  });
+  const facts = R.rowFacts(rowZeroExpBadLnd);
+  assert.equal(facts.goodBlocked, true);
+  assert.match(facts.useProblem, /rsl_days > 300/);
+  assert.equal(R.sourceText('calculated'), 'Calculated from report');
+  assert.equal(R.sourceText('calculated+notes'), 'Calculated from report + Draft note');
+  assert.equal(R.failureAdvice('This run changed while you were reviewing. Refresh conflicts and try again.').kind, 'refresh-conflicts');
+});
+
+test('ConflictResolver validates per-row and bulk decisions, undo, filters, and escaping', () => {
+  const data = {
+    revision: 'rev-1',
+    coverage: {units: {bdt: {conflict_known_total: 12000}, kl: {conflict_known_total: 0.45}}},
+    rows: [
+      {batch_index: 'b1', town: 'Dhaka', brand: 'B1', material_desc: 'SKU 1', rsl_days: 340, rsl_group: '> 10M',
+        exposure_bdt: 10000, exposure_kl: 0.3, lnd_fc_bdt: 0, lnd_fc_kl: 0, lm_mitigation_status: GOOD,
+        current_status: GOOD, action_plan: 'NPD remark', issue: 'Good stock has positive exposure or LND',
+        suggested_status: 'Actionable', good_valid: false},
+      {batch_index: 'b2', town: 'Chittagong', brand: 'B2', material_desc: 'SKU 2', rsl_days: 80, rsl_group: '< 3M',
+        exposure_bdt: 2000, exposure_kl: 0.15, lnd_fc_bdt: 2000, lnd_fc_kl: 0.15, lm_mitigation_status: GOOD,
+        current_status: GOOD, action_plan: null, issue: 'Good stock has positive exposure or LND',
+        suggested_status: 'Not actionable', good_valid: false},
+      {batch_index: 'b3', town: 'Sylhet', brand: 'B3', material_desc: 'SKU 3', rsl_days: 400, rsl_group: '> 10M',
+        exposure_bdt: null, exposure_kl: 0, lnd_fc_bdt: null, lnd_fc_kl: 0, lm_mitigation_status: null,
+        current_status: GOOD, action_plan: null, issue: 'Good stock has missing exposure amounts',
+        suggested_status: null, good_valid: false},
+    ],
+  };
+  assert.throws(() => new R.ConflictResolver({revision: ''}), /no row details/);
+  assert.throws(() => new R.ConflictResolver({revision: 'r', rows: [{batch_index: 'x'}, {batch_index: 'x'}]}), /repeats or omits/);
+  const resolver = new R.ConflictResolver(data);
+  assert.equal(resolver.ready(), false);
+  assert.throws(() => resolver.payload(), /at least one/);
+  assert.throws(() => resolver.setStatus(0, GOOD), /non-Good/);
+  assert.throws(() => resolver.applySuggested('   '), /shared reason/);
+  // Apply suggested only populates rows with valid non-null suggestions (b1, b2), leaving b3 undecided.
+  assert.equal(resolver.applySuggested('Verified exposure'), 2);
+  assert.equal(resolver.decidedCount(), 2);
+  assert.equal(resolver.remainingCount(), 1);
+  assert.equal(resolver.ready(), true);
+  assert.deepEqual(resolver.payload(), {
+    revision: 'rev-1',
+    decisions: {
+      b1: {status: 'Actionable', reason: 'Verified exposure'},
+      b2: {status: 'Not actionable', reason: 'Verified exposure'},
+    },
+  });
+  // Undo restores undecided state cleanly.
+  assert.equal(resolver.undoBulk(), 2);
+  assert.equal(resolver.decidedCount(), 0);
+  // Filtering by issue narrows bulk action scope.
+  resolver.setIssueFilter('Good stock has missing exposure amounts');
+  assert.deepEqual(resolver.matching().map(r => r.key), ['b3']);
+  assert.deepEqual(resolver.applyBulkStatus(null, 'Missing valuation'), {applied: 1, cleared: 1});
+  assert.deepEqual(resolver.payload().decisions, {b3: {status: null, reason: 'Missing valuation'}});
+  resolver.setIssueFilter('');
+  // Incomplete row blocks ready() until finished.
+  resolver.setStatus(0, 'Incorrect Stock');
+  assert.equal(resolver.ready(), false);
+  assert.match(resolver.problem(0), /Give a reason/);
+  resolver.setReason(0, 'Stock count mismatch');
+  assert.equal(resolver.ready(), true);
+  // Expiration blocks submission.
+  resolver.expire();
+  assert.equal(resolver.ready(), false);
+  assert.throws(() => resolver.payload(), /changed while you were reviewing/);
+  // Escaping hostile server text in conflict markup, plus LND unavailable + lm_action_plan visibility.
+  const hostile = '<img src=x onerror="alert(1)">';
+  const html = R.conflictMarkup(new R.ConflictResolver({
+    revision: 'r', coverage: {},
+    rows: [
+      {...data.rows[0], batch_index: hostile, town: hostile, issue: hostile, action_plan: hostile, lm_action_plan: hostile},
+      {...data.rows[2], exposure_bdt: 0, exposure_kl: 0, lnd_fc_bdt: null, lnd_fc_kl: 0, lm_action_plan: 'Prior month push'},
+    ],
+  }));
+  assert.doesNotMatch(html, /<img/);
+  assert.match(html, /&#60;img src=x onerror=&#34;alert\(1\)&#34;&#62;/);
+  assert.match(html, /Plan: Prior month push/);
+  assert.match(html, /<div class="pr-lnd"><small>LND:<\/small> <span class="pr-amount is-missing">Unavailable <small>BDT<\/small><\/span><span class="pr-amount">0 <small>KL<\/small><\/span><\/div>/);
+});
+
+test('remounting mountConflictResolver and mountReview disposes prior listeners cleanly', () => {
+  function fakeContainer() {
+    const makeNode = () => {
+      const listeners = new Map();
+      const children = new Map();
+      const node = {
+        value: '', textContent: '', hidden: false, disabled: false,
+        classList: {toggle() {}},
+        dataset: {},
+        addEventListener(type, fn) {
+          if (!listeners.has(type)) listeners.set(type, new Set());
+          listeners.get(type).add(fn);
+        },
+        removeEventListener(type, fn) {listeners.get(type)?.delete(fn);},
+        dispatch(type, target) {for (const fn of [...(listeners.get(type) || [])]) fn({target});},
+        querySelector(sel) {
+          if (!children.has(sel)) children.set(sel, makeNode());
+          return children.get(sel);
+        },
+        querySelectorAll() {return [];},
+        listenerCount(type) {return listeners.get(type)?.size || 0;},
+      };
+      return node;
+    };
+    const root = makeNode();
+    let host = null;
+    Object.defineProperty(root, 'html', {
+      set() {host = makeNode();},
+      get() {return '';},
+    });
+    const origQ = root.querySelector.bind(root);
+    root.querySelector = sel => sel === '.plan-review' ? host : origQ(sel);
+    root.currentHost = () => host;
+    return root;
+  }
+
+  const container = fakeContainer();
+  const oneRow = new R.ConflictResolver({
+    revision: 'r1', coverage: {},
+    rows: [{batch_index: 'b1', exposure_bdt: 10, exposure_kl: 1, current_status: GOOD, issue: 'Positive'}],
+  });
+  R.mountConflictResolver(container, oneRow);
+  const firstHost = container.currentHost();
+  assert.equal(firstHost.listenerCount('change'), 1);
+
+  const twoRows = new R.ConflictResolver({
+    revision: 'r2', coverage: {},
+    rows: [
+      {batch_index: 'b1', exposure_bdt: 10, exposure_kl: 1, current_status: GOOD, issue: 'Positive'},
+      {batch_index: 'b2', exposure_bdt: 20, exposure_kl: 2, current_status: GOOD, issue: 'Positive'},
+    ],
+  });
+  R.mountConflictResolver(container, twoRows);
+  const secondHost = container.currentHost();
+  assert.equal(firstHost.listenerCount('change'), 0, 'prior host listeners disposed on remount');
+  assert.equal(secondHost.listenerCount('change'), 1);
+  // Editing row index 1 invokes only the second controller and never throws Unknown conflict row.
+  secondHost.dispatch('change', {matches: s => s === 'select[data-cr-role="status"]', dataset: {i: '1'}, value: 'Actionable'});
+  assert.equal(twoRows.decision(1).status, 'Actionable');
+  assert.equal(oneRow.decisions.size, 0);
+
+  // Same listener disposal guarantee for mountReview.
+  const rev1 = new R.PlanReview(check([statusChange('b1', 'Actionable', 'Not actionable')]));
+  R.mountReview(container, rev1);
+  const revHost1 = container.currentHost();
+  assert.equal(secondHost.listenerCount('change'), 0);
+  assert.equal(revHost1.listenerCount('change'), 1);
+  const rev2 = new R.PlanReview(check([statusChange('b1', 'Actionable', 'Not actionable'), statusChange('b2', 'Actionable', 'Incorrect Stock')]));
+  R.mountReview(container, rev2);
+  const revHost2 = container.currentHost();
+  assert.equal(revHost1.listenerCount('change'), 0);
+  revHost2.dispatch('change', {matches: s => s === 'input[data-choice]', dataset: {i: '1'}, value: 'use'});
+  assert.equal(rev2.decision(1).choice, 'use');
+  assert.equal(rev1.decisions.size, 0);
 });

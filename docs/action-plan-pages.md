@@ -63,7 +63,7 @@ The nearest plan wins for each batch: town over SKU over brand. A lower plan rep
 
 Plans reach only the uncovered batches listed in their page's batch file in the run's `output/` (written with the dashboard data; table above). They:
 
-- pre-fill `action_plan` (categories then remarks, joined by `; `, as sales write them) and `mitigation_status` of the run's **Action plan input file**, from all three pages together (batches are unique across bands); the file is rebuilt on the next download when plans changed;
+- overlay `action_plan` (categories then remarks, joined by `; `, as sales write them) and `mitigation_status` as a coherent draft pair over unaccepted calculated rows in the run's **Action plan input file**, from all three pages together (batches are unique across bands); the file is rebuilt on the next download when plans changed; once a revision is accepted, differing notes remain unapplied proposals;
 - never reach the snapshot or history directly: only the uploaded and accepted plan file does, through the existing check and settle cycle;
 - are read-only once the month is settled, and on saved static pages;
 - appear in the CSV export (`new_action_plan`, `new_mitigation_status`, `new_plan_scope`).

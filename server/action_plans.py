@@ -19,13 +19,27 @@ from typing import TYPE_CHECKING
 import polars as pl
 from openpyxl.utils.datetime import from_excel
 
-from src.classification import annotate, canonical_status, coverage
+from src.classification import (
+    annotate,
+    canonical_status,
+    coverage,
+    good_eligible,
+    suggest_status,
+)
 from src.saved_reports import read_saved_report
 
 from . import plan_import, plan_publication
 from .errors import RunError
-from .meta import ENTRIES, LABELS, STATUSES, decorate, now, previous_month
-from .plan_baseline import build_baseline
+from .meta import (
+    ENTRIES,
+    LABELS,
+    STATUSES,
+    TRANSIENT_META,
+    decorate,
+    now,
+    previous_month,
+)
+from .plan_baseline import _keys, build_baseline
 from .plan_publication import digest
 
 if TYPE_CHECKING:
@@ -146,6 +160,111 @@ class ActionPlanCycle:
         saved = read_saved_report(run / "history/snapshot.xlsx")
         return build_baseline(saved, accepted=saved)
 
+    def _persisted_meta(self, meta: dict) -> dict:
+        return {k: v for k, v in meta.items() if k not in TRANSIENT_META}
+
+    def _publish_revision(
+        self,
+        run_id: str,
+        saved: pl.DataFrame,
+        expected_signature: dict,
+        original_meta: str,
+        *,
+        revision: str,
+        source: str,
+        user: str,
+        audit_extra: dict,
+        meta_updates: dict,
+        copy_pending_to_accepted: bool = False,
+        remove_pending: bool = False,
+        recheck=None,
+        stale_error: str = "The plan check has expired. Check the file again",
+    ) -> dict:
+        """Stage, rebuild and atomically publish one snapshot revision."""
+        from .runs import snapshot_summary_fields
+
+        run = self.store.path(run_id)
+        stage = Path(tempfile.mkdtemp(prefix=".plan-stage-", dir=run))
+        try:
+            with self.store.lock:
+                current = self.completed(run_id)
+                persisted = self._persisted_meta(current)
+                valid = (
+                    self.store.path(run_id) == run
+                    and json.dumps(persisted, sort_keys=True) == original_meta
+                    and self._signature(run) == expected_signature
+                    and (recheck is None or recheck())
+                )
+                if not valid:
+                    raise RunError(stale_error)
+                shutil.copytree(run / "history", stage / "history")
+                shutil.copytree(run / "output", stage / "output")
+                shutil.copyfile(run / "data.json", stage / "data.json")
+                if copy_pending_to_accepted:
+                    shutil.copyfile(run / "pending-plan.xlsx", stage / "accepted-plan.xlsx")
+        except BaseException:
+            shutil.rmtree(stage)
+            raise
+        op = getattr(self.store._request, "operation", None)
+        try:
+            self.rebuild(run_id, saved, stage, op)
+            with self.store.lock:
+                current = self.completed(run_id)
+                persisted = self._persisted_meta(current)
+                valid = (
+                    self.store.path(run_id) == run
+                    and json.dumps(persisted, sort_keys=True) == original_meta
+                    and self._signature(run) == expected_signature
+                    and (recheck is None or recheck())
+                )
+                if not valid:
+                    raise RunError(stale_error)
+                time = now()
+                audit = {
+                    "revision": revision,
+                    "previous_revision": expected_signature["snapshot_revision"],
+                    "source": source,
+                    "user": user[:255],
+                    "time": time,
+                    **audit_extra,
+                }
+                # JSON boundary supports dates in original snapshot provenance.
+                audit = {key: plan_import.audit_value(value) for key, value in audit.items()}
+                plan_publication.atomic_json(stage / "plan-audit.json", audit)
+                history = stage / "decision-history" / (revision + ".json")
+                history.parent.mkdir()
+                shutil.copyfile(stage / "plan-audit.json", history)
+                summary = {**(persisted.get("summary") or {}), **snapshot_summary_fields(stage / "history/snapshot.parquet")}
+                persisted.update(
+                    accepted_revision=revision,
+                    action_plan_format=0,
+                    action_plan_signature=None,
+                    action_plan_export_id=None,
+                    summary=summary,
+                    **{k: v(time) if callable(v) else v for k, v in meta_updates.items()},
+                )
+                plan_publication.atomic_json(stage / "meta.json", self._persisted_meta(persisted))
+                # A stale export is always removed in the same journal.
+                (stage / "output/action_plan.xlsx").unlink(missing_ok=True)
+                outputs = sorted({str(path.relative_to(root))
+                                  for root in (run, stage) for path in (root / "output").rglob("*")
+                                  if path.is_file()})
+                names = ["history/snapshot.xlsx", "history/snapshot.parquet", *outputs,
+                         "data.json", "plan-audit.json",
+                         "decision-history/" + revision + ".json",
+                         "meta.json"]
+                if copy_pending_to_accepted:
+                    names.append("accepted-plan.xlsx")
+                if remove_pending:
+                    names.extend(["pending-plan.xlsx", "pending-plan.json"])
+                plan_publication.publish(run, stage, names,
+                    previous_revision=expected_signature["snapshot_revision"], operation=op)
+                self.store._classification_cache.pop(run_id, None)
+                return self.store.get(run_id)
+        finally:
+            if stage.exists() and not (run / plan_publication.JOURNAL).exists():
+                shutil.rmtree(stage)
+
     def check(self, run_id: str, filename: str, stream, length: int) -> dict:
         from .runs import MAX_UPLOAD
 
@@ -156,7 +275,7 @@ class ActionPlanCycle:
             run = self.store.path(run_id)
             accepted = self._accepted(run)
             signature = self._signature(run)
-            original = json.dumps(meta, sort_keys=True)
+            original = json.dumps(self._persisted_meta(meta), sort_keys=True)
         op = getattr(self.store._request, "operation", None)
         with tempfile.TemporaryDirectory(dir=run) as directory:
             path = Path(directory) / "plan.xlsx"
@@ -178,7 +297,7 @@ class ActionPlanCycle:
                        "workbook_digest": digest(path)}
             with self.store.lock:
                 current = self.completed(run_id)
-                if (self.store.path(run_id) != run or json.dumps(current, sort_keys=True) != original
+                if (self.store.path(run_id) != run or json.dumps(self._persisted_meta(current), sort_keys=True) != original
                         or self._signature(run) != signature):
                     raise RunError("Run changed during upload; check the file again")
                 if op is not None:
@@ -189,7 +308,6 @@ class ActionPlanCycle:
 
     def accept(self, run_id: str, token: str, user: str, *, decisions: dict | None = None) -> dict:
         """Accept routine plans and explicitly resolved classifications as one revision."""
-        stage = None
         with self.store.lock:
             meta = self.completed(run_id)
             run = self.store.path(run_id)
@@ -200,67 +318,133 @@ class ActionPlanCycle:
             if (token != pending["token"] or pending["signature"] != self._signature(run)
                     or pending["workbook_digest"] != digest(run / "pending-plan.xlsx")):
                 raise RunError("The plan check has expired. Check the file again")
-            original = json.dumps(meta, sort_keys=True)
+            original = json.dumps(self._persisted_meta(meta), sort_keys=True)
             saved, audit_rows = plan_import.resolve_decisions(
                 self._accepted(run), pending["entries"], pending["counts"]["review"], decisions,
             )
-            stage = Path(tempfile.mkdtemp(prefix=".plan-stage-", dir=run))
+
+        def recheck() -> bool:
             try:
-                shutil.copytree(run / "history", stage / "history")
-                shutil.copytree(run / "output", stage / "output")
-                shutil.copyfile(run / "data.json", stage / "data.json")
-                shutil.copyfile(run / "pending-plan.xlsx", stage / "accepted-plan.xlsx")
-            except BaseException:
-                shutil.rmtree(stage)
-                raise
-        op = getattr(self.store._request, "operation", None)
-        try:
-            self.rebuild(run_id, saved, stage, op)
-            with self.store.lock:
-                current = self.completed(run_id)
-                try:
-                    valid = (json.loads((run / "pending-plan.json").read_text()) == pending
-                             and digest(run / "pending-plan.xlsx") == pending["workbook_digest"]
-                             and self._signature(run) == pending["signature"])
-                except (OSError, ValueError):
-                    valid = False
-                if self.store.path(run_id) != run or json.dumps(current, sort_keys=True) != original or not valid:
-                    raise RunError("The plan check has expired. Check the file again")
-                time = now()
-                revision = token
-                audit = {"revision": revision, "previous_revision": pending["signature"]["snapshot_revision"],
-                         "user": user[:255], "time": time, "export_id": pending["identity"]["export_id"],
-                         "identity": pending["identity"], "decisions": audit_rows,
-                         "protected_changes": pending["counts"]["protected_changes_list"]}
-                # JSON boundary supports dates in original snapshot provenance.
-                audit = {key: plan_import.audit_value(value) for key, value in audit.items()}
-                plan_publication.atomic_json(stage / "plan-audit.json", audit)
-                history = stage / "decision-history" / (revision + ".json")
-                history.parent.mkdir()
-                shutil.copyfile(stage / "plan-audit.json", history)
-                meta.update(plan_state="plan_uploaded", accepted_revision=revision, action_plan_format=0,
-                            action_plan_signature=None, action_plan_export_id=None,
-                            plan_upload={"time": time, "revision": revision, "uploader": user[:255],
-                                         "filename": pending["filename"], "checks": pending["counts"],
-                                         "workbook_role": "returned proposal; decisions in plan-audit.json"})
-                plan_publication.atomic_json(stage / "meta.json", {
-                    k: v for k, v in meta.items() if k not in {"view_label", "view_flag"}
+                return (
+                    json.loads((run / "pending-plan.json").read_text()) == pending
+                    and digest(run / "pending-plan.xlsx") == pending["workbook_digest"]
+                )
+            except (OSError, ValueError):
+                return False
+
+        return self._publish_revision(
+            run_id,
+            saved,
+            pending["signature"],
+            original,
+            revision=token,
+            source="workbook",
+            user=user,
+            audit_extra={
+                "export_id": pending["identity"]["export_id"],
+                "identity": pending["identity"],
+                "decisions": audit_rows,
+                "protected_changes": pending["counts"]["protected_changes_list"],
+            },
+            meta_updates={
+                "plan_state": "plan_uploaded",
+                "plan_upload": lambda t: {
+                    "time": t,
+                    "revision": token,
+                    "uploader": user[:255],
+                    "filename": pending["filename"],
+                    "checks": pending["counts"],
+                    "workbook_role": "returned proposal; decisions in plan-audit.json",
+                },
+            },
+            copy_pending_to_accepted=True,
+            remove_pending=True,
+            recheck=recheck,
+            stale_error="The plan check has expired. Check the file again",
+        )
+
+    def conflicts_check(self, run_id: str) -> dict:
+        """List current Good-stock conflicts with frozen risk facts and Rule A suggestions."""
+        with self.store.lock:
+            meta = self.completed(run_id)
+            run = self.store.path(run_id)
+            saved = read_saved_report(run / "history/snapshot.xlsx")
+            _keys(saved, "snapshot")
+            signature = self._signature(run)
+            diagnostics = coverage(saved)
+            annotated = annotate(saved).with_columns(good_eligible(saved), suggest_status(saved))
+            conflicts = annotated.filter(pl.col("classification_conflict"))
+            cols = set(saved.columns)
+            has_status_col = "mitigation_status" in cols
+            has_plan_col = "action_plan" in cols
+            rows = []
+            for row in conflicts.to_dicts():
+                cur_status = row.get("mitigation_status") if has_status_col else row.get("mitigation_status_category")
+                cur_plan = row.get("action_plan") if has_plan_col else row.get("action_plan_remarks")
+                rows.append({
+                    "batch_index": str(row["batch_index"]),
+                    "town": plan_import.text(row.get("Town")),
+                    "brand": plan_import.text(row.get("Brand Name")),
+                    "material_desc": plan_import.text(row.get("material_desc")),
+                    "rsl_days": plan_import.cell(row.get("rsl_days"), "rsl_days"),
+                    "rsl_group": plan_import.text(row.get("rsl_group")),
+                    "exposure_bdt": plan_import.risk_cell(row, cols, "exposure_bdt"),
+                    "exposure_kl": plan_import.risk_cell(row, cols, "exposure_kl"),
+                    "lnd_fc_bdt": plan_import.risk_cell(row, cols, "lnd_fc_bdt"),
+                    "lnd_fc_kl": plan_import.risk_cell(row, cols, "lnd_fc_kl"),
+                    "lm_mitigation_status": canonical_status(row.get("lm_mitigation_status")),
+                    "lm_action_plan": plan_import.text(row.get("lm_action_plan")),
+                    "current_status": canonical_status(cur_status),
+                    "action_plan": plan_import.text(cur_plan),
+                    "issue": row.get("classification_issue"),
+                    "suggested_status": row.get("suggested_status"),
+                    "good_valid": bool(row.get("good_valid")),
                 })
-                # A stale export and pending token are removed in the same journal.
-                (stage / "output/action_plan.xlsx").unlink(missing_ok=True)
-                outputs = sorted({str(path.relative_to(root))
-                                  for root in (run, stage) for path in (root / "output").rglob("*")
-                                  if path.is_file()})
-                names = ["history/snapshot.xlsx", "history/snapshot.parquet", *outputs,
-                         "data.json", "accepted-plan.xlsx", "plan-audit.json",
-                         "decision-history/" + revision + ".json",
-                         "pending-plan.xlsx", "pending-plan.json", "meta.json"]
-                plan_publication.publish(run, stage, names,
-                    previous_revision=pending["signature"]["snapshot_revision"], operation=op)
-                return self.store.get(run_id)
-        finally:
-            if stage.exists() and not (run / plan_publication.JOURNAL).exists():
-                shutil.rmtree(stage)
+            return {
+                "run_id": run_id,
+                "month": meta["report_date"][:7],
+                "revision": signature["snapshot_revision"],
+                "snapshot": digest(run / "history/snapshot.xlsx"),
+                "plan_state": meta["plan_state"],
+                "batches": saved.height,
+                "conflicts": conflicts.height,
+                "coverage": diagnostics,
+                "rows": rows,
+            }
+
+    def resolve_conflicts(self, run_id: str, revision: str, decisions: dict | None, user: str) -> dict:
+        """Resolve current snapshot conflicts in-app without changing plan_state or accepted-plan.xlsx."""
+        with self.store.lock:
+            meta = self.completed(run_id)
+            run = self.store.path(run_id)
+            signature = self._signature(run)
+            if not revision or revision != signature["snapshot_revision"]:
+                raise RunError("This run changed while you were reviewing. Refresh conflicts and try again.")
+            original = json.dumps(self._persisted_meta(meta), sort_keys=True)
+            raw_saved = read_saved_report(run / "history/snapshot.xlsx")
+            saved, audit_rows = plan_import.resolve_conflict_decisions(raw_saved, decisions)
+            new_revision = uuid.uuid4().hex
+        return self._publish_revision(
+            run_id,
+            saved,
+            signature,
+            original,
+            revision=new_revision,
+            source="in_app",
+            user=user,
+            audit_extra={"decisions": audit_rows},
+            meta_updates={
+                "last_conflict_resolution": lambda t: {
+                    "time": t,
+                    "revision": new_revision,
+                    "user": user[:255],
+                    "resolved": len(audit_rows),
+                },
+            },
+            copy_pending_to_accepted=False,
+            remove_pending=False,
+            stale_error="This run changed while you were reviewing. Refresh conflicts and try again.",
+        )
 
     def rebuild(self, run_id: str, saved: pl.DataFrame, stage: Path, op) -> None:
         """Build a private replacement; the caller revalidates before publication."""

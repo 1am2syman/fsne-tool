@@ -1,10 +1,17 @@
-"""One working plan over current facts, shared by snapshots and exports."""
+"""One working plan over current facts, shared by snapshots and exports.
+
+Prior-month reference columns (`lm_action_plan`, `lm_mitigation_status`) match
+exact `batch_index` against the previous calendar month (matching the planning
+pages). Unaccepted rows start with a Rule A calculation-merit `mitigation_status`
+and a blank `action_plan`, overlaid coherently by any current-month draft notes.
+Accepted rows (including explicit clears) always win over calculated defaults
+and draft notes.
+"""
 from __future__ import annotations
 
 import polars as pl
 
-from src.classification import annotate, canonical_status
-from src.movement import batch_key
+from src.classification import annotate, canonical_status, suggest_status
 
 from .errors import RunError
 
@@ -63,7 +70,20 @@ def _field(pair: str, field: str) -> pl.Expr:
 
 
 def _blank(value: pl.Expr) -> pl.Expr:
-    return value.is_null() | (value.str.strip_chars() == "")
+    return value.is_null() | (value.str.strip_chars() == "").fill_null(False)
+
+
+def _saved_lm(frame: pl.DataFrame | None, prefix: str) -> pl.DataFrame:
+    schema = {_KEY: pl.String, f"_{prefix}_lm_plan": pl.String, f"_{prefix}_lm_status": pl.String}
+    if frame is None or not any(c in frame.columns for c in ("lm_action_plan", "lm_mitigation_status")):
+        return pl.DataFrame(schema=schema)
+    return frame.select(
+        pl.col(_KEY).cast(pl.String),
+        (pl.col("lm_action_plan").cast(pl.String) if "lm_action_plan" in frame.columns
+         else pl.repeat(None, pl.len(), dtype=pl.String)).alias(f"_{prefix}_lm_plan"),
+        (pl.col("lm_mitigation_status").cast(pl.String) if "lm_mitigation_status" in frame.columns
+         else pl.repeat(None, pl.len(), dtype=pl.String)).alias(f"_{prefix}_lm_status"),
+    )
 
 
 def build_baseline(
@@ -71,93 +91,128 @@ def build_baseline(
     previous: pl.DataFrame | None = None,
     accepted: pl.DataFrame | None = None,
     notes: pl.DataFrame | None = None,
+    *,
+    defaults: pl.DataFrame | None = None,
 ) -> pl.DataFrame:
     """Return current facts and one effective plan per exact ``batch_index``.
 
-    All supplied frames require unique, nonblank exact identities. Legacy
-    planning column names are accepted; canonical column presence takes priority
-    even when its cells are null. ``current`` supplies facts only: manual fields
-    are replaced, never treated as accepted unless passed as ``accepted`` too.
-
-    Previous exact rows win, including blank pairs. Otherwise movement.batch_key
-    may inherit a single distinct whole source pair (including null fields).
-    Different pairs are ambiguous; neither cell is chosen. Identical pairs on
-    several prior identities are safe; differing original text is conservative
-    ambiguity so no original label or remark is arbitrarily discarded.
-
-    Accepted exact row presence overrides inheritance, including explicit clears.
-    Notes fill blank unaccepted fields only; disagreements become unapplied
-    note_proposed_status/plan. Accepted clears and ambiguous inheritance are not
-    empty drafts and cannot be filled by notes. Blank notes never clear entries.
-    Remarks retain their exact spacing. original_status is the effective source
-    label before canonicalization; lm_* retain the selected previous pair. A
-    saved original_status survives rebuilding only while it still canonicalizes
-    to the source status, so later edits cannot retain an unrelated old label.
-
-    planning_source is blank, previous_exact, previous_fallback, accepted, notes,
-    or previous_exact/previous_fallback+notes when notes fill inherited blanks.
-    planning_issue flags ambiguous history and unapplied note disagreements;
-    classification diagnostics are recomputed from the effective plan and facts.
-    No input frame is mutated; row order and current fact columns are retained.
+    - All supplied frames require unique, nonblank exact identities.
+    - ``lm_action_plan`` and ``lm_mitigation_status`` come from an exact
+      ``batch_index`` match to ``previous`` (preserving existing ``lm_*`` on
+      ``current`` / ``accepted`` / ``defaults`` when ``previous`` is omitted).
+    - Unaccepted rows start with ``defaults`` (when preserving an unaccepted
+      legacy pre-v3 snapshot) or Rule A ``suggest_status(current)`` + blank
+      ``action_plan``.
+    - Current-month ``notes`` on unaccepted rows overlay the default as a
+      coherent ``(action_plan, mitigation_status)`` pair.
+    - ``accepted`` exact row presence overrides defaults and draft notes,
+      including explicit clears; differing notes become unapplied
+      ``note_proposed_status`` / ``note_proposed_plan`` proposals.
+    - Classification diagnostics are recomputed from the effective plan and
+      frozen facts. No input frame is mutated.
     """
     keys = _keys(current, "current")
     prior = _entries(previous, "previous")
     accepted_entries = _entries(accepted, "accepted")
+    default_entries = _entries(defaults, "defaults")
     note_entries = _entries(notes, "notes")
+    calculated = current.select(suggest_status(current).alias("_calc_status"))
 
-    fallback = (prior.with_columns(batch_key().alias("short_key"))
-                .group_by("short_key")
-                .agg(pl.col("previous").n_unique().alias("pair_count"),
-                     pl.col("previous").first().alias("fallback")))
-    resolved = (keys.with_columns(batch_key().alias("short_key"))
-                .join(prior, on=_KEY, how="left", validate="1:1", maintain_order="left")
-                .join(fallback, on="short_key", how="left", validate="m:1", maintain_order="left")
-                .join(accepted_entries, on=_KEY, how="left", validate="1:1", maintain_order="left")
-                .join(note_entries, on=_KEY, how="left", validate="1:1", maintain_order="left"))
-    exact = pl.col("previous").is_not_null()
-    unique = (pl.col("pair_count") == 1).fill_null(False)
-    accepted_row = pl.col("accepted").is_not_null()
-    ambiguous = ~exact & (pl.col("pair_count") > 1).fill_null(False)
-    resolved = resolved.with_columns(
-        pl.when(exact).then(pl.col("previous"))
-        .when(unique).then(pl.col("fallback")).otherwise(pl.lit(None, dtype=_PAIR)).alias("inherited"),
-        pl.when(accepted_row).then(pl.lit("accepted"))
-        .when(exact).then(pl.lit("previous_exact"))
-        .when(unique).then(pl.lit("previous_fallback"))
-        .otherwise(pl.lit("blank")).alias("planning_source"),
-        ambiguous.alias("ambiguous"),
-    ).with_columns(
-        pl.when(accepted_row).then(pl.col("accepted"))
-        .otherwise(pl.col("inherited")).alias("effective"),
+    preserved_lm = current.select(
+        (pl.col("lm_action_plan").cast(pl.String) if "lm_action_plan" in current.columns
+         else pl.repeat(None, pl.len(), dtype=pl.String)).alias("_saved_lm_plan"),
+        (pl.col("lm_mitigation_status").cast(pl.String) if "lm_mitigation_status" in current.columns
+         else pl.repeat(None, pl.len(), dtype=pl.String)).alias("_saved_lm_status"),
+    )
+    accepted_lm = _saved_lm(accepted, "acc")
+    default_lm = _saved_lm(defaults, "def")
+    default_source = (
+        defaults.select(
+            pl.col(_KEY).cast(pl.String),
+            (pl.col("planning_source").cast(pl.String) if "planning_source" in defaults.columns
+             else pl.repeat(None, pl.len(), dtype=pl.String)).alias("_def_source"),
+        )
+        if defaults is not None
+        else pl.DataFrame(schema={_KEY: pl.String, "_def_source": pl.String})
+    )
+    resolved = (
+        keys.with_columns(calculated["_calc_status"], preserved_lm["_saved_lm_plan"], preserved_lm["_saved_lm_status"])
+        .join(prior, on=_KEY, how="left", validate="1:1", maintain_order="left")
+        .join(accepted_entries, on=_KEY, how="left", validate="1:1", maintain_order="left")
+        .join(default_entries, on=_KEY, how="left", validate="1:1", maintain_order="left")
+        .join(accepted_lm, on=_KEY, how="left", validate="1:1", maintain_order="left")
+        .join(default_lm, on=_KEY, how="left", validate="1:1", maintain_order="left")
+        .join(default_source, on=_KEY, how="left", validate="1:1", maintain_order="left")
+        .join(note_entries, on=_KEY, how="left", validate="1:1", maintain_order="left")
     )
 
-    fills = {}
-    proposals = {}
-    for field in ("plan", "status"):
-        value, note = _field("effective", field), _field("notes", field)
-        fills[field] = ~accepted_row & ~pl.col("ambiguous") & _blank(value) & ~_blank(note)
-        proposals[field] = (~_blank(note) & ~fills[field]
-                            & (value != note).fill_null(True))
-    filled = fills["plan"] | fills["status"]
-    proposed = proposals["plan"] | proposals["status"]
+    accepted_row = pl.col("accepted").is_not_null()
+    defaults_row = pl.col("defaults").is_not_null()
+    note_plan = _field("notes", "plan")
+    note_status = _field("notes", "status")
+    note_orig = _field("notes", "original_status")
+    has_note_plan = ~_blank(note_plan)
+    has_note_status = ~_blank(note_status)
+    has_note = has_note_plan | has_note_status
+    has_calc = ~_blank(pl.col("_calc_status"))
+
+    # On unaccepted rows, any populated current-month meeting draft overlays the
+    # default as a coherent (action_plan, mitigation_status) pair. On accepted
+    # rows, accepted values always win and differing draft notes stay unapplied.
+    note_applied = ~accepted_row & has_note
+
+    eff_plan = (
+        pl.when(accepted_row).then(_field("accepted", "plan"))
+        .when(note_applied).then(note_plan)
+        .when(defaults_row).then(_field("defaults", "plan"))
+        .otherwise(pl.lit(None, dtype=pl.String))
+    )
+    eff_status = (
+        pl.when(accepted_row).then(_field("accepted", "status"))
+        .when(note_applied).then(note_status)
+        .when(defaults_row).then(_field("defaults", "status"))
+        .otherwise(pl.col("_calc_status"))
+    )
+    eff_orig = (
+        pl.when(accepted_row).then(_field("accepted", "original_status"))
+        .when(note_applied).then(note_orig)
+        .when(defaults_row).then(_field("defaults", "original_status"))
+        .otherwise(pl.col("_calc_status"))
+    )
+
+    prop_plan = accepted_row & has_note_plan & (_field("accepted", "plan") != note_plan).fill_null(True)
+    prop_status = accepted_row & has_note_status & (_field("accepted", "status") != note_status).fill_null(True)
+    proposed = prop_plan | prop_status
+
+    lm_plan = (_field("previous", "plan") if previous is not None
+               else pl.coalesce("_saved_lm_plan", "_acc_lm_plan", "_def_lm_plan"))
+    lm_status = (_field("previous", "status") if previous is not None
+                 else pl.coalesce("_saved_lm_status", "_acc_lm_status", "_def_lm_status"))
+
+    default_fallback_source = (
+        pl.coalesce(
+            pl.col("_def_source"),
+            pl.when(~_blank(_field("defaults", "plan")) | ~_blank(_field("defaults", "status")))
+            .then(pl.lit("previous_exact"))
+            .otherwise(pl.lit("blank")),
+        )
+    )
+
     result = resolved.select(
-        pl.when(fills["plan"]).then(_field("notes", "plan"))
-        .otherwise(_field("effective", "plan")).alias("action_plan"),
-        pl.when(fills["status"]).then(_field("notes", "status"))
-        .otherwise(_field("effective", "status")).alias("mitigation_status"),
-        _field("inherited", "plan").alias("lm_action_plan"),
-        _field("inherited", "status").alias("lm_mitigation_status"),
-        pl.when(fills["status"]).then(_field("notes", "original_status"))
-        .otherwise(_field("effective", "original_status")).alias("original_status"),
-        pl.when(filled & (pl.col("planning_source") == "blank")).then(pl.lit("notes"))
-        .when(filled).then(pl.col("planning_source") + pl.lit("+notes"))
-        .otherwise(pl.col("planning_source")).alias("planning_source"),
-        pl.when(pl.col("ambiguous") & proposed)
-        .then(pl.lit("Ambiguous previous planning pair; draft note differs from baseline"))
-        .when(pl.col("ambiguous")).then(pl.lit("Ambiguous previous planning pair"))
-        .when(proposed).then(pl.lit("Draft note differs from baseline"))
+        eff_plan.alias("action_plan"),
+        eff_status.alias("mitigation_status"),
+        lm_plan.alias("lm_action_plan"),
+        lm_status.alias("lm_mitigation_status"),
+        eff_orig.alias("original_status"),
+        pl.when(accepted_row).then(pl.lit("accepted"))
+        .when(note_applied & ~defaults_row & has_calc).then(pl.lit("calculated+notes"))
+        .when(note_applied).then(pl.lit("notes"))
+        .when(defaults_row).then(default_fallback_source)
+        .when(has_calc).then(pl.lit("calculated"))
+        .otherwise(pl.lit("blank")).alias("planning_source"),
+        pl.when(proposed).then(pl.lit("Draft note differs from baseline"))
         .otherwise(pl.lit(None, dtype=pl.String)).alias("planning_issue"),
-        pl.when(proposals["status"]).then(_field("notes", "status")).alias("note_proposed_status"),
-        pl.when(proposals["plan"]).then(_field("notes", "plan")).alias("note_proposed_plan"),
+        pl.when(prop_status).then(note_status).otherwise(pl.lit(None, dtype=pl.String)).alias("note_proposed_status"),
+        pl.when(prop_plan).then(note_plan).otherwise(pl.lit(None, dtype=pl.String)).alias("note_proposed_plan"),
     )
     return annotate(current.with_columns(result.get_columns()))

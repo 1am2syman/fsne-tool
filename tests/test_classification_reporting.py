@@ -153,6 +153,29 @@ def test_finalization_uses_final_report_facts_and_preserves_manual_columns(tmp_p
         finalize_snapshot(final.with_columns(pl.lit('other').alias('batch_index')), tmp_path)
 
 
+def test_finalization_recomputes_calculated_provisional_status_from_final_facts(tmp_path):
+    saved = pl.DataFrame([stock(
+        status='RSL>10M_Good stock', plan=None, planning_source='calculated',
+        original_status='RSL>10M_Good stock', lm_mitigation_status='RSL>10M_Good stock',
+        lm_action_plan='Last month', rsl_days=350, exposure_bdt=0.0, exposure_kl=0.0,
+        lnd_fc_bdt=0.0, lnd_fc_kl=0.0, avg_sec_m=1.0,
+    )])
+    saved.write_parquet(tmp_path / 'snapshot.parquet')
+    saved.write_excel(tmp_path / 'snapshot.xlsx')
+    final = saved.drop(
+        'mitigation_status', 'action_plan', 'planning_source', 'original_status',
+        'lm_mitigation_status', 'lm_action_plan',
+    ).with_columns(pl.lit(42.5).alias('exposure_bdt'), pl.lit(0.5).alias('exposure_kl'))
+    result = finalize_snapshot(final, tmp_path)
+    assert result['mitigation_status'][0] == 'Actionable'
+    assert result['original_status'][0] == 'Actionable'
+    assert result['planning_source'][0] == 'calculated'
+    assert result['lm_mitigation_status'][0] == 'RSL>10M_Good stock'
+    assert result['lm_action_plan'][0] == 'Last month'
+    assert result['action_plan'][0] is None
+    assert result['classification_conflict'][0] is False
+
+
 @pytest.mark.parametrize('unit', ['bdt', 'kl'])
 def test_missing_next_amount_never_claims_observed_reduction(unit):
     later = stock(7)
@@ -222,3 +245,59 @@ def test_missing_only_payload_retains_calendar_and_coverage():
     assert graph['months'][0]['coverage']['units']['bdt']['missing_rows'] == 1
     assert graph['coverage']['conflict_rows'] == 1
     json.dumps(graph, allow_nan=False)
+
+
+def test_status_upgrade_survives_missing_lnd_column_and_flags_conflict():
+    from server.meta import POLICY_VERSION
+
+    frame = pl.DataFrame([stock(
+        status='RSL>10M_Good stock', exposure_bdt=0.0, exposure_kl=0.0,
+        lnd_fc_bdt=0.0, lnd_fc_kl=0.0, rsl_days=350, avg_sec_m=1.0,
+    )]).drop('lnd_fc_kl')
+    rebuilt = with_categories({'labels': ['Jun 2026']}, [frame])
+    assert rebuilt['classification_policy'] == POLICY_VERSION
+    assert rebuilt['coverage'][0]['conflict_rows'] == 1
+    assert {f['category'] for f in rebuilt['facets']} == {'Classification conflict'}
+
+
+def test_mixed_schema_history_evaluates_monthly_coverage_on_each_original_schema():
+    older = pl.DataFrame([stock(
+        month=6, status='RSL>10M_Good stock', exposure_bdt=0.0, exposure_kl=0.0,
+        lnd_fc_bdt=0.0, lnd_fc_kl=0.0, avg_sec_m=1.0,
+    )])
+    assert 'rsl_days' not in older.columns
+    newer = pl.DataFrame([stock(
+        month=7, status='RSL>10M_Good stock', exposure_bdt=0.0, exposure_kl=0.0,
+        lnd_fc_bdt=0.0, lnd_fc_kl=0.0, avg_sec_m=1.0, rsl_days=350,
+    )])
+    rebuilt = with_categories({'labels': ['Jun 2026', 'Jul 2026']}, [older, newer])
+    assert rebuilt['coverage'][0]['conflict_rows'] == 0
+    assert rebuilt['coverage'][1]['conflict_rows'] == 0
+    jun_cats = {f['category'] for f in rebuilt['facets'] if f['m'][0] is not None}
+    jul_cats = {f['category'] for f in rebuilt['facets'] if f['m'][1] is not None}
+    assert jun_cats == {'Good stock'}
+    assert jul_cats == {'Good stock'}
+
+
+def test_snapshot_classification_summary_distinguishes_measured_zero_from_unavailable(tmp_path):
+    from server.runs import snapshot_classification_summary
+
+    zero_bdt = tmp_path / 'zero_bdt.parquet'
+    pl.DataFrame([stock(
+        status='RSL>10M_Good stock', exposure_bdt=0.0, exposure_kl=0.25,
+        lnd_fc_bdt=0.0, lnd_fc_kl=0.0, rsl_days=350, avg_sec_m=1.0,
+    )]).write_parquet(zero_bdt)
+    s_zero = snapshot_classification_summary(zero_bdt)
+    assert s_zero['conflict_bdt'] == 0.0
+    assert s_zero['conflict_kl'] == 0.25
+    assert s_zero['conflict_bdt_known_rows'] == 1
+
+    missing_bdt = tmp_path / 'missing_bdt.parquet'
+    pl.DataFrame([stock(
+        status='RSL>10M_Good stock', exposure_bdt=None, exposure_kl=0.25,
+        lnd_fc_bdt=0.0, lnd_fc_kl=0.0, rsl_days=350, avg_sec_m=1.0,
+    )]).write_parquet(missing_bdt)
+    s_miss = snapshot_classification_summary(missing_bdt)
+    assert s_miss['conflict_bdt'] is None
+    assert s_miss['conflict_kl'] == 0.25
+    assert s_miss['conflict_bdt_known_rows'] == 0

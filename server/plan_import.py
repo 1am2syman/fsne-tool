@@ -16,13 +16,37 @@ import polars as pl
 from openpyxl import load_workbook
 from openpyxl.utils.datetime import from_excel
 
-from src.classification import STATUS_VALUES, annotate, canonical_status
+from src.classification import (
+    STATUS_VALUES,
+    annotate,
+    canonical_status,
+    good_eligible,
+    suggest_status,
+)
 
 from .errors import RunError
+from .meta import POLICY_VERSION
+from .plan_baseline import _keys
 from .plan_publication import digest
 
+_RISK_ALIASES = {
+    "exposure_bdt": ("exposure_bdt", "exposure"),
+    "exposure_kl": ("exposure_kl", "exp_vol"),
+    "lnd_fc_bdt": ("lnd_fc_bdt", "lnd"),
+    "lnd_fc_kl": ("lnd_fc_kl", "lnd_vol"),
+}
+
+
+def risk_cell(row: dict, columns: set[str] | list[str] | tuple[str, ...], canonical: str):
+    """Read a risk measure using classification's column-precedence rules.
+
+    When the canonical column exists, preserve its value (even None); only fall
+    back to a supported legacy alias when the canonical column is absent.
+    """
+    name = next((col for col in _RISK_ALIASES[canonical] if col in columns), None)
+    return cell(row.get(name), canonical) if name else None
+
 FORMAT = 3
-POLICY_VERSION = 1
 TAG_SHEET = "_fsne_identity"
 ENTRIES = ("action_plan", "mitigation_status")
 IDENTITIES = {
@@ -175,7 +199,9 @@ def review_proposal(accepted: pl.DataFrame, proposed: pl.DataFrame, exported: di
     diagnostics = {r["batch_index"]: r for r in checked.to_dicts()}
     review, routine = [], []
     unknown = sorted({v for v in proposed["mitigation_status"].drop_nulls() if v not in STATUS_VALUES})
-    for before in annotate(accepted).to_dicts():
+    annotated_before = annotate(accepted).with_columns(good_eligible(accepted), suggest_status(accepted))
+    cols = set(accepted.columns)
+    for before in annotated_before.to_dicts():
         key = before["batch_index"]
         proposal, export, diag = proposals[key], exported[key], diagnostics[key]
         old_status, new_status = canonical_status(before.get("mitigation_status")), proposal["mitigation_status"]
@@ -195,8 +221,15 @@ def review_proposal(accepted: pl.DataFrame, proposed: pl.DataFrame, exported: di
             issue = diag.get("classification_issue") or before.get("classification_issue") or note_issue
             review.append({"batch_index": key, "before_status": old_status, "proposed_status": new_status,
                            "before_plan": old_plan, "proposed_plan": new_plan, "source": source,
-                           "issue": issue, "exposure_bdt": cell(before.get("exposure_bdt"), "exposure_bdt"),
-                           "exposure_kl": cell(before.get("exposure_kl"), "exposure_kl"),
+                           "issue": issue, "exposure_bdt": risk_cell(before, cols, "exposure_bdt"),
+                           "exposure_kl": risk_cell(before, cols, "exposure_kl"),
+                           "lnd_fc_bdt": risk_cell(before, cols, "lnd_fc_bdt"),
+                           "lnd_fc_kl": risk_cell(before, cols, "lnd_fc_kl"),
+                           "rsl_days": cell(before.get("rsl_days"), "rsl_days"),
+                           "lm_mitigation_status": canonical_status(before.get("lm_mitigation_status")),
+                           "lm_action_plan": text(before.get("lm_action_plan")),
+                           "suggested_status": before.get("suggested_status"),
+                           "good_valid": bool(before.get("good_valid")),
                            "requires_resolution": required, "classification_conflict": conflict,
                            "change_kind": "cleared" if changed and new_status is None else "classification" if changed else "conflict" if conflict else "plan",
                            "note_proposed_status": export.get("note_proposed_status"),
@@ -269,4 +302,95 @@ def resolve_decisions(accepted: pl.DataFrame, proposals: list[dict], review: lis
         key = row["batch_index"]
         if decisions.get(key, {}).get("choice") != "keep" or not before[key].get("classification_conflict"):
             raise RunError(f"Good stock conflicts with frozen risk facts; choose another classification: {key}")
+    return frame, audit
+
+
+def resolve_conflict_decisions(saved: pl.DataFrame, decisions: dict | None) -> tuple[pl.DataFrame, list[dict]]:
+    """Apply sparse in-app resolutions to current conflict rows only.
+
+    Untouched rows keep every original column and provenance field verbatim
+    (including planning_source, planning_issue, action_plan, lm_* and frozen
+    measures). Every supplied decision key/value is strictly validated upfront:
+    only current conflict rows may be named, each value must be a dict carrying
+    an explicit canonical non-Good status or JSON null plus a nonblank string
+    reason. Any invalid entry rejects the entire request.
+    """
+    if not isinstance(decisions, dict) or not decisions:
+        raise RunError("Choose at least one conflict resolution")
+    key_strings = _keys(saved, "snapshot")["batch_index"].to_list()
+    raw_rows = saved.to_dicts()
+    annotated = annotate(saved).with_columns(good_eligible(saved))
+    ann_rows = annotated.to_dicts()
+    before = {key: row for key, row in zip(key_strings, ann_rows, strict=True)}
+
+    validated: dict[str, tuple[str | None, str]] = {}
+    for key, decision in decisions.items():
+        if not isinstance(key, str) or key not in before:
+            raise RunError(f"Resolution refers to an unknown batch_index: {key}")
+        old = before[key]
+        if not old.get("classification_conflict"):
+            raise RunError(f"Batch is not a classification conflict: {key}")
+        if not isinstance(decision, dict) or "status" not in decision:
+            raise RunError(f"An explicit status and reason are required: {key}")
+        raw_reason = decision.get("reason")
+        if not isinstance(raw_reason, str) or not raw_reason.strip():
+            raise RunError(f"An explicit status and reason are required: {key}")
+        raw_status = decision["status"]
+        if raw_status is None:
+            status: str | None = None
+        elif isinstance(raw_status, str):
+            if raw_status in STATUS_VALUES[:3]:
+                status = raw_status
+            elif canonical_status(raw_status) == STATUS_VALUES[3]:
+                raise RunError(f"Good stock conflicts with frozen risk facts; choose another classification: {key}")
+            else:
+                raise RunError(f"Unknown classification must be resolved: {key}")
+        else:
+            raise RunError(f"An explicit status and reason are required: {key}")
+        validated[key] = (status, raw_reason.strip()[:500])
+
+    schema = dict(saved.schema)
+    for col in ("mitigation_status", "original_status", "planning_source",
+                "planning_issue", "note_proposed_status", "note_proposed_plan"):
+        schema.setdefault(col, pl.String())
+    has_status_col = "mitigation_status" in saved.columns
+    has_plan_col = "action_plan" in saved.columns
+
+    result, audit = [], []
+    for key, raw_row, old in zip(key_strings, raw_rows, ann_rows, strict=True):
+        if key not in validated:
+            untouched = dict(raw_row)
+            if not has_status_col:
+                untouched["mitigation_status"] = raw_row.get("mitigation_status_category")
+            for col in ("original_status", "planning_source", "planning_issue",
+                        "note_proposed_status", "note_proposed_plan"):
+                untouched.setdefault(col, None)
+            result.append(untouched)
+            continue
+        status, reason = validated[key]
+        plan_text = raw_row.get("action_plan") if has_plan_col else raw_row.get("action_plan_remarks")
+        updated = dict(raw_row)
+        updated.update(
+            mitigation_status=status,
+            original_status=status,
+            planning_source="accepted",
+            planning_issue=None,
+            note_proposed_status=None,
+            note_proposed_plan=None,
+        )
+        result.append(updated)
+        audit.append({
+            "batch_index": key,
+            "before": {k: v for k, v in old.items() if k != "good_valid"},
+            "proposed": {"batch_index": key, "mitigation_status": status, "action_plan": plan_text},
+            "accepted_status": status,
+            "accepted_plan": plan_text,
+            "source": "in_app",
+            "choice": "set",
+            "reason": reason,
+        })
+    frame = annotate(pl.DataFrame(result, schema=schema, strict=False))
+    for row in frame.filter(pl.col("classification_conflict")).to_dicts():
+        if str(row["batch_index"]) in validated:
+            raise RunError(f"Good stock conflicts with frozen risk facts; choose another classification: {row['batch_index']}")
     return frame, audit

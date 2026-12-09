@@ -8,6 +8,8 @@ from __future__ import annotations
 from datetime import UTC, date, datetime, timedelta
 
 STATUSES = ("Actionable", "Not actionable", "Incorrect Stock", "RSL>10M_Good stock")
+POLICY_VERSION = 3
+TRANSIENT_META = frozenset({"view_label", "view_flag", "classification"})
 LABELS = {
     "provisional": "Pre-action plan view",
     "plan_uploaded": "Action plan view (not settled)",
@@ -40,11 +42,18 @@ def decorate(meta: dict) -> dict:
     summary = meta.get("summary", {})
     flag = LABELS[state]
     if state == "provisional":
-        flag += (
-            f": statuses carried over from the previous month "
-            f"({summary.get('mitigation_carried_batches', 0):,} batches), "
-            f"{summary.get('mitigation_unlabelled_batches', 0):,} new batches unlabelled"
-        )
+        if summary.get("mitigation_calculated_batches") is not None:
+            flag += (
+                f": calculated from current report "
+                f"({summary.get('mitigation_calculated_batches', 0):,} classified, "
+                f"{summary.get('mitigation_unclassified_batches', 0):,} unclassified)"
+            )
+        else:
+            flag += (
+                f": statuses carried over from the previous month "
+                f"({summary.get('mitigation_carried_batches', 0):,} batches), "
+                f"{summary.get('mitigation_unlabelled_batches', 0):,} new batches unlabelled"
+            )
     meta["view_flag"] = flag
     return meta
 

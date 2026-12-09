@@ -8,6 +8,7 @@ from pathlib import Path
 
 import polars as pl
 
+from server.meta import POLICY_VERSION
 from src.classification import report_category
 from src.movement import (
     BRAND,
@@ -216,6 +217,7 @@ def enrich_payload(payload: dict, raw_history: Sequence[pl.DataFrame], current: 
     result = {**payload, 'SERIES': {**series, 'facets': facets, 'categories': list(CATEGORIES),
                                     'balance_data': endpoint_payload(history, len(series['labels']), descriptions),
                                     'measure_version': 5, 'measures': measures,
+                                    'classification_policy': POLICY_VERSION,
                                     'materials': materials, 'regions': region_map, 'global_filter_version': 1}}
     pages = payload.get('ACTIONPLANS', {})
     pending = {key: page for key, page in pages.items()

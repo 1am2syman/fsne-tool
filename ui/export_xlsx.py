@@ -544,7 +544,7 @@ def _write_action_plan(
         return
 
     cols: list[str] = list(page.get("cols") or ())
-    has_current = bool(meta and meta.get("plan_upload"))
+    has_current = bool(meta and (meta.get("accepted_revision") or meta.get("plan_upload")))
     records = [dict(zip(cols, raw, strict=False)) for raw in (page.get("rows") or ())]
     records.sort(key=lambda r: -(r.get("lnd_bdt") or 0.0))
 

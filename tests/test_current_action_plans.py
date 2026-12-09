@@ -161,13 +161,57 @@ class ExistingRunTests(unittest.TestCase):
             self.assertEqual(response.status, 200)
             response.read()
 
-    def test_current_coverage_requires_an_accepted_upload_even_after_settlement(self):
-        for state, uploaded, expected in [('provisional', False, 'false'), ('plan_uploaded', True, 'true'),
-                                           ('settled', True, 'true'), ('settled', False, 'false')]:
+    def test_current_coverage_requires_an_accepted_upload_or_revision_even_after_settlement(self):
+        import io
+
+        import openpyxl
+
+        from ui.export_xlsx import build_workbook
+
+        for state, uploaded, accepted_rev, expected in [
+            ('provisional', False, None, 'false'),
+            ('provisional', False, 'rev-in-app', 'true'),
+            ('plan_uploaded', True, 'october', 'true'),
+            ('settled', True, 'october', 'true'),
+            ('settled', False, None, 'false'),
+        ]:
             meta = {'id': self.run_dir_id, 'label': 'October plans', 'plan_state': state,
+                    'accepted_revision': accepted_rev,
                     'plan_upload': {'revision': 'october'} if uploaded else None}
-            with self.subTest(state=state, uploaded=uploaded):
-                self.assertIn(f'data-accepted="{expected}"', render(self.data, meta))
+            with self.subTest(state=state, uploaded=uploaded, accepted_rev=accepted_rev):
+                html = render(self.data, meta)
+                self.assertIn(f'data-accepted="{expected}"', html)
+                self.assertIn(f'data-state="{state}"', html)
+
+        # Provisional in-app resolution exposes current accepted entries in exported workbook while staying provisional.
+        provisional_resolved = {'id': self.run_dir_id, 'label': 'October plans', 'plan_state': 'provisional',
+                                'accepted_revision': 'rev-in-app', 'plan_upload': None}
+        payload = json.loads((self.run_dir / 'data.json').read_text())
+        from src.saved_reports import read_saved_report
+        from ui.rescue_data import with_current_plans
+
+        payload['ACTIONPLANS'] = with_current_plans(
+            payload.get('ACTIONPLANS') or {'rescue': payload['RESCUE']},
+            read_saved_report(self.run_dir / 'history/snapshot.xlsx'),
+        )
+        book = openpyxl.load_workbook(io.BytesIO(build_workbook(payload, meta=provisional_resolved)), data_only=True)
+        try:
+            sheet = book['rescue']
+            headers = [c.value for c in sheet[1]]
+            rows = [dict(zip(headers, r, strict=False)) for r in sheet.iter_rows(min_row=2, values_only=True)]
+        finally:
+            book.close()
+        self.assertIn('October push', [r.get('action_plan') for r in rows])
+        # Without accepted_revision or plan_upload, current entries remain suppressed.
+        provisional_plain = {**provisional_resolved, 'accepted_revision': None}
+        book2 = openpyxl.load_workbook(io.BytesIO(build_workbook(payload, meta=provisional_plain)), data_only=True)
+        try:
+            sheet2 = book2['rescue']
+            headers2 = [c.value for c in sheet2[1]]
+            rows2 = [dict(zip(headers2, r, strict=False)) for r in sheet2.iter_rows(min_row=2, values_only=True)]
+        finally:
+            book2.close()
+        self.assertNotIn('October push', [r.get('action_plan') for r in rows2])
 
 
 if __name__ == '__main__':

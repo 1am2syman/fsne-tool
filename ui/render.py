@@ -152,7 +152,7 @@ def render(
         .replace("<!--REPORT_IDENTITY-->Sample", escape(identity))
         .replace("<!--REPORT_SNAPSHOT-->", escape(snapshot))
         .replace("<!--PLAN_STATE-->", flag["plan_state"])
-        .replace("<!--PLAN_ACCEPTED-->", str(bool(run and run.get("plan_upload"))).lower())
+        .replace("<!--PLAN_ACCEPTED-->", str(bool(run and (run.get("accepted_revision") or run.get("plan_upload")))).lower())
         .replace("<!--PLAN_FLAG-->", escape(flag["view_flag"]))
     )
 
