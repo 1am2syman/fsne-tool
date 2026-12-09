@@ -17,6 +17,7 @@ UI_SCRIPTS: dict[str, str] = {
     "DIAGNOSTIC_VIEWER": "diagnostic_viewer.js",
     "PAYLOAD_CODEC": "payload_codec.js",
     "REPORT_FILTERS": "report_filters.js",
+    "MOVEMENT_BALANCES": "movement_balances.js",
     "QUICK_FILTER": "quick_filter.js",
     "QUICK_FILTER_PANE": "quick_filter_pane.js",
     "SAVE_BARRIER": "save_barrier.js",

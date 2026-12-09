@@ -30,6 +30,7 @@ from src.rescue import (
     saved_report,
 )
 from src.stock_categories import CATEGORIES
+from ui.movement_balances import endpoint_payload
 from ui.movement_data import METHOD, SCOPE
 from ui.movement_data import payload as movement_payload
 from ui.rescue_data import OUTCOME_METHOD, outcome_values, shelf_life_facts
@@ -213,6 +214,7 @@ def enrich_payload(payload: dict, raw_history: Sequence[pl.DataFrame], current: 
     regions, _ = shelf_life_facts(data_dir)
     region_map = {r['Town']: r['Region Name'] for r in regions.iter_rows(named=True)} if regions is not None else {}
     result = {**payload, 'SERIES': {**series, 'facets': facets, 'categories': list(CATEGORIES),
+                                    'balance_data': endpoint_payload(history, len(series['labels']), descriptions),
                                     'measure_version': 5, 'measures': measures,
                                     'materials': materials, 'regions': region_map, 'global_filter_version': 1}}
     pages = payload.get('ACTIONPLANS', {})

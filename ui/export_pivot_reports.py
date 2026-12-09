@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
+from itertools import groupby
 
 from ui.export_pivot import PivotSource, PivotValue, PivotWorkbook
+from ui.movement_balances import PARTS, balance_tree
 
 MOVE_MEASURES = {'exposure': 'Exposure', 'lnd': 'LND FC', 'stock': 'Total stock'}
 _UNITS = ('BDT', 'KL')
@@ -218,11 +220,129 @@ def _status_source(status: dict, pairs: Sequence[dict]) -> tuple[PivotSource, st
     return source, snapshot
 
 
+def _iter_balance_rows(series: dict) -> Iterator[dict]:
+    """Stream independently calculated scopes; never add child gross flows."""
+    data = series['balance_data']
+    snapshots = data['snapshots']
+    if not snapshots:
+        return
+    for measure, label in MOVE_MEASURES.items():
+        projection = series.get('measures', {}).get(measure, {})
+        if not projection.get('available'):
+            continue
+        for preset in ((_DEFAULT_COHORT,) if measure == 'stock' else (_DEFAULT_COHORT, 'All saved stock')):
+            limited = preset == _DEFAULT_COHORT and measure != 'stock'
+            selected = {'mitigation': ['Actionable']} if limited else {}
+            groups = [g for g in series['groups'] if not limited or g.replace(' ', '') != '>10M']
+            tree = balance_tree(data, measure, selected, groups)
+            def visit(n, label=label, preset=preset) -> Iterator[dict]:
+                path = dict(n['path'])
+                for i, month in enumerate(n['m']):
+                    cell = month[0]
+                    for unit, amount in (('BDT', cell), ('KL', cell['kl'])):
+                        opening, carried, increase = amount['lm'], amount['o'], amount['n']
+                        closing = carried + increase
+                        row = {'Measure': label, 'Unit': unit, 'View': preset, 'Level': n['dimension'],
+                               'Brand': path.get('brand', ''), 'Parent': path.get('parent', ''), 'Town': path.get('town', ''),
+                               'Opening date': snapshots[i]['date'] if len(snapshots) > 1 else '',
+                               'Closing date': snapshots[i + 1]['date'] if len(snapshots) > 1 else snapshots[0]['date'],
+                               'Opening': opening, 'Reduction': amount['r'], 'Carried': carried if opening is not None else None,
+                               'Increase': increase if opening is not None else None, 'Closing': closing,
+                               'Net change %': (closing - opening) / opening if opening else None,
+                               'Reduction %': amount['r'] / opening if opening else None}
+                        row.update({part: amount['parts'][part] for part in PARTS})
+                        missing = amount['missing']
+                        row['Missing opening values'] = missing['opening']
+                        row['Missing closing values'] = missing['closing']
+                        row['Missing saved values'] = missing['opening'] + missing['closing']
+                        yield row
+                for child in n['kids']:
+                    yield from visit(child)
+            yield from visit(tree)
+
+
+def movement_balance_rows(series: dict) -> list[dict]:
+    """Small-data convenience projection; the workbook streams the iterator directly."""
+    return list(_iter_balance_rows(series))
+
+
+_MOVEMENT_SHEET_ROWS = 1048576
+
+
+def _write_balance_sheet(pivots: PivotWorkbook, series: dict) -> None:
+    """One row per scope/unit, with dated comparison columns instead of repeated scope rows."""
+    base = ('Measure', 'Unit', 'View', 'Level', 'Brand', 'Parent', 'Town')
+    metrics = ('Opening', 'Reduction', 'Carried', 'Increase', 'Closing', 'Net change %', 'Reduction %',
+               *PARTS, 'Missing opening values', 'Missing closing values')
+    snapshots = series['balance_data']['snapshots']
+    comparisons = [(snapshots[i]['date'] if len(snapshots) > 1 else '', s['date'])
+                   for i, s in enumerate(snapshots[1:] if len(snapshots) > 1 else snapshots)]
+    columns = len(base) + len(metrics) * len(comparisons)
+    if columns > 16384:
+        raise ValueError('The movement history exceeds Excel’s column limit. Export a shorter comparison window.')
+    percent = pivots.book.add_format({'num_format': '0.0%;-0.0%;0.0%'})
+    number = pivots.book.add_format({'num_format': '#,##0.000'})
+    group_format = pivots.book.add_format({'bold': True, 'align': 'center', 'bg_color': '#EBF0F7'})
+    header = pivots.book.add_format({'bold': True, 'text_wrap': True, 'bg_color': '#EBF0F7',
+                                    'font_color': '#14161B', 'border': 1, 'border_color': '#CBD5E1'})
+
+    def page(index):
+        name = 'total-stock-movement' + (f' {index}' if index > 1 else '')
+        sheet = pivots.book.add_worksheet(name)
+        sheet.write_string(0, 0, 'Stock movement · continuous selected balances', pivots.formats['section'])
+        sheet.write_string(1, 0, 'Each row is an independently calculated scope. Filter View, Level, Measure and Unit; do not sum hierarchy levels or child gross movements.')
+        sheet.write_string(2, 0, 'Reduction/Increase are not proven sales or disposal. Missing counts belong to each scope and dated comparison. Total stock default includes all saved stock.')
+        sheet.write_string(3, 0, 'Comparisons run from the left snapshot date to the right. Amounts are raw BDT or saved KL; percentages use unrounded opening.')
+        sheet.freeze_panes(6, len(base))
+        sheet.set_column(0, len(base) - 1, 20)
+        sheet.set_column(len(base), max(len(base), columns - 1), 15)
+        sheet.set_row(5, 34)
+        sheet.merge_range(4, 0, 4, len(base) - 1, 'Measure and selected scope', group_format)
+        for i, (opening, closing) in enumerate(comparisons):
+            col = len(base) + i * len(metrics)
+            sheet.merge_range(4, col, 4, col + len(metrics) - 1,
+                              f'{opening or "Opening unavailable"} → {closing}', group_format)
+        sheet.write_row(5, 0, [*base, *(name for _ in comparisons for name in metrics)], header)
+        return sheet
+
+    index, r = 1, 6
+    sheet = page(index)
+    scope_fields = tuple(name for name in base if name != 'Unit')
+    for _, records in groupby(_iter_balance_rows(series), lambda row: tuple(row[name] for name in scope_fields)):
+        units = {}
+        for record in records:
+            unit = units.setdefault(record['Unit'], {'base': record, 'months': {}})
+            unit['months'][record['Closing date']] = record
+        for unit in units.values():
+            if r >= _MOVEMENT_SHEET_ROWS:
+                sheet.autofilter(5, 0, r - 1, columns - 1)
+                index += 1
+                sheet, r = page(index), 6
+            cells = [(name, unit['base'][name]) for name in base]
+            cells.extend((name, unit['months'][closing][name]) for _, closing in comparisons for name in metrics)
+            for c, (name, value) in enumerate(cells):
+                if value is None:
+                    status = sheet.write_string(r, c, '—')
+                elif isinstance(value, str):
+                    status = sheet.write_string(r, c, value)
+                else:
+                    status = sheet.write_number(r, c, value, percent if name.endswith('%') else number)
+                if status != 0:
+                    raise ValueError(f'Movement export cell could not be written: {sheet.name}!{r + 1}:{c + 1}')
+            r += 1
+    if r == 6:
+        sheet.write_string(6, 0, 'No saved movement measures available.')
+    sheet.autofilter(5, 0, max(6, r - 1), columns - 1)
+
+
 def write_report_pivots(pivots: PivotWorkbook, payload: dict) -> None:
     series = payload.get('SERIES') or {}
-    movement, selected, heading = _movement_source(series)
-    pivots.add_sheet('total-stock-movement', movement, ('Brand', 'Parent', 'Town'), selected,
-                     heading=heading, sort_by='Latest closing')
+    if series.get('balance_data'):
+        _write_balance_sheet(pivots, series)
+    else:
+        movement, selected, heading = _movement_source(series)
+        pivots.add_sheet('total-stock-movement', movement, ('Brand', 'Parent', 'Town'), selected,
+                         heading=heading, sort_by='Latest closing')
     status, snapshot = _status_source(payload.get('STATUS') or {}, (series.get('doh') or {}).get('pairs') or ())
     for first, second in [('Town', 'Brand'), ('Brand', 'Town')]:
         heading = f'{first} status · {snapshot}' if snapshot else f'{first} status'

@@ -2337,6 +2337,7 @@ button.doh-value:focus-visible{outline:2px solid var(--accent);outline-offset:3p
 
 <!--SCRIPT:PAYLOAD_CODEC-->
 <!--SCRIPT:REPORT_FILTERS-->
+<!--SCRIPT:MOVEMENT_BALANCES-->
 <!--SCRIPT:QUICK_FILTER-->
 <!--SCRIPT:QUICK_FILTER_PANE-->
 <!--SCRIPT:SAVE_BARRIER-->
@@ -2918,8 +2919,18 @@ const MOVE_CATEGORIES=['Actionable','Non actionable','Incorrect stock','Good sto
 const moveUsesCategories=()=>Array.isArray(SERIES.categories)&&SERIES.categories.length>0||SERIES.measure_version>=4;
 let moveMeasure='exposure';
 const moveProjection=()=>SERIES.measures?.[moveMeasure];
-const moveFacets=()=>moveProjection()?.available===true?moveProjection().facets:[];
+const moveFacets=()=>moveProjection()?.available===true?(SERIES.balance_data?FSNEBalances.catalog(SERIES.balance_data,moveMeasure):moveProjection().facets):[];
+const moveSelectedGroups=()=>new Set(GROUPS.filter((_,i)=>gsel.has(i)));
+const _moveTreeCache=new Map();
+function moveTree(){
+  if(!SERIES.balance_data)return FSNEFilters.movementTree(moveFilters.rows(),NM,GROUPS.length,moveOrder);
+  const key=moveMeasure+'|'+moveOrder+'|'+(moveFilters.active?moveFilters.snapshot():'ALL')+'|'+[...gsel].sort().join(',');
+  const hit=_moveTreeCache.get(key);if(hit?.data===SERIES.balance_data)return hit.tree;
+  const tree=FSNEBalances.tree(SERIES.balance_data,moveMeasure,moveFilters.state,moveSelectedGroups(),moveOrder);
+  _moveTreeCache.clear();_moveTreeCache.set(key,{data:SERIES.balance_data,tree});return tree;
+}
 function moveMissingInfo(){
+  if(SERIES.balance_data)return FSNEBalances.missing(SERIES.balance_data,moveMeasure,moveFilters.state,moveSelectedGroups(),reportUnit);
   const proj=moveProjection();if(!proj||proj.available!==true)return {count:0,months:[]};
   const detail=proj.missing_detail;
   if(Array.isArray(detail)){
@@ -2936,7 +2947,7 @@ function moveMissingInfo(){
   }
   return {count:proj.missing_rows?.[reportUnit]||0,months:[]};
 }
-const moveSource=()=>{const fs=moveFacets();return gsel.size===GROUPS.length?fs:fs.filter(r=>r.m.some(m=>m?.some((c,i)=>c&&gsel.has(i))))};
+const moveSource=()=>{const fs=moveFacets();return gsel.size===GROUPS.length?fs:fs.filter(r=>SERIES.balance_data?moveSelectedGroups().has(r.rsl):r.m.some(m=>m?.some((c,i)=>c&&gsel.has(i))))};
 function moveMitigationOptions(){
   const values=new Set(Array.isArray(SERIES.categories)&&SERIES.categories.length?SERIES.categories:MOVE_CATEGORIES);
   for(const row of moveFacets())if(row.mitigation!=null)values.add(String(row.mitigation));
@@ -2978,11 +2989,12 @@ const agg=cs=>{
   const rem=[...new Map(c.flatMap(x=>x.rem?x.rem.split(', '):[]).map(p=>[p.toLowerCase(),p])).values()].join(', ');
   return {lm,o,n,r,p:lm>0?r/lm:null,rem:rem||null};
 };
-const aggs=m=>m.map(x=>x?agg(x):null);
+const moveHasOpening=i=>i>0||!!(SERIES.opening_date&&SERIES.dates?.[0]&&SERIES.opening_date!==SERIES.dates[0]);
+const aggs=m=>m.map((x,i)=>{if(!x)return null;const c=agg(x);return c&&c.lm==null&&moveHasOpening(i)?{...c,lm:0,r:num(c.r)}:c});
 const mk=m=>{
-  const last=m[NM-1], pts=[...m.map(x=>x?num(x.lm):0), last?num(last.o)+num(last.n):0];
+  const last=m[NM-1], pts=[...m.map(x=>SERIES.balance_data?(x?.lm??null):x?num(x.lm):0), last?num(last.o)+num(last.n):0];
   let sl=0,sr=0;m.forEach(x=>{if(x&&x.lm>0){sl+=x.lm;sr+=num(x.r)}});
-  return {m,pts,now:pts[NM],grow:pts[NM]-pts[0],avg:sl>0?sr/sl:null};
+  return {m,pts,now:pts[NM],grow:pts[0]==null?null:pts[NM]-pts[0],avg:sl>0?sr/sl:null};
 };
 /* Each rate is counted once per town-parent AFTER selecting the RSL stock cohort. */
 function dohSummary(pairs,selected){
@@ -3004,19 +3016,20 @@ function buildData(){
   const key=moveMeasure+'|'+moveOrder+'|'+(moveFilters.active?moveFilters.snapshot():'ALL')+'|'+reportUnit+'|'+[...gsel].sort().join(',');
   let hit=_moveDataCache.get(key);
   if(!hit||hit.facets!==facets){
-    const raw=FSNEFilters.movementTree(moveFilters.rows(),NM,GROUPS.length,moveOrder),nodes=new Map();
+    const raw=moveTree(),nodes=new Map();
     function convert(n){
-      const node={...n,...mk(aggs(n.m)),kids:n.kids.map(convert)};
+      const months=SERIES.balance_data?n.m.map(cs=>{const c=cs[0],v=reportUnit==='bdt'?c:c.kl;return {...v,rem:c.rem,p:v.lm>0?v.r/v.lm:null}}):aggs(n.m);
+      const node={...n,...mk(months),kids:n.kids.map(convert)};
       nodes.set(node.id,node);return node;
     }
     const root=convert(raw);
     hit={facets,root,nodes};
-    if(_moveDataCache.size>=8)_moveDataCache.delete(_moveDataCache.keys().next().value);
+    if(_moveDataCache.size>=4)_moveDataCache.delete(_moveDataCache.keys().next().value);
     _moveDataCache.set(key,hit);
   }
   moveRoot=hit.root;moveNodes=hit.nodes;B=moveRoot.kids.filter(b=>b.m.some(Boolean));
   TOT=moveRoot.m.map(x=>x||{lm:null,o:null,n:null,r:null,p:null});
-  TPTS=[...TOT.map(x=>num(x.lm)),num(TOT[NM-1].o)+num(TOT[NM-1].n)];
+  TPTS=[...TOT.map(x=>SERIES.balance_data?x.lm:num(x.lm)),num(TOT[NM-1].o)+num(TOT[NM-1].n)];
 }
 let metric='net',ms={k:'now',d:-1},sel=null;
 const mix=(c,t)=>`color-mix(in srgb, var(--${c}) ${Math.round(8+80*t)}%, var(--surface))`;
@@ -3025,7 +3038,7 @@ const pastStock=x=>num(x?.o)+num(x?.n);
 const pastCell=x=>metric==='stock'?hm({t:amount(pastStock(x))}):hm(cell(x));
 function cell(x){
   if(!x)return {t:'·',s:'color:var(--line2)'};
-  if(!(x.lm>0))return {t:'new',s:'color:var(--bad);font-style:italic'};
+  if(!(x.lm>0))return x.lm===0&&pastStock(x)>0?{t:'new',s:'color:var(--bad);font-style:italic'}:{t:'—',s:'color:var(--ink3)'};
   const v=mval(x),r=Math.round(v*100),pc=Math.abs(r)+'%';
   if(metric==='red'){const t=Math.min(Math.abs(v)/(v<0?.3:.6),1);
     return {t:(r<0?'−':'')+pc,bg:mix(v<0?'bad':'accent',t),fg:t>.55?'var(--accent-ink)':'var(--ink)'}}
@@ -3034,10 +3047,12 @@ function cell(x){
 }
 const hm=c=>`<div class="hm" style="${c.bg?`background:${c.bg};`:''}${c.fg?`color:${c.fg};`:''}${c.s||''}">${c.t}</div>`;
 function spark(p){
-  const w=84,h=20,lo=Math.min(...p),hi=Math.max(...p),rg=hi-lo||1;
-  const xy=p.map((v,i)=>[+(2+i*(w-4)/(p.length-1)).toFixed(1),+(h-2-(v-lo)/rg*(h-4)).toFixed(1)]);
-  const c=p.at(-1)>p[0]*1.05?'var(--bad)':p.at(-1)<p[0]*.95?'var(--ok)':'var(--ink3)';
-  return `<svg style="width:${w}px;height:${h}px;stroke:none;display:block;margin:2px auto;overflow:visible"><polyline points="${xy.map(q=>q.join(',')).join(' ')}" style="fill:none;stroke:var(--ink3)" stroke-width="1.3"/><circle cx="${xy.at(-1)[0]}" cy="${xy.at(-1)[1]}" r="2.6" style="fill:${c};stroke:none"/></svg>`;
+  const known=p.filter(Number.isFinite);if(!known.length)return '—';
+  const w=84,h=20,lo=Math.min(...known),hi=Math.max(...known),rg=hi-lo||1;
+  const xy=p.map((v,i)=>v==null?null:[+(2+i*(w-4)/Math.max(1,p.length-1)).toFixed(1),+(h-2-(v-lo)/rg*(h-4)).toFixed(1)]);
+  const segments=[];let part=[];for(const q of xy){if(q)part.push(q);else if(part.length){segments.push(part);part=[]}}if(part.length)segments.push(part);
+  const last=xy.filter(Boolean).at(-1),c=p[0]!=null&&p.at(-1)>p[0]*1.05?'var(--bad)':p[0]!=null&&p.at(-1)<p[0]*.95?'var(--ok)':'var(--ink3)';
+  return `<svg style="width:${w}px;height:${h}px;stroke:none;display:block;margin:2px auto;overflow:visible">${segments.map(s=>`<polyline points="${s.map(q=>q.join(',')).join(' ')}" style="fill:none;stroke:var(--ink3)" stroke-width="1.3"/>`).join('')}<circle cx="${last[0]}" cy="${last[1]}" r="2.6" style="fill:${c};stroke:none"/></svg>`;
 }
 function statusDohCell(r){
   const c=r.cover,base=`${SERIES.doh.date} · Selected stock cohort: ${f(c.stock,3)} KL · Relevant run rate: ${f(c.rate,3)} KL/month · ${SERIES.doh.source_months} source months · seasonality-aware winsorization`;
@@ -3048,10 +3063,10 @@ const avgCell=a=>a==null?f(null):`<span class="${a<.1?'badc':''}">${Math.round(a
 const avgOf=ts=>{let l=0,r=0;ts.forEach(x=>{if(x&&x.lm>0){l+=x.lm;r+=num(x.r)}});return l?r/l:null};
 const latestMonth=SERIES.labels.at(-1), previousMonth=NM>1?SERIES.labels[NM-2]:SERIES.start;
 const components=[
- {k:'opening',h:previousMonth+' opening',value:x=>x.lm},
+ {k:'opening',h:latestMonth+' opening',value:x=>x.lm},
  {k:'cleared',h:'Net reduction',value:x=>x.lm==null?null:x.lm-num(x.o),help:'red'},
- {k:'carried',h:'Carried over',value:x=>x.o},
- {k:'added',h:'Increase',value:x=>x.n,cls:'badc'},
+ {k:'carried',h:'Carried over',value:x=>x.lm==null?null:x.o},
+ {k:'added',h:'Increase',value:x=>x.lm==null?null:x.n,cls:'badc'},
  {k:'closing',h:latestMonth+' closing',value:x=>num(x.o)+num(x.n)}];
 const componentCell=(x,c)=>!x||c.value(x)==null?'–':amount(c.value(x));
 const mcols=[
@@ -3064,7 +3079,8 @@ const mcols=[
  {k:'avg',h:'Avg',num:1,r:r=>avgCell(r.avg)}];
 const full=i=>new Date(SERIES.dates[i]+'T00:00:00Z').toLocaleDateString('en-GB',{month:'short',year:'numeric',timeZone:'UTC'});
 function drawNote(){
-  $('#mNote').html=`<span>${esc(MOVE_LABELS[moveMeasure])} · saved amounts matching Brand, Parent SKU, Town, Mitigation category and RSL filters · ${unitLabel()}</span><span>Amount shows closing values in earlier months. Reduction and Net change compare each month with the previous saved report.</span><span>▸ expands ${moveOrder==='bpt'?'Brand → Parent → Town':'Brand → Town → Parent'}; children add up to their parent</span><span>Per batch, carried over is the smaller opening or closing amount; reduction and increase capture the difference. These changes do not prove sales or disposal and can reflect saved prices, forecasts or status changes.</span><span>Mitigation category uses the standard classification checks in each saved snapshot; surviving batches use their later-month category and exited batches keep their opening category.</span><span>CSV includes the selected measure in both units at each hierarchy level. Saved quantities and prices remain unchanged.</span>`;
+  if(!SERIES.balance_data){$('#mNote').html='<span>Legacy comparison view · continuous selected balances are unavailable because usable private endpoint sources are missing.</span><span>Surviving opening batches use their closing classifications. Adjacent closing and opening bars can differ when category or RSL membership changes. Gross movements use the legacy additive comparisons.</span><span>Saved quantities and prices remain unchanged. CSV uses this legacy comparison basis.</span>';return}
+  $('#mNote').html=`<span>${esc(MOVE_LABELS[moveMeasure])} · saved amounts matching Brand, Parent SKU, Town, Mitigation category and RSL filters · ${unitLabel()}</span><span>Amount shows closing values in earlier months. Reduction and Net change compare each month with the previous saved report.</span><span>▸ expands ${moveOrder==='bpt'?'Brand → Parent → Town':'Brand → Town → Parent'}; opening, closing and net change add up to their parent</span><span>Each snapshot uses its own filter membership. Per batch, carried over is the smaller selected opening or closing amount; scope exits count in Reduction and entries in Increase. Changes can reflect prices, forecasts or classifications and do not prove sales, disposal or plan success.</span><span>Transfers between selected groups cancel. Opening, closing and net change add up across children; gross Reduction and Increase are recalculated for each hierarchy scope and can differ from the sum of child movements.</span><span>CSV includes the selected measure in both units at each hierarchy level. Saved quantities and prices remain unchanged.</span>`;
 }
 function drawScale(){
   if(metric==='stock'){$('#mScale').textContent='Earlier months · '+MOVE_LABELS[moveMeasure]+' in '+unitLabel();return}
@@ -3079,10 +3095,10 @@ function wfTopRoundedRect(x,y,w,h,r){
 }
 function wfMonthMetrics(y){
   if(!y)return null;
-  const lm=num(y.lm),o=num(y.o),n=num(y.n),cm=o+n,cleared=lm-o,delta=cm-lm;
+  const lm=num(y.lm),o=num(y.o),n=num(y.n),cm=o+n,cleared=y.lm==null?0:lm-o,delta=y.lm==null?null:cm-lm;
   const netPct=lm>0?Math.round(delta/lm*100):null;
   const clrPct=y.p!=null?Math.round(y.p*100):(lm>0?Math.round(cleared/lm*100):null);
-  return {lm,o,n,cm,cleared,delta,netPct,clrPct,rem:y.rem?y.rem.split(', ').filter(Boolean):[]};
+  return {lm,o,n,cm,cleared,delta,netPct,clrPct,openingAvailable:y.lm!=null,parts:y.parts,missing:y.missing,rem:y.rem?y.rem.split(', ').filter(Boolean):[]};
 }
 function wfFormatNum(v,dec){
   return Number((v/unitDivisor()).toFixed(dec)).toLocaleString('en-US',{minimumFractionDigits:dec,maximumFractionDigits:dec});
@@ -3092,6 +3108,7 @@ function wfSignedNum(v,dec){
   if(Math.abs(v/unitDivisor())<10**-dec/2)return '0.'+'0'.repeat(dec);
   return (v>0?'+':'−')+abs;
 }
+const wfNetLabel=m=>!m.openingAvailable?'Unavailable':m.lm===0?(m.cm>0?'new':'—'):wfPctText(m.netPct);
 function wfPctText(p){
   if(p==null)return 'new';
   if(p===0)return '0%';
@@ -3108,6 +3125,7 @@ function drawDetail(){
   const step=(()=>{const r=mxv/4.5,p=10**Math.floor(Math.log10(r)),f0=r/p;return (f0<=1?1:f0<=2?2:f0<=2.5?2.5:f0<=5?5:10)*p})();
   const top=Math.max(step,Math.ceil(mxv/step)*step);
   const dec=top/div>=100?1:2;
+  const tickDecimals=Math.min(10,Math.max(0,Math.ceil(-Math.log10(step/div))+1));
   const fm=v=>wfFormatNum(v,dec),fs=v=>wfSignedNum(v,dec);
 
   // Header eyebrow & display title
@@ -3148,7 +3166,7 @@ function drawDetail(){
   const nTicks=Math.round(top/step);
   for(let j=0;j<=nTicks;j++){
     const v=j*step,yy=+Y(v).toFixed(2);
-    const tickTxt=Number((v/div).toFixed(step/div<1?1:0)).toLocaleString('en-US');
+    const tickTxt=Number((v/div).toFixed(tickDecimals)).toLocaleString('en-US',{maximumFractionDigits:tickDecimals});
     g+=`<line x1="${L}" x2="${W-R}" y1="${yy}" y2="${yy}" style="stroke:${j?'#e7ebf3':'#c5cfdf'}" stroke-width="${j?1:1.25}" ${j?'stroke-dasharray="3 4"':''}/>`;
     g+=`<text x="${L-10}" y="${yy+3.5}" text-anchor="end" style="fill:${j?'#838d9f':'#475569'};stroke:none;font:500 10.5px var(--mono)">${tickTxt}</text>`;
   }
@@ -3168,7 +3186,7 @@ function drawDetail(){
   ms.forEach((m,i)=>{
     const X0=L+i*CW,cx=X0+CW/2,on=i===activeIdx;
     const cardX=X0+6,cardY=8,cardW=CW-12,cardH=H-14;
-    const colLabel=m?`${SERIES.labels[i]}: opening ${fm(m.lm)}, closing ${fm(m.cm)} ${unit}, net ${wfPctText(m.netPct)}`:`${SERIES.labels[i]}: no ${MOVE_LABELS[moveMeasure]}`;
+    const colLabel=m?`${SERIES.labels[i]}: opening ${m.openingAvailable?fm(m.lm):'unavailable'}, closing ${fm(m.cm)} ${unit}, net ${wfNetLabel(m)}`:`${SERIES.labels[i]}: no ${MOVE_LABELS[moveMeasure]}`;
     g+=`<g class="wf-col${on?' is-active':''}" data-mi="${i}" tabindex="0" role="button" aria-pressed="${on}" aria-label="${esc(colLabel)}">`;
     g+=`<rect class="wf-bg" x="${cardX}" y="${cardY}" width="${cardW}" height="${cardH}" rx="10" style="fill:transparent;stroke:transparent;stroke-width:1"/>`;
 
@@ -3215,7 +3233,7 @@ function drawDetail(){
       }
 
       // 3) New inclusions (floating Venetian crimson upward step)
-      if(m.n>0){
+      if(m.openingAvailable&&m.n>0){
         const nh=Math.max(newH,2.5),ny=newH<2.5?newTop-(2.5-newH)/2:newTop;
         g+=`<rect x="${x2}" y="${ny}" width="${BW}" height="${nh}" rx="2" style="fill:url(#wfNew);stroke:#871722;stroke-width:.5;stroke-opacity:.55"/>`;
       }else{
@@ -3232,10 +3250,10 @@ function drawDetail(){
       g+=`</g>`;
 
       // Zero-collision smart value labels
-      const lblOpen=m.lm>0?fm(m.lm):'0';
+      const lblOpen=!m.openingAvailable?'—':m.lm>0?fm(m.lm):'0';
       const lblClose=m.cm>0?fm(m.cm):'0';
       const lblClr=Math.abs(m.cleared)>1e-9?(m.cleared>=0?'−'+fm(m.cleared):'+'+fm(-m.cleared)):'';
-      const lblNew=m.n>0?'+'+fm(m.n):'';
+      const lblNew=m.openingAvailable&&m.n>0?'+'+fm(m.n):'';
       const txtHalo=`stroke:${halo};stroke-width:3.5px;paint-order:stroke;stroke-linejoin:round`;
 
       const openLY=Math.min(y0-10,yLm-7);
@@ -3282,12 +3300,12 @@ function drawDetail(){
       if(on){
         const hiBarY=Math.min(openLY,closeLY,newTop-7,clrAboveY??Infinity);
         const brY=Math.max(28,Math.min(y0-58,hiBarY-24));
-        const isUp=m.netPct==null||m.delta>0,isDn=m.netPct!=null&&m.delta<0;
+        const isUp=m.openingAvailable&&m.delta>0,isDn=m.openingAvailable&&m.delta<0;
         const bStroke=isUp?'#d88c94':isDn?'#7ecab1':'#b8c2d4';
         const bFill=isUp?'#fef2f3':isDn?'#ecfaf4':'#f1f5f9';
         const bText=isUp?'#a61f2c':isDn?'#0b6046':'#475569';
         const arrow=isUp?'↗':isDn?'↘':'→';
-        const pillStr=m.netPct==null?`NEW +${fm(m.cm)}`:`${arrow} ${fs(m.delta)} (${wfPctText(m.netPct)})`;
+        const pillStr=!m.openingAvailable?'Opening unavailable':m.lm===0?(m.cm>0?`NEW +${fm(m.cm)}`:'No change'):`${arrow} ${fs(m.delta)} (${wfPctText(m.netPct)})`;
         const pillW=Math.min(cardW-14,Math.max(76,pillStr.length*6.3+18));
         const dropL=Math.max(brY+8,openLY-15),dropR=Math.max(brY+10,closeLY-15);
         g+=`<path d="M${c0},${dropL}V${brY}H${c3}V${dropR-3}" style="fill:none;stroke:${bStroke}" stroke-width="1.25"/>`;
@@ -3298,11 +3316,11 @@ function drawDetail(){
       }
 
       // Bottom score-strip: Net % pill + Clearance velocity micro-gauge
-      const netIsUp=m.netPct==null||m.netPct>0,netIsDn=m.netPct!=null&&m.netPct<0;
+      const netIsUp=m.openingAvailable&&m.delta>0,netIsDn=m.openingAvailable&&m.delta<0;
       const npFill=netIsUp?'#fcebed':netIsDn?'#e7f6f0':'#eef1f6';
       const npStroke=netIsUp?'#f3c1c7':netIsDn?'#b8e5d3':'#d8dee9';
       const npInk=netIsUp?'#a61f2c':netIsDn?'#0b6046':'#475569';
-      const npTxt=m.netPct==null?'new':`${wfPctText(m.netPct)} net`;
+      const npTxt=m.netPct==null?wfNetLabel(m):`${wfPctText(m.netPct)} net`;
       const npW=Math.max(58,npTxt.length*6.2+16);
       g+=`<rect x="${cx-npW/2}" y="${y0+34}" width="${npW}" height="19" rx="9.5" style="fill:${npFill};stroke:${npStroke};stroke-width:.85"/>`;
       g+=`<text x="${cx}" y="${y0+47}" text-anchor="middle" style="fill:${npInk};stroke:none;font:600 10.5px var(--mono)">${npTxt}</text>`;
@@ -3329,25 +3347,29 @@ function drawDetail(){
   const rem=am?am.rem:[];
   const legHtml=`<div class="mv-foot-bar"><div class="mv-legend"><span><i class="sw-open"></i>Opening</span><span><i class="sw-clear"></i>Reduction</span><span><i class="sw-new"></i>Increase</span><span><i class="sw-close"></i>Closing</span></div><span class="mv-hint">Click month or press ← → to step</span></div>`;
   const remHtml=rem.length?`<div class="mv-remarks"><span class="mv-remarks-tag">${esc(mLbl)} remarks</span><div class="mv-remarks-list">${rem.map(r=>`<span class="mv-remark-item">${esc(r)}</span>`).join('')}</div></div>`:'';
-  $('#mvFoot').html=legHtml+remHtml;
+  const partial=(am?.missing?.opening||0)+(am?.missing?.closing||0);
+  const partialNote=partial?`<p class="classification-note">${f(partial)} saved ${esc(unit)} values are missing in this scope and comparison (${am.missing.opening} opening, ${am.missing.closing} closing). Only known amounts are shown; coverage changes can affect the apparent movement and its breakdown.</p>`:'';
+  const breakdown=am?.openingAvailable?`<div style="display:flex;gap:32px;padding:10px 0;font-size:12px"><div><b>Reduction · ${fm(am.cleared)} ${esc(unit)}</b><br>Lower amounts on continuing batches: ${fm(am.parts?.decrease)}<br>Left selected scope: ${fm(am.parts?.scope_out)}<br>Absent from later snapshot: ${fm(am.parts?.absent)}</div><div><b>Increase · ${fm(am.n)} ${esc(unit)}</b><br>Higher amounts on continuing batches: ${fm(am.parts?.increase)}<br>Entered selected scope: ${fm(am.parts?.scope_in)}<br>New physical batch keys: ${fm(am.parts?.new)}</div></div>`:'<p>No previous saved snapshot: opening, movements, net change and their reasons are unavailable. The closing amount is saved.</p>';
+  const detail=am?.parts?`<details class="mv-movement-detail"><summary>${esc(mLbl)} · What changed in selected ${esc(MOVE_LABELS[moveMeasure])}</summary>${partialNote}${breakdown}<p style="font-size:12px;color:var(--ink3)">Each snapshot uses its own classifications. Category or RSL changes can move amounts into or out of the selection; transfers inside it cancel. Saved amount changes do not establish sales, disposal or plan success. Gross movements are recalculated for each hierarchy scope.</p></details>`:'';
+  $('#mvFoot').html=legHtml+detail+remHtml;
 
   const bodyEl=$('#mvBody'),tipEl=$('#mvTip');
   const showTip=(i,colEl)=>{
     const m=ms[i];
     if(!m){tipEl.classList.remove('on');return}
-    const pillCls=m.netPct==null||m.delta>0?'bad':m.delta<0?'ok':'flat';
+    const pillCls=m.openingAvailable&&m.delta>0?'bad':m.openingAvailable&&m.delta<0?'ok':'flat';
     const monthTitle=SERIES.dates&&SERIES.dates[i]?full(i):`${SERIES.labels[i]} ${SERIES.year}`;
     tipEl.html=`
-      <div class="mv-tip-head"><b>${esc(monthTitle)}</b><span class="mv-pill ${pillCls}">${wfPctText(m.netPct)}</span></div>
+      <div class="mv-tip-head"><b>${esc(monthTitle)}</b><span class="mv-pill ${pillCls}">${wfNetLabel(m)}</span></div>
       <div class="mv-tip-rows">
-        <span class="k"><i style="background:#b5c0d4"></i>Opening ${esc(MOVE_LABELS[moveMeasure])}</span><span class="v muted">${fm(m.lm)} ${esc(unit)}</span>
-        <span class="k"><i style="background:${m.cleared>=0?'#127d5b':'#c27614'}"></i>${m.cleared>=0?'Reduction':'Increase'}${m.clrPct!=null?` (${m.clrPct}%)`:''}</span><span class="v ${m.cleared>=0?'ok':'bad'}">${m.cleared>=0?'−'+fm(m.cleared):'+'+fm(-m.cleared)}</span>
+        <span class="k"><i style="background:#b5c0d4"></i>Opening ${esc(MOVE_LABELS[moveMeasure])}</span><span class="v muted">${m.openingAvailable?fm(m.lm):'Unavailable'} ${esc(unit)}</span>
+        <span class="k"><i style="background:${m.cleared>=0?'#127d5b':'#c27614'}"></i>${m.cleared>=0?'Reduction':'Increase'}${m.clrPct!=null?` (${m.clrPct}%)`:''}</span><span class="v ${m.cleared>=0?'ok':'bad'}">${!m.openingAvailable?'Unavailable':m.cleared>=0?'−'+fm(m.cleared):'+'+fm(-m.cleared)}</span>
         <span class="mv-tip-sep"></span>
-        <span class="k"><i style="background:#94a3b8"></i>Carried over</span><span class="v muted">${fm(m.o)} ${esc(unit)}</span>
-        <span class="k"><i style="background:#c12a38"></i>Increase</span><span class="v ${m.n>0?'bad':'muted'}">+${fm(m.n)}</span>
+        <span class="k"><i style="background:#94a3b8"></i>Carried over</span><span class="v muted">${m.openingAvailable?fm(m.o):'Unavailable'} ${esc(unit)}</span>
+        <span class="k"><i style="background:#c12a38"></i>Increase</span><span class="v ${m.openingAvailable&&m.n>0?'bad':'muted'}">${m.openingAvailable?'+'+fm(m.n):'Unavailable'}</span>
         <span class="mv-tip-sep"></span>
         <span class="k tot"><i style="background:#16223a"></i>Closing ${esc(MOVE_LABELS[moveMeasure])}</span><span class="v tot">${fm(m.cm)} ${esc(unit)}</span>
-        <span class="k">Net change</span><span class="v ${m.delta>0?'bad':m.delta<0?'ok':'muted'}">${fs(m.delta)} ${esc(unit)}</span>
+        <span class="k">Net change</span><span class="v ${m.openingAvailable&&m.delta>0?'bad':m.openingAvailable&&m.delta<0?'ok':'muted'}">${m.openingAvailable?fs(m.delta):'Unavailable'} ${esc(unit)}</span>
       </div>
       <div class="mv-tip-foot"><span>${i===activeIdx?'Spotlighted month':'Click to spotlight'}</span><span>${m.rem.length?`${m.rem.length} remark${m.rem.length===1?'':'s'}`:'No remarks'}</span></div>`;
     const bRect=bodyEl.getBoundingClientRect(),cRect=colEl.getBoundingClientRect();
@@ -4771,13 +4793,13 @@ const HELP={
   notes:['Red means the amount grew by more than 5%; green means it fell; gray means it stayed within 5%.','Each line has its own scale. Use the breakdown for actual amounts.','The total row follows the same rule across selected brands.']},
  red:{title:'Reduction',lead:'Reduction in the selected measure per physical batch key. It describes a saved amount change and does not prove sales or disposal.',
   formula:'<b>Reduction %</b> = (Opening − Carried over) ÷ Opening',
-  terms:[['Opening','Selected amount in the previous saved snapshot'],['Carried over','The smaller of the opening and closing amount per physical batch key'],['Reduction','Opening − Carried over; never negative']],
+  terms:[['Opening','Selected amount in the previous saved snapshot, using that snapshot’s own classifications'],['Carried over','The smaller selected opening or closing amount per physical batch key'],['Reduction','Lower selected amount, including batches leaving the filter scope; never negative']],
   worked:`(${DUMMY.lm} − ${DUMMY.carried}) ÷ ${DUMMY.lm} = <b>${DUMMY.cleared}%</b>`,
   cap:`Dummy data: ${DUMMY.lm} opening, ${DUMMY.cleared} reduction and ${DUMMY.added} increase.`,
   notes:['Darker blue means a larger reduction relative to opening.','The Avg column is summed reduction ÷ summed opening across months.','Changes may reflect prices, forecasts or Good-status entry and exit as well as stock changes.']},
  net:{title:'Net change %',lead:'The change in the selected saved measure between snapshots.',
   formula:'<b>Net change %</b> = (Closing − Opening) ÷ Opening',
-  terms:[['Carried over','The smaller of opening and closing per batch key'],['Increase','Closing amount above the carried-over amount'],['Closing','Carried over + Increase']],
+  terms:[['Carried over','The smaller of opening and closing per batch key'],['Increase','Higher selected amount, including batches entering the filter scope'],['Closing','Carried over + Increase']],
   worked:`(${DUMMY.carried} + ${DUMMY.added} − ${DUMMY.lm}) ÷ ${DUMMY.lm} = <b>−5%</b>`,
   cap:`Dummy data: the amount falls from ${DUMMY.lm} to ${DUMMY.now}.`,
   notes:['Green means the amount fell. Red means it grew.','A small opening amount can give an extreme percentage. Check the detail for selected-unit amounts.','"new" means there is no positive opening amount.']}
@@ -5196,11 +5218,16 @@ function movementCsvRows(source,selected,dates,openingDate,measure='Exposure',mi
   for(const entry of entries)entry.m.forEach((cs,i)=>{
     if(!cs)return;
     const chosen=cs.filter((c,g)=>c&&selected.has(g));if(!chosen.length)return;
-    const row={level:entry.level,brand:entry.brand,parent:entry.parent,town:entry.town,description:entry.description,measure,opening_date:i?dates[i-1]:openingDate,closing_date:dates[i]};
+    const openingKnown=chosen.some(c=>c.lm!=null)||(!chosen.some(c=>c.parts)&&moveHasOpening(i));
+    const row={level:entry.level,brand:entry.brand,parent:entry.parent,town:entry.town,description:entry.description,measure,opening_date:openingKnown?(i?dates[i-1]:openingDate):null,closing_date:dates[i]};
     for(const unit of ['bdt','kl']){
       const cells=chosen.map(c=>unit==='bdt'?c:c.kl),add=k=>cells.some(c=>c[k]!=null)?sum(cells.map(c=>c[k])):null;
-      const lm=add('lm'),carried=add('o'),added=add('n'),closing=num(carried)+num(added),reduction=lm==null?null:lm-num(carried);
-      Object.assign(row,{['opening_'+unit]:lm,['carried_'+unit]:carried,['new_'+unit]:added,['closing_'+unit]:closing,['net_reduction_'+unit]:reduction,['net_change_pct_'+unit]:lm>0?(closing-lm)/lm*100:null,['missing_saved_'+unit+'_rows']:missing[unit]??null});
+      const lm=add('lm')??(openingKnown?0:null),carried=add('o'),added=add('n'),closing=num(carried)+num(added),reduction=lm==null?null:lm-num(carried);
+      const scopedMissing=cells.some(c=>c.missing),openingMissing=scopedMissing?sum(cells.map(c=>c.missing?.opening)):null,closingMissing=scopedMissing?sum(cells.map(c=>c.missing?.closing)):null;
+      Object.assign(row,{['opening_'+unit]:lm,['carried_'+unit]:lm==null?null:carried,['new_'+unit]:lm==null?null:added,['closing_'+unit]:closing,['net_reduction_'+unit]:reduction,['net_change_pct_'+unit]:lm>0?(closing-lm)/lm*100:null,['reduction_pct_'+unit]:lm>0?reduction/lm*100:null,['missing_saved_'+unit+'_rows']:scopedMissing?openingMissing+closingMissing:missing[unit]??null});
+      row.missing_diagnostic_scope=scopedMissing?'selected endpoints and hierarchy scope':'report-wide legacy measure';
+      if(scopedMissing){row['missing_opening_'+unit+'_rows']=openingMissing;row['missing_closing_'+unit+'_rows']=closingMissing}
+      if(cells.some(c=>c.parts))for(const part of ['decrease','scope_out','absent','increase','scope_in','new'])row[(part==='new'?'new_key':part)+'_'+unit]=lm==null?null:cells.reduce((s,c)=>s+(c.parts?.[part]||0),0);
     }
     rows.push(row);
   });
@@ -5208,9 +5235,9 @@ function movementCsvRows(source,selected,dates,openingDate,measure='Exposure',mi
 }
 function exportMovement(){
   initMovementDefaults();
-  const source=FSNEFilters.movementTree(moveFilters.rows(),NM,GROUPS.length,moveOrder);
+  const source=moveTree();
   if(moveProjection()?.available!==true){toast(`${MOVE_LABELS[moveMeasure]} unavailable · ${moveProjection()?.reason||'Saved measure data is unavailable.'}`);return}
-  const rows=movementCsvRows(source,gsel,SERIES.dates,SERIES.opening_date,MOVE_LABELS[moveMeasure],moveProjection().missing_rows);
+  const rows=movementCsvRows(source,SERIES.balance_data?new Set([0]):gsel,SERIES.dates,SERIES.opening_date,MOVE_LABELS[moveMeasure],moveProjection().missing_rows);
   if(!rows.length){toast('No matching '+MOVE_LABELS[moveMeasure]+' to export');return}
   const quote=v=>'"'+String(v??'').replaceAll('"','""')+'"',headers=Object.keys(rows[0]);
   const lines=[headers.map(quote).join(','),...rows.map(r=>headers.map(k=>quote(r[k])).join(','))];
@@ -5229,7 +5256,7 @@ function exportNotActionables(){
 _onSliceLoaded.push(name=>{
   if(name==='batch'){brBuilt=false;repDirty.batch=true}
   else if(name==='status'){drawStatus._cache=null;repDirty.status=true}
-  else if(name==='series'){brBuilt=false;tsBuilt=false;spBuilt=false;drawStatus._cache=null;_moveDataCache.clear();repDirty.batch=repDirty.transfer=repDirty.salespush=repDirty.move=repDirty.status=true}
+  else if(name==='series'){brBuilt=false;tsBuilt=false;spBuilt=false;drawStatus._cache=null;_moveDataCache.clear();_moveTreeCache.clear();repDirty.batch=repDirty.transfer=repDirty.salespush=repDirty.move=repDirty.status=true}
   else if(name==='transfer'){tsBuilt=false;repDirty.transfer=true}
   else if(name==='salespush'){spBuilt=false;repDirty.salespush=true}
   else if(name==='actionplans'){rcCur=null;_rcTreeCache=null}

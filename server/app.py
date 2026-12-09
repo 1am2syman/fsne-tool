@@ -86,7 +86,10 @@ def read_raw_reports(history_dir: Path):
 
 def _movement_measures_ready(series: dict) -> bool:
     measures = series.get('measures')
-    return (series.get('measure_version') == 5 and isinstance(measures, dict)
+    return (series.get('measure_version') == 5
+            and isinstance(series.get('balance_data'), dict)
+            and series['balance_data'].get('version') == 1
+            and isinstance(measures, dict)
             and set(measures) == {'stock', 'exposure', 'lnd'}
             and isinstance(series.get('categories'), list)
             and all(isinstance(value, dict) and isinstance(value.get('facets'), list)

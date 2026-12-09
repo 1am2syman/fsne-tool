@@ -13,6 +13,7 @@ from typing import Any, ClassVar
 
 from ui.export_pivot import PivotWorkbook
 from ui.export_pivot_reports import MOVE_MEASURES, write_report_pivots
+from ui.movement_balances import snapshot_missing_counts
 
 EXCEL_EPOCH = dt.date(1899, 12, 30)
 
@@ -130,7 +131,6 @@ class _WorkbookWriter:
         self.book = xlsxwriter.Workbook(
             stream,
             {
-                "in_memory": True,
                 "constant_memory": True,
                 "nan_inf_to_errors": True,
                 "strings_to_urls": False,
@@ -280,7 +280,8 @@ def _write_overview(
         label = MOVE_MEASURES.get(measure, measure)
         if not projection.get('available') and projection.get('reason'):
             meta_rows.append((label, projection['reason']))
-        missing = projection.get('missing_rows') or {}
+        missing = (snapshot_missing_counts(series['balance_data'], measure) if series.get('balance_data')
+                   else projection.get('missing_rows') or {})
         for unit, count in missing.items():
             if count:
                 meta_rows.append((f'{label} ({unit.upper()})', f'{count:,} rows missing saved values'))

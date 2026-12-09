@@ -23,7 +23,7 @@ from pathlib import Path
 
 from ui.payload_codec import _brand_risk_from_tree, pack_payload
 
-WIRE_VERSION = 6
+WIRE_VERSION = 7  # Rebuild pre-endpoint caches once so completed runs acquire continuous balances.
 CODEC_VERSION = 4
 
 SLICE_TO_KEY: dict[str, str] = {
