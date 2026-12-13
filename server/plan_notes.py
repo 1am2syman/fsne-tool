@@ -22,16 +22,16 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-import polars as pl
-
-from src.rescue import PAGES, PLAN_CATEGORIES, plan_status, plan_text
-
-from .action_plans import now
 from .errors import RunError
+
+if TYPE_CHECKING:
+    import polars as pl
 
 FILE = "plan_notes.json"
 DEFAULT_PAGE = "rescue"
+PAGE_KEYS = ("rescue", "rebalance", "loading-watch")
 SCOPES = ("brand", "sku", "town")
 LEVEL_KEYS = {"brand": ["brand"], "sku": ["brand", "material"], "town": ["brand", "material", "town"]}
 MAX_REMARKS = 300
@@ -56,7 +56,7 @@ def read(run: Path) -> dict[str, dict]:
     plans = {}
     for plan in data["plans"].values():
         page = plan.get("page", DEFAULT_PAGE)
-        if page not in PAGES:
+        if page not in PAGE_KEYS:
             raise RunError("This run's plan notes are unreadable")
         plan = {**plan, "page": page}
         plans[key(page, plan["scope"], plan["brand"], plan["material"], plan["town"])] = plan
@@ -65,6 +65,10 @@ def read(run: Path) -> dict[str, dict]:
 
 def population(run: Path, page: str) -> pl.DataFrame:
     """Uncovered batches of the page's band: the only rows one of its plan notes can reach."""
+    import polars as pl
+
+    from src.rescue import PAGES
+
     path = run / "output" / PAGES[page].batches_file
     if not path.is_file():
         raise RunError(f"This run has no {page} data. Rebuild its dashboard to note plans.")
@@ -81,6 +85,10 @@ def stamp(plans: dict[str, dict]) -> str:
 
 def resolve(batches: pl.DataFrame, plans: list[dict]) -> pl.DataFrame:
     """One row per uncovered batch reached by a plan of this batch population's page: action_plan, mitigation_status, scope."""
+    import polars as pl
+
+    from src.rescue import plan_status, plan_text
+
     out = batches.select("batch_index", *LEVEL_KEYS["town"])
     for scope in SCOPES:
         level = [v for v in plans if v["scope"] == scope]
@@ -109,6 +117,10 @@ def entries(run: Path, plans: dict[str, dict]) -> pl.DataFrame | None:
     """
     if not plans:
         return None
+    import polars as pl
+
+    from src.rescue import PAGES
+
     frames = [resolve(population(run, page), [v for v in plans.values() if v["page"] == page])
               for page in PAGES if any(v["page"] == page for v in plans.values())]
     return pl.concat(frames).select("batch_index", "action_plan", "mitigation_status")
@@ -125,6 +137,12 @@ def _text(body: dict, name: str) -> str | None:
 
 def save(run: Path, meta: dict, body: dict, user: str) -> dict[str, dict]:
     """Validate and write one scope's plan; no categories and no remarks removes it. Caller holds the lock."""
+    import polars as pl
+
+    from src.rescue import PAGES, PLAN_CATEGORIES
+
+    from .action_plans import now
+
     if meta.get("status") != "ok":
         raise RunError("That run has no completed report")
     if meta.get("plan_state") == "settled":

@@ -494,7 +494,7 @@ def pick_folder_windows(initial_path: str = "", title: str = "Select folder", *,
         raise RunError("Native Windows folder picker is only available on Windows")
     root = Path(__file__).resolve().parent.parent
     try:
-        result = owner.run(ChildSpec([sys.executable, "-m", "server.storage", "--picker-helper", initial_path, title],
+        result = owner.run(ChildSpec([sys.executable, "-B", "-m", "server.storage", "--picker-helper", initial_path, title],
                                      root, dict(os.environ), stdout="capture", stderr="capture"),
                            timeout=300, cancel_event=cancel_event)
         if result.returncode or result.stdout is None or len(result.stdout) > 65536:

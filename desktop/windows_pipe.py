@@ -198,10 +198,11 @@ def _client_identity(pipe):
             os._exit(70)  # Do not continue execution under a client's token.
 
 
-def _security(sid: str, *, directory: bool = False):
+def _security(sid: str, *, directory: bool = False, owner: str | None = None):
     descriptor = _PTR()
     ace = f"A;OICI;FA;;;{sid}" if directory else f"A;;FA;;;{sid}"
-    _check(_ConvertDescriptor(f"D:P({ace})", 1, ctypes.byref(descriptor), None), "security descriptor")
+    prefix = f"O:{owner}" if owner else ""
+    _check(_ConvertDescriptor(f"{prefix}D:P({ace})", 1, ctypes.byref(descriptor), None), "security descriptor")
     return descriptor
 
 
@@ -490,8 +491,8 @@ def _repair_runtime(directory: Path, dir_descriptor, file_descriptor) -> Path:
 def repair_runtime(directory: Path) -> None:
     """Migrate owned legacy runtime DACLs to the stable user before opening locks."""
     user = _own_identity()[0]
-    dir_descriptor = _security(user, directory=True)
-    file_descriptor = _security(user, directory=False)
+    dir_descriptor = _security(user, directory=True, owner=user)
+    file_descriptor = _security(user, directory=False, owner=user)
     try:
         _repair_runtime(directory, dir_descriptor, file_descriptor)
     finally:
@@ -504,7 +505,7 @@ def create_runtime_file(path: Path) -> None:
     if path.parent.name != "runtime":
         raise ValueError("runtime file must live inside the runtime directory")
     user = _own_identity()[0]
-    descriptor = _security(user, directory=False)
+    descriptor = _security(user, directory=False, owner=user)
     expected = _descriptor_text(descriptor)
     attrs = _SecurityAttributes(ctypes.sizeof(_SecurityAttributes), descriptor, False)
     try:
@@ -524,7 +525,7 @@ def _write_runtime_file(path: Path, payload: bytes) -> None:
     if path.parent.name != "runtime":
         raise ValueError("runtime file must live inside the runtime directory")
     user = _own_identity()[0]
-    descriptor = _security(user, directory=False)
+    descriptor = _security(user, directory=False, owner=user)
     expected = _descriptor_text(descriptor)
     attrs = _SecurityAttributes(ctypes.sizeof(_SecurityAttributes), descriptor, False)
     try:

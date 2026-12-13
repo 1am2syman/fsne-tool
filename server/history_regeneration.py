@@ -37,7 +37,7 @@ def regenerate(store, name: str, *, excel_sha256: str, parquet_sha256: str | Non
     file changed since, nothing is written.
     """
     if run_id:
-        store.get(run_id)  # Unknown runs fail before any path is built.
+        store.get(run_id, include_classification=False)  # Unknown runs fail before any path is built.
     root = store.path(run_id) / "history" if run_id else store.history_dir
     excel_path = _record_path(root, name)
     if excel_path.suffix.lower() not in EXCEL_SUFFIXES:

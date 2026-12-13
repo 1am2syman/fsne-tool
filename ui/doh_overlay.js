@@ -1,7 +1,7 @@
 /* Source-backed DOH explanation; never infer seasonal decisions from chart shape. */
 (() => {
 const ctx=window.__FSNE_UI__;
-if(!ctx||!ctx.HAS_REPORT)return;
+if(!ctx||!ctx.HAS_REPORT||ctx.STATUS?._pending_upgrade)return;
 const {$,$$,esc,f,sum,SERIES}=ctx;
 const dohTraceKey=(t,p)=>JSON.stringify([t,String(p)]);
 let _dohAuditRef=null,_dohAuditTraces=null;

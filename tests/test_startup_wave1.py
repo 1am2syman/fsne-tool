@@ -153,18 +153,26 @@ class Wave1StartupTests(unittest.TestCase):
             conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=10)
             self.addCleanup(conn.close)
 
-            # First GET /: populates wire/ and serves thin live HTML shell.
+            # First GET /: returns thin shell immediately without blocking on wire/ build.
             conn.request("GET", f"/?run={run_id}")
             resp = conn.getresponse()
             html = resp.read().decode("utf-8")
             self.assertEqual(resp.status, 200)
             self.assertIsNone(resp.getheader("Content-Encoding"))
             self.assertIn("const WIRE_SLICES = true;", html)
+            self.assertIn('"_pending_upgrade":true', html)
             self.assertIn('href="assets/ui/app.css"', html)
             for filename in UI_SCRIPTS.values():
                 self.assertIn(f'src="assets/ui/{filename}"', html)
             self.assertIn('"href":"api/samples/config"', html)
             self.assertNotIn("data:application/vnd.openxmlformats", html)
+
+            # Overview endpoint awaits isolated wire preparation and populates wire/.
+            conn.request("GET", f"/api/runs/{run_id}/data/overview")
+            ov_resp = conn.getresponse()
+            self.assertEqual(ov_resp.status, 200)
+            ov_payload = json.loads(ov_resp.read().decode("utf-8"))
+            self.assertEqual(ov_payload["MEASURES"], payload["MEASURES"])
 
             wire_dir = cache_dir_for(run_dir / "wire")
             self.assertEqual(wire_dir, run_dir / "wire" / "base")
@@ -242,8 +250,17 @@ class Wave1StartupTests(unittest.TestCase):
             resp3 = conn.getresponse()
             html3 = resp3.read().decode("utf-8")
             self.assertEqual(resp3.status, 200)
-            self.assertIn('"updated":123', html3)
+            self.assertIn('"_pending_upgrade":true', html3)
+            conn.request("GET", f"/api/runs/{run_id}/data/overview")
+            ov2 = conn.getresponse()
+            self.assertEqual(ov2.status, 200)
+            self.assertEqual(json.loads(ov2.read().decode("utf-8"))["MEASURES"], {"updated": 123})
             self.assertTrue(is_valid(wire_dir, data_path))
+            conn.request("GET", f"/?run={run_id}")
+            resp4 = conn.getresponse()
+            html4 = resp4.read().decode("utf-8")
+            self.assertEqual(resp4.status, 200)
+            self.assertIn('"updated":123', html4)
 
     def test_loopback_skips_gzip_while_proxied_requests_compress(self):
         with tempfile.TemporaryDirectory(prefix="fsne-w1-gzip-") as temp:

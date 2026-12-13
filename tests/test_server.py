@@ -463,6 +463,9 @@ class ServerTests(unittest.TestCase):
         self.assertEqual((folder / "meta.json").read_bytes(), before)
 
     def test_cancelled_lazy_page_upgrade_preserves_frozen_data(self):
+        from desktop.contracts import ChildResult
+        from server.app import WirePreparer
+
         run = self.store.create("Upgrade cancellation")
         folder = self.store.path(run["id"])
         (folder / "history").mkdir()
@@ -476,15 +479,14 @@ class ServerTests(unittest.TestCase):
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
 
-        def cancel_upgrade(history):
+        def cancel_upgrade(self_prep, spec_path, cancel_event):
             self.store.lifecycle.request_stop(confirm_active=True)
-            return {"cols": []}
+            return ChildResult(returncode=1, stdout=b"", stderr=b"cancelled")
 
-        with (patch("server.app.read_raw_reports", return_value=[pl.DataFrame()]),
-              patch("server.app.not_actionables_payload", side_effect=cancel_upgrade)):
+        with patch.object(WirePreparer, "_run_worker", cancel_upgrade):
             conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
             try:
-                conn.request("GET", f'/fsne/?run={run["id"]}')
+                conn.request("GET", f'/fsne/api/runs/{run["id"]}/data/overview')
                 response = conn.getresponse()
                 self.assertEqual(response.status, 503)
                 response.read()
@@ -492,6 +494,7 @@ class ServerTests(unittest.TestCase):
                 conn.close()
         self.assertEqual(payload.read_bytes(), original)
         self.assertFalse((folder / "data.json.tmp").exists())
+        self.assertEqual(list((folder / "wire").glob(".wire-stage-*")), [])
 
     def test_staged_upload_rejects_changed_run_without_holding_store_lock(self):
         run = self.store.create("Staged")

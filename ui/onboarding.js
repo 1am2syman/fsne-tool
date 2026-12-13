@@ -393,7 +393,8 @@
         c.conflicts ? `<b class="run-warn">${esc(plural(c.conflicts, 'conflict'))}</b>` : '0 conflicts',
       ];
       statuses = `<dd>${f(c.classified)} classified<span>${parts.join(' · ')}</span></dd>`;
-    } else if (checks) statuses = `<dd>${f(checks.batches_matched - checks.blank_statuses)} filled<span>${f(checks.blank_statuses)} blank · ${f(checks.unrecognised_statuses)} unrecognised</span></dd>`;
+    } else if (r.classification_pending) statuses = '<dd>Checking statuses…<span>Updating snapshot classification</span></dd>';
+    else if (checks) statuses = `<dd>${f(checks.batches_matched - checks.blank_statuses)} filled<span>${f(checks.blank_statuses)} blank · ${f(checks.unrecognised_statuses)} unrecognised</span></dd>`;
     else if (s.mitigation_calculated_batches != null) statuses = `<dd>${f(s.mitigation_calculated_batches)} calculated<span>${f(s.mitigation_unclassified_batches)} unclassified</span></dd>`;
     else if (s.mitigation_carried_batches != null) statuses = `<dd>${f(s.mitigation_carried_batches)} carried<span>${f(s.mitigation_unlabelled_batches)} new, unlabelled</span></dd>`;
     let gaps = null;
@@ -815,8 +816,16 @@
     if (reloadingReport) return;
     runs = await api('runs'); drawRuns();
     const current = runs.find(r => r.id === loadedRun?.id);
-    const version = r => JSON.stringify([r?.plan_state, r?.accepted_revision, r?.plan_upload?.revision, r?.classification?.conflicts, r?.out_of_date, r?.settlement?.commit, r?.reopened]);
-    if (current && version(current) !== version(loadedRun)) {reloadReport(); return;}
+    const coreVersion = r => JSON.stringify([r?.plan_state, r?.accepted_revision, r?.plan_upload?.revision, r?.out_of_date, r?.settlement?.commit, r?.reopened]);
+    if (current && loadedRun) {
+      if (coreVersion(current) !== coreVersion(loadedRun)) {reloadReport(); return;}
+      if (loadedRun.classification_pending && !current.classification_pending) {
+        loadedRun = current;
+      } else if (!loadedRun.classification_pending && !current.classification_pending
+          && current.classification?.conflicts !== loadedRun.classification?.conflicts) {
+        reloadReport(); return;
+      }
+    }
     const run = runs.find(r => r.id === trackedRun);
     if (run && !busy && !draft && ['ok', 'bad', 'cancelled'].includes(run.status)) {
       $('#appNotice').textContent = run.id + (run.status === 'ok' ? ' completed. Open results in Runs.' : run.status === 'bad' ? ' failed. See Runs for details.' : ' was cancelled.');
@@ -824,6 +833,7 @@
   }
   let pollTimer = 0;
   function pollDelay() {
+    if (runs.some(r => r.classification_pending)) return 1200;
     if (runs.some(r => r.status === 'running' || r.status === 'queued')) return 2500;
     return $('#v-onboarding').classList.contains('on') ? 5000 : 15000;
   }
@@ -879,14 +889,14 @@
       loadedRun = context.run;
       $('#storageNavDot')?.classList.toggle('on', Boolean(context.custom_storage));
       $('#reportIdentity').textContent = loadedRun ? loadedRun.id + ' · ' + loadedRun.label : HAS_REPORT ? 'Sample' : 'No report yet';
-      $('#repRun').textContent = HAS_REPORT ? STATUS.labels.at(-1) + ' snapshot' : '';
+      $('#repRun').textContent = HAS_REPORT && STATUS.labels?.length ? STATUS.labels.at(-1) + ' snapshot' : (STATUS?._pending_upgrade ? 'Preparing report…' : '');
       $('.who b').textContent = context.user || 'local';
       online = true;
       $('#appNotice').textContent = loadedRun ? 'Upload your files to calculate a new run.' : HAS_REPORT ? 'Reports currently show the bundled sample. Upload your files to calculate a new run.' : 'No report yet. Upload three source files; secondary sales detects the next FSNE month.';
       await refresh();
       showDraft(runs.find(r => r.status === 'draft' && !r.archived) || null);
       if (draft) $('#appNotice').textContent = 'Draft ' + draft.id + ' resumed. Continue uploading files or start the run.';
-      if (location.hash === '#results' && loadedRun) $('.item[data-r="overview"]').click();
+      if (location.hash === '#results' && loadedRun && !$('#v-reports').classList.contains('on')) $('.item[data-r="overview"]').click();
       if (!reloadingReport && !document.hidden) pollTimer = setTimeout(poll, pollDelay());
     } catch {
       online = false;

@@ -11,6 +11,7 @@ queue.
 from __future__ import annotations
 
 import json
+import os
 import socket
 import threading
 from contextlib import suppress
@@ -144,6 +145,7 @@ class BootState:
                 "progress": self._progress,
                 "error": self._error,
                 "seq": self._seq,
+                "pid": os.getpid(),
             }
 
 
@@ -292,3 +294,9 @@ class UnifiedServer(ThreadingHTTPServer):
         for connection in connections:
             with suppress(OSError):
                 connection.shutdown(socket.SHUT_RDWR)
+
+    def server_close(self) -> None:
+        preparer = getattr(self.RequestHandlerClass, "_wire_preparer", None)
+        if preparer is not None:
+            preparer.close()
+        super().server_close()

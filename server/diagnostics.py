@@ -63,7 +63,7 @@ def now():
 
 class _LogFormatter(logging.Formatter):
     def format(self, record):
-        return json.dumps(redact({"time": now(), "level": record.levelname,
+        return json.dumps(redact({"time": now(), "pid": os.getpid(), "level": record.levelname,
                                   "logger": record.name, "thread": record.threadName,
                                   "message": super().format(record)}), ensure_ascii=True)
 

@@ -13,9 +13,9 @@ use crate::config::{
     Action, CliOptions, APP_PATH, DEFAULT_HOST, DEFAULT_PORT,
 };
 use crate::protocol::{
-    classify_backend_exit, get_app_status, get_boot_status, parse_startup_failure_line,
-    wait_boot_change, BackendExitKind,
+    classify_backend_exit, get_app_status, get_boot_status, wait_boot_change, BackendExitKind,
 };
+use crate::shell_state::{extract_backend_failure_detail, format_backend_crash};
 use crate::win_util::{append_log, wide, OwnedHandle};
 use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
@@ -29,7 +29,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, WAIT_OBJECT_0, WPARAM};
+use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM};
 use windows::Win32::System::Threading::{
     CreateEventW, GetExitCodeProcess, OpenProcess, WaitForSingleObject,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
@@ -39,6 +39,8 @@ use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const STILL_ACTIVE: u32 = 259;
 const FALLBACK_MAX_HTTP_MISSES: u32 = 30;
+const BOOT_READY_TIMEOUT_SECS: u64 = 300;
+const BOOT_PHASE_MAX_HTTP_MISSES: u32 = 20;
 pub const WM_APP_BACKEND_EVENT: u32 = WM_APP + 10;
 
 #[derive(Debug, Clone)]
@@ -298,7 +300,7 @@ pub fn ensure_shortcuts_background(paths: &RuntimePaths) {
     });
 }
 
-fn spawn_backend(paths: &RuntimePaths) -> Result<Child, String> {
+fn spawn_backend(paths: &RuntimePaths) -> Result<(Child, u64), String> {
     if !paths.fsne_backend_exe.is_file() {
         return Err(format!(
             "Bundled FSNE backend runtime is missing: {}",
@@ -309,6 +311,7 @@ fn spawn_backend(paths: &RuntimePaths) -> Result<Child, String> {
         fs::create_dir_all(parent)
             .map_err(|err| format!("Cannot create log folder {}: {err}", parent.display()))?;
     }
+    let log_offset = fs::metadata(&paths.backend_log).map(|m| m.len()).unwrap_or(0);
     let stdout_file = OpenOptions::new()
         .create(true)
         .append(true)
@@ -320,6 +323,8 @@ fn spawn_backend(paths: &RuntimePaths) -> Result<Child, String> {
 
     let mut cmd = Command::new(&paths.fsne_backend_exe);
     cmd.arg("-B")
+        .arg("-X")
+        .arg("faulthandler")
         .arg(paths.checkout.join("start.py"))
         .arg("--desktop");
     if paths.custom_state_or_port {
@@ -334,8 +339,10 @@ fn spawn_backend(paths: &RuntimePaths) -> Result<Child, String> {
         .stderr(Stdio::from(stderr_file))
         .creation_flags(CREATE_NO_WINDOW);
 
-    cmd.spawn()
-        .map_err(|err| format!("Cannot start FSNE backend: {err}"))
+    let child = cmd
+        .spawn()
+        .map_err(|err| format!("Cannot start FSNE backend: {err}"))?;
+    Ok((child, log_offset))
 }
 
 fn open_named_event(name: &str) -> Option<OwnedHandle> {
@@ -344,25 +351,15 @@ fn open_named_event(name: &str) -> Option<OwnedHandle> {
     OwnedHandle::new(raw)
 }
 
-fn read_last_failure_line(log_path: &Path) -> Option<String> {
+fn read_launch_failure_detail(log_path: &Path, start_offset: u64) -> Option<String> {
     let mut file = File::open(log_path).ok()?;
     let size = file.metadata().ok()?.len();
-    let start = size.saturating_sub(65536);
-    file.seek(SeekFrom::Start(start)).ok()?;
+    let effective_start = if start_offset <= size { start_offset } else { 0 };
+    let tail_start = size.saturating_sub(65536).max(effective_start);
+    file.seek(SeekFrom::Start(tail_start)).ok()?;
     let mut buf = Vec::new();
     file.read_to_end(&mut buf).ok()?;
-    let text = String::from_utf8_lossy(&buf);
-    for raw in text.lines().rev() {
-        let line = raw.trim();
-        if line.is_empty() {
-            continue;
-        }
-        if let Some((_code, message)) = parse_startup_failure_line(line) {
-            return Some(message);
-        }
-        return Some(line.chars().take(240).collect());
-    }
-    None
+    extract_backend_failure_detail(&buf)
 }
 
 fn run_monitor(
@@ -373,6 +370,11 @@ fn run_monitor(
 ) {
     let url = paths.app_url();
     let mut child: Option<Child> = None;
+    // When attaching to an existing backend, retain a small tail window so a crash logged
+    // milliseconds before attach is still visible in failure details.
+    let mut log_offset = fs::metadata(&paths.backend_log)
+        .map(|m| m.len().saturating_sub(4096))
+        .unwrap_or(0);
 
     // 1. Check whether the backend is already ready or booting.
     if let Some(app) = get_app_status(paths.port, APP_PATH) {
@@ -385,7 +387,7 @@ fn run_monitor(
                     instance_nonce: app.instance,
                 },
             );
-            watch_until_backend_exits(&paths, hwnd_raw, &queue, &stop, None, app.pid);
+            watch_until_backend_exits(&paths, hwnd_raw, &queue, &stop, None, app.pid, log_offset);
             return;
         }
     }
@@ -394,8 +396,9 @@ fn run_monitor(
     if !already_booting {
         queue.push_and_notify(hwnd_raw, BackendEvent::Progress("Starting FSNE backend...".to_string()));
         match spawn_backend(&paths) {
-            Ok(proc) => {
+            Ok((proc, offset)) => {
                 append_log(&paths.shell_log, &format!("Spawned backend PID={}", proc.id()));
+                log_offset = offset;
                 child = Some(proc);
             }
             Err(err) => {
@@ -409,9 +412,13 @@ fn run_monitor(
     // 2. Wait for the HTTP listener to bind (using the Win32 boot event for instant wakeup).
     let boot_event = open_named_event(&boot_event_name(&paths.install_id));
     let boot_deadline = Instant::now() + Duration::from_secs(60);
+    let mut boot_pid: Option<u32> = None;
 
     while !stop.load(Ordering::SeqCst) {
         if let Some(boot) = get_boot_status(paths.port, APP_PATH) {
+            if boot.pid.is_some() {
+                boot_pid = boot.pid;
+            }
             queue.push_and_notify(hwnd_raw, BackendEvent::BootListening(url.clone()));
             if let Some(err) = boot.error {
                 queue.push_and_notify(hwnd_raw, BackendEvent::StartupFailed(err));
@@ -425,17 +432,21 @@ fn run_monitor(
 
         if let Some(ref mut proc) = child {
             if let Ok(Some(status)) = proc.try_wait() {
-                let code = status.code().unwrap_or(1);
+                let pid = Some(proc.id());
+                let code = status.code().unwrap_or(1) as u32;
                 if code == 75 {
                     // Another backend instance won the startup race; attach to it.
                     append_log(&paths.shell_log, "Backend exited 75 (reusing existing instance).");
+                    log_offset = fs::metadata(&paths.backend_log)
+                        .map(|m| m.len().saturating_sub(4096))
+                        .unwrap_or(0);
                     child = None;
                     continue;
                 }
-                let detail = read_last_failure_line(&paths.backend_log)
-                    .unwrap_or_else(|| format!("FSNE backend exited with code {code}."));
-                append_log(&paths.shell_log, &format!("Backend exited early ({code}): {detail}"));
-                queue.push_and_notify(hwnd_raw, BackendEvent::StartupFailed(detail));
+                let detail = read_launch_failure_detail(&paths.backend_log, log_offset);
+                let (log_line, ui_msg) = format_backend_crash(pid, code, detail.as_deref());
+                append_log(&paths.shell_log, &log_line);
+                queue.push_and_notify(hwnd_raw, BackendEvent::StartupFailed(ui_msg));
                 return;
             }
         }
@@ -453,7 +464,12 @@ fn run_monitor(
         if let Some(ref ev) = boot_event {
             let res = unsafe { WaitForSingleObject(ev.raw(), 50) };
             if res == WAIT_OBJECT_0 {
+                // Guard against a stale manual-reset event left signaled after a previous crash.
+                thread::sleep(Duration::from_millis(25));
                 continue;
+            }
+            if res != WAIT_TIMEOUT {
+                thread::sleep(Duration::from_millis(50));
             }
         } else {
             thread::sleep(Duration::from_millis(50));
@@ -462,10 +478,30 @@ fn run_monitor(
 
     // 3. Track boot progress until /api/app reports state == "ready".
     let ready_event = open_named_event(&ready_event_name(&paths.install_id));
+    let ready_deadline = Instant::now() + Duration::from_secs(BOOT_READY_TIMEOUT_SECS);
     let mut seq: Option<i64> = None;
+    let mut attached_handle: Option<OwnedHandle> = if child.is_none() {
+        boot_pid.and_then(open_process_for_watch)
+    } else {
+        None
+    };
+    let mut consecutive_misses: u32 = 0;
 
     while !stop.load(Ordering::SeqCst) {
+        if Instant::now() >= ready_deadline {
+            append_log(&paths.shell_log, "Backend timed out waiting for ready state.");
+            queue.push_and_notify(
+                hwnd_raw,
+                BackendEvent::StartupFailed(
+                    "FSNE backend timed out while starting. Click Retry to restart, or open logs for details."
+                        .to_string(),
+                ),
+            );
+            return;
+        }
+
         if let Some(app) = get_app_status(paths.port, APP_PATH) {
+            consecutive_misses = 0;
             if app.app == "fsne" && app.state == "ready" {
                 append_log(&paths.shell_log, "FSNE backend reached ready state.");
                 queue.push_and_notify(
@@ -474,7 +510,7 @@ fn run_monitor(
                         instance_nonce: app.instance,
                     },
                 );
-                watch_until_backend_exits(&paths, hwnd_raw, &queue, &stop, child, app.pid);
+                watch_until_backend_exits(&paths, hwnd_raw, &queue, &stop, child, app.pid, log_offset);
                 return;
             }
             if app.state == "stopping" || app.state == "stopped" {
@@ -484,10 +520,28 @@ fn run_monitor(
                 );
                 return;
             }
+            if app.state == "failed" {
+                let detail = read_launch_failure_detail(&paths.backend_log, log_offset);
+                let msg = match detail {
+                    Some(d) => format!("FSNE backend failed to start: {d}"),
+                    None => "FSNE backend failed to start. Click Retry to restart, or open logs for details."
+                        .to_string(),
+                };
+                append_log(&paths.shell_log, &msg);
+                queue.push_and_notify(hwnd_raw, BackendEvent::StartupFailed(msg));
+                return;
+            }
         }
 
         if let Some(snap) = wait_boot_change(paths.port, APP_PATH, seq, 2.0) {
+            consecutive_misses = 0;
             seq = snap.seq;
+            if boot_pid.is_none() && snap.pid.is_some() {
+                boot_pid = snap.pid;
+                if child.is_none() && attached_handle.is_none() {
+                    attached_handle = boot_pid.and_then(open_process_for_watch);
+                }
+            }
             if let Some(err) = snap.error {
                 queue.push_and_notify(hwnd_raw, BackendEvent::StartupFailed(err));
                 return;
@@ -496,24 +550,74 @@ fn run_monitor(
                 queue.push_and_notify(hwnd_raw, BackendEvent::Progress(snap.progress));
             }
             if snap.ready {
+                // Boot HTTP reported ready, but /api/app was not ready yet; pace retries so
+                // a slow handover or misbehaving server cannot busy-spin loopback TCP.
+                thread::sleep(Duration::from_millis(50));
                 continue;
             }
         } else {
+            consecutive_misses += 1;
             if let Some(ref mut proc) = child {
                 if let Ok(Some(status)) = proc.try_wait() {
-                    let code = status.code().unwrap_or(1);
+                    let pid = Some(proc.id());
+                    let code = status.code().unwrap_or(1) as u32;
                     if code == 75 {
+                        log_offset = fs::metadata(&paths.backend_log)
+                            .map(|m| m.len().saturating_sub(4096))
+                            .unwrap_or(0);
                         child = None;
+                        consecutive_misses = 0;
                         continue;
                     }
-                    let detail = read_last_failure_line(&paths.backend_log)
-                        .unwrap_or_else(|| format!("FSNE backend exited with code {code}."));
-                    queue.push_and_notify(hwnd_raw, BackendEvent::StartupFailed(detail));
+                    let detail = read_launch_failure_detail(&paths.backend_log, log_offset);
+                    let (log_line, ui_msg) = format_backend_crash(pid, code, detail.as_deref());
+                    append_log(&paths.shell_log, &log_line);
+                    queue.push_and_notify(hwnd_raw, BackendEvent::StartupFailed(ui_msg));
                     return;
                 }
+            } else if let Some(ref handle) = attached_handle {
+                let wait = unsafe { WaitForSingleObject(handle.raw(), 0) };
+                if wait == WAIT_OBJECT_0 {
+                    let mut raw_code: u32 = 1;
+                    let exit_code = if unsafe { GetExitCodeProcess(handle.raw(), &mut raw_code) }.is_ok()
+                        && raw_code != STILL_ACTIVE
+                    {
+                        Some(raw_code)
+                    } else {
+                        None
+                    };
+                    emit_observed_backend_exit(&paths, hwnd_raw, &queue, boot_pid, exit_code, log_offset);
+                    return;
+                } else if wait != WAIT_TIMEOUT {
+                    attached_handle = None;
+                }
             }
+
+            if consecutive_misses >= BOOT_PHASE_MAX_HTTP_MISSES {
+                let detail = read_launch_failure_detail(&paths.backend_log, log_offset);
+                let (log_line, ui_msg) = match detail {
+                    Some(msg) => (
+                        format!("Backend stopped responding during startup: {msg}"),
+                        format!("FSNE backend stopped unexpectedly during startup: {msg}"),
+                    ),
+                    None => (
+                        "Backend stopped responding during startup.".to_string(),
+                        "FSNE backend stopped unexpectedly during startup. Click Retry to restart, or open logs for details."
+                            .to_string(),
+                    ),
+                };
+                append_log(&paths.shell_log, &log_line);
+                queue.push_and_notify(hwnd_raw, BackendEvent::StartupFailed(ui_msg));
+                return;
+            }
+
             if let Some(ref ev) = ready_event {
-                let _ = unsafe { WaitForSingleObject(ev.raw(), 150) };
+                let res = unsafe { WaitForSingleObject(ev.raw(), 150) };
+                // Both /api/app and /__boot/wait just failed; if ready_event is stale-signaled
+                // from an earlier crashed run (0ms return), still pace misses over ~3 seconds.
+                if res != WAIT_TIMEOUT {
+                    thread::sleep(Duration::from_millis(150));
+                }
             } else {
                 thread::sleep(Duration::from_millis(150));
             }
@@ -534,7 +638,9 @@ fn emit_observed_backend_exit(
     paths: &RuntimePaths,
     hwnd_raw: isize,
     queue: &Arc<EventQueue>,
+    pid: Option<u32>,
     exit_code: Option<u32>,
+    log_offset: u64,
 ) {
     match classify_backend_exit(exit_code) {
         BackendExitKind::Clean => {
@@ -542,25 +648,25 @@ fn emit_observed_backend_exit(
             queue.push_and_notify(hwnd_raw, BackendEvent::BackendExited);
         }
         BackendExitKind::Crashed(code) => {
-            let detail = read_last_failure_line(&paths.backend_log).unwrap_or_else(|| {
-                format!("FSNE backend stopped unexpectedly (exit code {code}). Click Retry to restart.")
-            });
-            append_log(
-                &paths.shell_log,
-                &format!("Backend exited unexpectedly (code={code}): {detail}"),
-            );
-            queue.push_and_notify(hwnd_raw, BackendEvent::StartupFailed(detail));
+            let detail = read_launch_failure_detail(&paths.backend_log, log_offset);
+            let (log_line, ui_msg) = format_backend_crash(pid, code, detail.as_deref());
+            append_log(&paths.shell_log, &log_line);
+            queue.push_and_notify(hwnd_raw, BackendEvent::StartupFailed(ui_msg));
         }
     }
 }
 
+/// Returns `true` when exit or stop was observed cleanly; `false` on unexpected wait failure
+/// (e.g. `WAIT_FAILED`) so the caller can fall back to HTTP liveness checks without busy-spinning.
 fn wait_on_owned_process_handle(
     paths: &RuntimePaths,
     hwnd_raw: isize,
     queue: &Arc<EventQueue>,
     stop: &Arc<AtomicBool>,
     handle: OwnedHandle,
-) {
+    pid: Option<u32>,
+    log_offset: u64,
+) -> bool {
     while !stop.load(Ordering::SeqCst) {
         let wait = unsafe { WaitForSingleObject(handle.raw(), 250) };
         if wait == WAIT_OBJECT_0 {
@@ -572,10 +678,21 @@ fn wait_on_owned_process_handle(
             } else {
                 None
             };
-            emit_observed_backend_exit(paths, hwnd_raw, queue, exit_code);
-            return;
+            emit_observed_backend_exit(paths, hwnd_raw, queue, pid, exit_code, log_offset);
+            return true;
+        }
+        if wait != WAIT_TIMEOUT {
+            append_log(
+                &paths.shell_log,
+                &format!(
+                    "Warning: WaitForSingleObject on backend handle returned 0x{:08X}; falling back to HTTP liveness poll.",
+                    wait.0
+                ),
+            );
+            return false;
         }
     }
+    true
 }
 
 /// Observe backend process liveness via its OS process handle so heavy Python work (e.g.
@@ -587,10 +704,13 @@ fn watch_until_backend_exits(
     stop: &Arc<AtomicBool>,
     mut child: Option<Child>,
     observed_pid: Option<u32>,
+    log_offset: u64,
 ) {
     // 1. Primary path: we spawned the backend directly and own its Child process handle.
     if let Some(ref mut proc) = child {
+        let pid = Some(proc.id());
         let raw_handle = HANDLE(proc.as_raw_handle());
+        let mut handle_failed = false;
         while !stop.load(Ordering::SeqCst) {
             let wait = unsafe { WaitForSingleObject(raw_handle, 250) };
             if wait == WAIT_OBJECT_0 {
@@ -600,22 +720,37 @@ fn watch_until_backend_exits(
                     .flatten()
                     .and_then(|s| s.code())
                     .map(|c| c as u32);
-                emit_observed_backend_exit(paths, hwnd_raw, queue, exit_code);
+                emit_observed_backend_exit(paths, hwnd_raw, queue, pid, exit_code, log_offset);
                 return;
             }
+            if wait != WAIT_TIMEOUT {
+                append_log(
+                    &paths.shell_log,
+                    &format!(
+                        "Warning: WaitForSingleObject on child handle returned 0x{:08X}; falling back to HTTP liveness poll.",
+                        wait.0
+                    ),
+                );
+                handle_failed = true;
+                break;
+            }
         }
-        return;
+        if !handle_failed {
+            return;
+        }
     }
 
     // 2. Reused backend path: wait on an OS handle opened by the reported backend PID.
     if let Some(handle) = observed_pid.and_then(open_process_for_watch) {
-        wait_on_owned_process_handle(paths, hwnd_raw, queue, stop, handle);
-        return;
+        if wait_on_owned_process_handle(paths, hwnd_raw, queue, stop, handle, observed_pid, log_offset) {
+            return;
+        }
     }
 
-    // 3. Defensive fallback (e.g. older backend without `pid` in /api/app):
-    // tolerate transient stalls and immediately upgrade to an OS handle once `pid` appears.
+    // 3. Defensive fallback (e.g. older backend without `pid` in /api/app or handle wait error):
+    // tolerate transient stalls and upgrade to an OS handle once a valid `pid` appears.
     let mut consecutive_misses = 0u32;
+    let mut failed_handle_pid: Option<u32> = observed_pid;
     while !stop.load(Ordering::SeqCst) {
         thread::sleep(Duration::from_millis(1000));
         if stop.load(Ordering::SeqCst) {
@@ -623,14 +758,18 @@ fn watch_until_backend_exits(
         }
         match get_app_status(paths.port, APP_PATH) {
             Some(app) if app.app == "fsne" && app.state == "stopped" => {
-                emit_observed_backend_exit(paths, hwnd_raw, queue, Some(0));
+                emit_observed_backend_exit(paths, hwnd_raw, queue, app.pid, Some(0), log_offset);
                 return;
             }
             Some(app) if app.app == "fsne" => {
                 consecutive_misses = 0;
-                if let Some(handle) = app.pid.and_then(open_process_for_watch) {
-                    wait_on_owned_process_handle(paths, hwnd_raw, queue, stop, handle);
-                    return;
+                if app.pid.is_some() && app.pid != failed_handle_pid {
+                    if let Some(handle) = app.pid.and_then(open_process_for_watch) {
+                        if wait_on_owned_process_handle(paths, hwnd_raw, queue, stop, handle, app.pid, log_offset) {
+                            return;
+                        }
+                        failed_handle_pid = app.pid;
+                    }
                 }
             }
             _ => {

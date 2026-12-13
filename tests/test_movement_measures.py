@@ -231,15 +231,25 @@ def test_old_valid_wire_upgrades_private_snapshots_once(tmp_path, missing):
     old = json.loads(manifest.read_text())
     old['version'] = 2
     manifest.write_text(json.dumps(old))
-    with running_server(store) as port, patch('server.app.read_raw_reports', wraps=read_raw_reports) as read:
-        connection = http.client.HTTPConnection('127.0.0.1', port)
-        for _ in range(2):
-            connection.request('GET', '/?run=' + run['id'])
-            response = connection.getresponse()
-            response.read()
-            assert response.status == 200
-        connection.close()
-        assert read.call_count == 1
+    from server.app import WirePreparer
+
+    with running_server(store) as port, patch.object(
+        WirePreparer, '_run_worker', autospec=True, wraps=WirePreparer._run_worker,
+    ) as worker:
+        connection = http.client.HTTPConnection('127.0.0.1', port, timeout=30)
+        try:
+            for _ in range(2):
+                connection.request('GET', '/?run=' + run['id'])
+                response = connection.getresponse()
+                response.read()
+                assert response.status == 200
+                connection.request('GET', f'/api/runs/{run["id"]}/data/overview')
+                ov = connection.getresponse()
+                ov.read()
+                assert ov.status == 200
+        finally:
+            connection.close()
+        assert worker.call_count == 1
     upgraded = json.loads(path.read_text())
     assert upgraded['SERIES']['measure_version'] == 5
     assert upgraded['SERIES']['categories'] == CATEGORIES

@@ -327,18 +327,32 @@ def test_completed_run_lazy_upgrade_only_writes_payload(tmp_path, facts, missing
     report = output / 'inferred_report.parquet'
     current.write_parquet(report)
     frozen_bytes = report.read_bytes()
+    from server.app import WirePreparer
+
+    history_dir = folder / 'history'
+    history_dir.mkdir(exist_ok=True)
+    for idx, frame in enumerate(raw):
+        stem = 'snapshot' if idx == len(raw) - 1 else f'saved-{idx:04d}'
+        frame.write_parquet(history_dir / f'{stem}.parquet')
+        frame.write_excel(history_dir / f'{stem}.xlsx')
     (folder / 'data.json').write_text(json.dumps(older))
-    with patch('server.app.read_raw_reports', return_value=raw) as read_history, \
+    with patch.object(WirePreparer, '_run_worker', autospec=True, wraps=WirePreparer._run_worker) as worker, \
          patch('server.app.render', return_value='<html>saved</html>') as render, \
          running_server(store) as port:
         for _ in range(2):
-            connection = http.client.HTTPConnection('127.0.0.1', port)
-            connection.request('GET', '/?run=' + run['id'])
-            response = connection.getresponse()
-            assert response.status == 200, response.read()
-            response.read()
-            connection.close()
-        assert read_history.call_count == 1
+            connection = http.client.HTTPConnection('127.0.0.1', port, timeout=30)
+            try:
+                connection.request('GET', '/?run=' + run['id'])
+                response = connection.getresponse()
+                assert response.status == 200, response.read()
+                response.read()
+                connection.request('GET', f'/api/runs/{run["id"]}/data/overview')
+                ov = connection.getresponse()
+                assert ov.status == 200, ov.read()
+                ov.read()
+            finally:
+                connection.close()
+        assert worker.call_count == 1
         assert render.call_count == 2
     upgraded = json.loads((folder / 'data.json').read_text())
     assert upgraded == enrich_payload(payload, raw, current)

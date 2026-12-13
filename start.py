@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import secrets
 import shutil
 import sys
 import tempfile
@@ -51,7 +52,12 @@ def ensure_packages(
 
     print("Preparing dependencies with uv...", flush=True)
     packages_dir.parent.mkdir(parents=True, exist_ok=True)
-    staging = Path(tempfile.mkdtemp(prefix=".fsne-packages-new-", dir=packages_dir.parent))
+    # Use mkdir rather than tempfile.mkdtemp for the published .fsne-packages directory:
+    # Python 3.12+ mkdtemp enforces a 0o700 ACL on Windows, which strips inherited user
+    # permissions if provisioning ever runs elevated (e.g. admin update.bat) and locks
+    # normal desktop sessions out of reading .fsne-packages/.deps-stamp.
+    staging = packages_dir.parent / f".fsne-packages-new-{secrets.token_hex(6)}"
+    staging.mkdir(exist_ok=False)
     req_dir = Path(tempfile.mkdtemp(prefix=".fsne-req-", dir=packages_dir.parent))
     backup: Path | None = None
     installed = False
@@ -103,8 +109,7 @@ def ensure_packages(
             raise InterruptedError("Dependency provisioning cancelled")
         (staging / STAMP_NAME).write_text(fingerprint + "\n", encoding="utf-8")
         if packages_dir.exists():
-            backup = Path(tempfile.mkdtemp(prefix=".fsne-packages-old-", dir=packages_dir.parent))
-            backup.rmdir()
+            backup = packages_dir.parent / f".fsne-packages-old-{secrets.token_hex(6)}"
             packages_dir.rename(backup)
         staging.rename(packages_dir)
         installed = True

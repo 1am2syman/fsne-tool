@@ -54,53 +54,53 @@ impl TrayIcon {
             let _ = Shell_NotifyIconW(NIM_MODIFY, &data);
         }
     }
+}
 
-    pub fn show_context_menu(&self, window_visible: bool) {
-        let menu = match unsafe { CreatePopupMenu() }
-            .ok()
-            .and_then(OwnedMenu::new)
-        {
-            Some(m) => m,
-            None => return,
-        };
+pub fn show_context_menu_for(hwnd: HWND, window_visible: bool) {
+    let menu = match unsafe { CreatePopupMenu() }
+        .ok()
+        .and_then(OwnedMenu::new)
+    {
+        Some(m) => m,
+        None => return,
+    };
 
-        let open_label = wide(if window_visible { "Show FSNE" } else { "Open FSNE" });
-        let fs_label = wide("Toggle Fullscreen (F11)");
-        let logs_label = wide("Open Logs Folder");
-        let quit_label = wide("Quit FSNE");
+    let open_label = wide(if window_visible { "Show FSNE" } else { "Open FSNE" });
+    let fs_label = wide("Toggle Fullscreen (F11)");
+    let logs_label = wide("Open Logs Folder");
+    let quit_label = wide("Quit FSNE");
 
-        unsafe {
-            let _ = AppendMenuW(menu.raw(), MF_STRING, CMD_TRAY_OPEN, PCWSTR(open_label.as_ptr()));
-            let _ = AppendMenuW(
-                menu.raw(),
-                MF_STRING,
-                CMD_TRAY_FULLSCREEN,
-                PCWSTR(fs_label.as_ptr()),
-            );
-            let _ = AppendMenuW(menu.raw(), MF_SEPARATOR, 0, PCWSTR::null());
-            let _ = AppendMenuW(
-                menu.raw(),
-                MF_STRING,
-                CMD_TRAY_OPEN_LOGS,
-                PCWSTR(logs_label.as_ptr()),
-            );
-            let _ = AppendMenuW(menu.raw(), MF_STRING, CMD_TRAY_QUIT, PCWSTR(quit_label.as_ptr()));
-            let _ = SetMenuDefaultItem(menu.raw(), CMD_TRAY_OPEN as u32, 0);
+    unsafe {
+        let _ = AppendMenuW(menu.raw(), MF_STRING, CMD_TRAY_OPEN, PCWSTR(open_label.as_ptr()));
+        let _ = AppendMenuW(
+            menu.raw(),
+            MF_STRING,
+            CMD_TRAY_FULLSCREEN,
+            PCWSTR(fs_label.as_ptr()),
+        );
+        let _ = AppendMenuW(menu.raw(), MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(
+            menu.raw(),
+            MF_STRING,
+            CMD_TRAY_OPEN_LOGS,
+            PCWSTR(logs_label.as_ptr()),
+        );
+        let _ = AppendMenuW(menu.raw(), MF_STRING, CMD_TRAY_QUIT, PCWSTR(quit_label.as_ptr()));
+        let _ = SetMenuDefaultItem(menu.raw(), CMD_TRAY_OPEN as u32, 0);
 
-            let mut pt = POINT::default();
-            let _ = GetCursorPos(&mut pt);
-            let _ = SetForegroundWindow(self.hwnd);
-            let _ = TrackPopupMenu(
-                menu.raw(),
-                TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RIGHTBUTTON,
-                pt.x,
-                pt.y,
-                Some(0),
-                self.hwnd,
-                None,
-            );
-            let _ = PostMessageW(Some(self.hwnd), WM_NULL, Default::default(), Default::default());
-        }
+        let mut pt = POINT::default();
+        let _ = GetCursorPos(&mut pt);
+        let _ = SetForegroundWindow(hwnd);
+        let _ = TrackPopupMenu(
+            menu.raw(),
+            TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RIGHTBUTTON,
+            pt.x,
+            pt.y,
+            Some(0),
+            hwnd,
+            None,
+        );
+        let _ = PostMessageW(Some(hwnd), WM_NULL, Default::default(), Default::default());
     }
 }
 

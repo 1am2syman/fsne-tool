@@ -32,13 +32,18 @@ import gzip
 import io
 import json
 import logging
+import os
 import re
 import select
+import shutil
 import socket
+import sys
+import tempfile
 import threading
 import time
 import zlib
 from contextlib import contextmanager, suppress
+from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import cast
@@ -47,13 +52,15 @@ from uuid import uuid4
 
 from desktop.contracts import ContractError
 from server.boot import BootState, parse_boot_wait
-from ui.render import extract_legacy, render, ui_asset
+from ui.render import render, ui_asset
 from ui.wire_cache import (
     VALID_SLICE_ENDPOINTS,
     cache_dir_for,
+    global_filters_hash,
     is_valid,
+    publish_wire_slices,
     read_overview,
-    write_wire_cache,
+    replace_file_with_retry,
 )
 
 from . import global_filters, storage
@@ -288,6 +295,617 @@ class _RequestReader(io.RawIOBase):
                 return self.connection.recv_into(buffer)
 
 
+def _file_fingerprint(path: Path) -> tuple[bool, int, int]:
+    try:
+        st = path.stat()
+        return (True, st.st_mtime_ns, st.st_size)
+    except OSError:
+        return (False, 0, 0)
+
+
+class _WirePrepError(Exception):
+    """User-facing failure from isolated wire-cache preparation."""
+
+
+@dataclass
+class _PrepJob:
+    key: tuple[str, str, str]
+    done: threading.Event = field(default_factory=threading.Event)
+    cancel_event: threading.Event = field(default_factory=threading.Event)
+    op: object = None
+    cache_dir: Path | None = None
+    error: BaseException | None = None
+    superseded: bool = False
+
+
+class WirePreparer:
+    """Coalesced, off-lock, subprocess-isolated wire-cache builder for runs and samples."""
+
+    def __init__(self, store: Store, diagnostics: Diagnostics) -> None:
+        self.store = store
+        self.diagnostics = diagnostics
+        self._lock = threading.Lock()
+        self._jobs: dict[tuple[str, str, str], _PrepJob] = {}
+        self._pending_classify: dict[str, set[str]] = {}
+        self._threads: set[threading.Thread] = set()
+        self._closed = False
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            jobs = list(self._jobs.values())
+            threads = list(self._threads)
+        for job in jobs:
+            job.cancel_event.set()
+            op = job.op
+            if op is not None:
+                op.cancel_event.set()  # type: ignore[attr-defined]
+        for thread in threads:
+            if thread is not threading.current_thread():
+                thread.join(timeout=10.0)
+
+    def _run_worker(self, spec_path: Path, cancel_event: threading.Event):
+        from desktop.contracts import ChildSpec
+
+        env = {
+            **os.environ,
+            "PYTHONWARNINGS": "ignore::FutureWarning",
+            "POLARS_MAX_THREADS": os.environ.get("POLARS_MAX_THREADS", "2"),
+        }
+        return self.store.child_owner.run(
+            ChildSpec(
+                [sys.executable, "-B", "-X", "faulthandler", "-m", "server.wire_worker", "--spec", str(spec_path)],
+                ROOT,
+                env,
+                stdout="capture",
+                stderr="capture",
+            ),
+            timeout=1800,
+            cancel_event=cancel_event,
+        )
+
+    def _wait_job(self, job: _PrepJob, cancel_event: threading.Event | None = None) -> None:
+        while not job.done.wait(0.2):
+            if self.store.lifecycle.cancel_event.is_set() or (cancel_event is not None and cancel_event.is_set()):
+                raise InterruptedError("Report preparation cancelled")
+        if job.error is not None:
+            raise job.error
+
+    def _spawn(self, key: tuple[str, str, str], name: str, runner) -> _PrepJob:
+        with self._lock:
+            if self._closed or self.store.lifecycle.cancel_event.is_set():
+                job = _PrepJob(key=key)
+                job.error = InterruptedError("Report preparation cancelled during shutdown")
+                job.done.set()
+                return job
+            existing = self._jobs.get(key)
+            if existing is not None and not existing.done.is_set():
+                return existing
+            job = _PrepJob(key=key)
+            self._jobs[key] = job
+
+            def target() -> None:
+                try:
+                    runner(job)
+                except BaseException as exc:  # noqa: BLE001 — forward exact failure to waiters
+                    job.error = exc
+                finally:
+                    job.done.set()
+                    with self._lock:
+                        if self._jobs.get(key) is job:
+                            del self._jobs[key]
+                        self._threads.discard(threading.current_thread())
+
+            thread = threading.Thread(target=target, name=name, daemon=True)
+            self._threads.add(thread)
+            thread.start()
+            return job
+
+    def _check_worker_result(self, result, result_path: Path, label: str, op) -> dict:
+        if op.cancel_event.is_set() or self.store.lifecycle.cancel_event.is_set():
+            raise InterruptedError("Report preparation cancelled during shutdown")
+        outcome: dict | None = None
+        if result_path.is_file():
+            with suppress(OSError, ValueError):
+                parsed = json.loads(result_path.read_text(encoding="utf-8"))
+                if isinstance(parsed, dict):
+                    outcome = parsed
+        if result.returncode == 0 and outcome and outcome.get("ok") is True:
+            return outcome
+        stderr_tail = (result.stderr or b"").decode("utf-8", errors="replace").strip()[-2000:]
+        stdout_tail = (result.stdout or b"").decode("utf-8", errors="replace").strip()[-1000:]
+        self.diagnostics.record(
+            "wire_upgrade_failed",
+            target=label,
+            returncode=result.returncode,
+            error_kind=outcome.get("error_kind") if outcome else "worker_exit",
+            error=outcome.get("error") if outcome else None,
+            stderr_tail=stderr_tail or None,
+        )
+        logging.getLogger(__name__).error(
+            "Wire preparation failed for %s (rc=%s): %s%s",
+            label,
+            result.returncode,
+            (outcome.get("error") if outcome else "worker exited unexpectedly"),
+            f"\n{stderr_tail}" if stderr_tail else (f"\n{stdout_tail}" if stdout_tail else ""),
+        )
+        if outcome and outcome.get("error_kind") == "run_error":
+            raise RunError(str(outcome.get("error") or "Could not read this run's dashboard data"))
+        if outcome and outcome.get("error_kind") == "missing":
+            return outcome
+        rc = result.returncode
+        if isinstance(rc, int) and (rc < 0 or rc >= 0x80000000):
+            code_text = f"0x{rc & 0xFFFFFFFF:08X}"
+        else:
+            code_text = str(rc)
+        raise _WirePrepError(f"Could not prepare updated report data (worker exited {code_text}). Retry to try again.")
+
+    def _prepare_run_worker(self, job: _PrepJob, run_id: str, rules: dict) -> None:
+        started = time.monotonic()
+        try:
+            with self.store.operation("wire_upgrade", run_id=run_id) as op:
+                with self._lock:
+                    job.op = op
+                    if job.cancel_event.is_set() or self._closed:
+                        op.cancel_event.set()
+                op.set_progress("preparing")
+                with self.store.lock:
+                    pinned_runs_dir = self.store.dir
+                    meta = self.store.get(run_id, include_classification=False)
+                    if meta["status"] != "ok":
+                        raise RunError("That run has no results")
+                    run = self.store.path(run_id)
+                    payload_path = run / "data.json"
+                    legacy_path = run / "index.html"
+                    base_wire = run / "wire"
+                    target_cache = cache_dir_for(base_wire, rules)
+                    if is_valid(target_cache, payload_path, rules):
+                        job.cache_dir = target_cache
+                        return
+                    if not payload_path.exists() and not legacy_path.exists():
+                        job.cache_dir = None
+                        return
+                    expected_revision = run_revision(meta)
+                    expected_fp = (_file_fingerprint(payload_path), _file_fingerprint(legacy_path))
+
+                self.diagnostics.record("wire_upgrade_start", run_id=run_id, rules_hash=global_filters_hash(rules))
+                base_wire.mkdir(parents=True, exist_ok=True)
+                stage_dir = Path(tempfile.mkdtemp(prefix=".wire-stage-", dir=base_wire))
+                try:
+                    stage_data_path = stage_dir / "data.json"
+                    stage_wire_dir = stage_dir / "wire"
+                    result_path = stage_dir / "result.json"
+                    spec_path = stage_dir / "spec.json"
+                    spec = {
+                        "mode": "run",
+                        "source_path": str(payload_path),
+                        "legacy_path": str(legacy_path),
+                        "history_dir": str(run / "history"),
+                        "report_path": str(run / "output/inferred_report.parquet"),
+                        "input_dir": str(run / "input"),
+                        "rules": rules,
+                        "stage_data_path": str(stage_data_path),
+                        "stage_wire_dir": str(stage_wire_dir),
+                        "result_path": str(result_path),
+                    }
+                    spec_path.write_text(json.dumps(spec, separators=(",", ":")), encoding="utf-8")
+                    result = self._run_worker(spec_path, op.cancel_event)
+                    outcome = self._check_worker_result(result, result_path, run_id, op)
+                    if outcome.get("error_kind") == "missing":
+                        job.cache_dir = None
+                        return
+
+                    changed = bool(outcome.get("changed"))
+                    converting = bool(outcome.get("converting"))
+                    with self.store.lock:
+                        if self.store.dir != pinned_runs_dir:
+                            job.superseded = True
+                            self.diagnostics.record("wire_upgrade_superseded", run_id=run_id, reason="storage_changed")
+                            return
+                        current_meta = self.store.get(run_id, include_classification=False)
+                        if current_meta["status"] != "ok":
+                            raise RunError("That run has no results")
+                        current_run = self.store.path(run_id)
+                        current_payload = current_run / "data.json"
+                        current_legacy = current_run / "index.html"
+                        current_target = cache_dir_for(current_run / "wire", rules)
+                        if is_valid(current_target, current_payload, rules):
+                            job.cache_dir = current_target
+                            return
+                        current_fp = (_file_fingerprint(current_payload), _file_fingerprint(current_legacy))
+                        if run_revision(current_meta) != expected_revision or current_fp != expected_fp:
+                            job.superseded = True
+                            self.diagnostics.record("wire_upgrade_superseded", run_id=run_id, reason="revision_or_source_changed")
+                            return
+                        op.set_progress("publishing")
+                        with self.store.publication():
+                            if changed:
+                                replace_file_with_retry(stage_data_path, current_payload)
+                                if converting:
+                                    current_legacy.unlink(missing_ok=True)
+                            published = publish_wire_slices(
+                                stage_wire_dir,
+                                current_payload,
+                                current_run / "wire",
+                                rules=rules,
+                                publish=None,
+                            )
+                            cls_info = outcome.get("classification_info")
+                            if isinstance(cls_info, dict):
+                                self.store.persist_classification(
+                                    run_id, cls_info, expected_revision=expected_revision,
+                                )
+                        job.cache_dir = published
+                    self.diagnostics.record(
+                        "wire_upgrade_done",
+                        run_id=run_id,
+                        changed=changed,
+                        converting=converting,
+                        worker_ms=outcome.get("elapsed_ms"),
+                        elapsed_ms=round((time.monotonic() - started) * 1000, 2),
+                    )
+                finally:
+                    shutil.rmtree(stage_dir, ignore_errors=True)
+        except ContractError as exc:
+            if exc.code == "stopping":
+                raise InterruptedError("Report preparation cancelled during shutdown") from exc
+            raise
+
+    def _run_classify_batch(
+        self,
+        items: list[dict[str, str]],
+        expected_revs: dict[str, str],
+        expected_snaps: dict[str, tuple[str, int, int]],
+        runs_key: str,
+        op,
+    ) -> int:
+        stage_root = self.store.cache_dir / "classify-stage"
+        stage_root.mkdir(parents=True, exist_ok=True)
+        stage_dir = Path(tempfile.mkdtemp(prefix=".classify-", dir=stage_root))
+        try:
+            result_path = stage_dir / "result.json"
+            spec_path = stage_dir / "spec.json"
+            spec = {
+                "mode": "classify",
+                "items": items,
+                "result_path": str(result_path),
+            }
+            spec_path.write_text(json.dumps(spec, separators=(",", ":")), encoding="utf-8")
+            result = self._run_worker(spec_path, op.cancel_event)
+            outcome = self._check_worker_result(result, result_path, "classify", op)
+            raw_results = outcome.get("results")
+            if not isinstance(raw_results, dict):
+                return 0
+            persisted = 0
+            with self.store.lock:
+                if str(self.store.dir) != runs_key:
+                    return 0
+                op.set_progress("publishing")
+                with self.store.publication():
+                    for item in items:
+                        rid = item["run_id"]
+                        info = raw_results.get(rid)
+                        if (
+                            isinstance(info, dict)
+                            and rid in expected_revs
+                            and self.store.persist_classification(
+                                rid, info, expected_revision=expected_revs[rid],
+                            )
+                        ):
+                            persisted += 1
+                        elif info is None:
+                            self.store.mark_classification_unavailable(
+                                rid,
+                                expected_revision=expected_revs.get(rid),
+                                expected_snapshot=expected_snaps.get(rid),
+                            )
+            return persisted
+        finally:
+            shutil.rmtree(stage_dir, ignore_errors=True)
+
+    def _prepare_classify_worker(self, job: _PrepJob, runs_key: str) -> None:
+        """Compute and persist pending snapshot classifications in an isolated subprocess."""
+        log = logging.getLogger(__name__)
+        try:
+            while not self._closed and not job.cancel_event.is_set() and not self.store.lifecycle.cancel_event.is_set():
+                with self._lock:
+                    pending = self._pending_classify.pop(runs_key, None)
+                    if not pending:
+                        # Atomically retire this job under _lock so a concurrent trigger_classification
+                        # either sees us alive before pop() or sees _jobs[key] gone and spawns fresh.
+                        job.done.set()
+                        if self._jobs.get(job.key) is job:
+                            del self._jobs[job.key]
+                        return
+                    batch_ids = sorted(pending)
+                started = time.monotonic()
+                with self.store.operation("wire_upgrade") as op:
+                    with self._lock:
+                        job.op = op
+                        if job.cancel_event.is_set() or self._closed:
+                            op.cancel_event.set()
+                    op.set_progress("classifying")
+                    items: list[dict[str, str]] = []
+                    expected_revs: dict[str, str] = {}
+                    expected_snaps: dict[str, tuple[str, int, int]] = {}
+                    with self.store.lock:
+                        if str(self.store.dir) != runs_key:
+                            return
+                        for rid in batch_ids:
+                            try:
+                                meta = self.store.get(rid, include_classification=True, allow_compute=False)
+                            except RunError:
+                                continue
+                            if meta.get("status") != "ok" or not meta.get("classification_pending"):
+                                continue
+                            snap_fp = self.store.snapshot_fingerprint(rid)
+                            if snap_fp is None:
+                                continue
+                            items.append({"run_id": rid, "history_dir": str(self.store.path(rid) / "history")})
+                            expected_revs[rid] = run_revision(meta)
+                            expected_snaps[rid] = snap_fp
+                    if not items:
+                        continue
+                    persisted = 0
+                    try:
+                        persisted = self._run_classify_batch(items, expected_revs, expected_snaps, runs_key, op)
+                    except InterruptedError:
+                        raise
+                    except (_WirePrepError, TimeoutError) as exc:
+                        # Isolate a crashing/hanging snapshot (e.g. 0xC0000005) one run at a time so
+                        # healthy sibling runs still persist and the bad snapshot stops retry storms.
+                        if len(items) == 1:
+                            rid = items[0]["run_id"]
+                            self.diagnostics.record(
+                                "classification_refresh_failed",
+                                run_id=rid,
+                                error=str(exc) or type(exc).__name__,
+                            )
+                            self.store.mark_classification_unavailable(
+                                rid,
+                                expected_revision=expected_revs.get(rid),
+                                expected_snapshot=expected_snaps.get(rid),
+                            )
+                        else:
+                            for single in items:
+                                if op.cancel_event.is_set() or self.store.lifecycle.cancel_event.is_set():
+                                    return
+                                rid = single["run_id"]
+                                try:
+                                    persisted += self._run_classify_batch(
+                                        [single], expected_revs, expected_snaps, runs_key, op,
+                                    )
+                                except InterruptedError:
+                                    raise
+                                except (_WirePrepError, TimeoutError, OSError) as single_exc:
+                                    if isinstance(single_exc, OSError):
+                                        log.exception("Background classification failed for %s", rid)
+                                    self.diagnostics.record(
+                                        "classification_refresh_failed",
+                                        run_id=rid,
+                                        error=str(single_exc) or type(single_exc).__name__,
+                                    )
+                                    self.store.mark_classification_unavailable(
+                                        rid,
+                                        expected_revision=expected_revs.get(rid),
+                                        expected_snapshot=expected_snaps.get(rid),
+                                    )
+                    except OSError as exc:
+                        log.exception("Background classification staging failed for %s", [i["run_id"] for i in items])
+                        self.diagnostics.record(
+                            "classification_refresh_failed",
+                            runs=[i["run_id"] for i in items],
+                            error=str(exc) or type(exc).__name__,
+                        )
+                        for item in items:
+                            rid = item["run_id"]
+                            self.store.mark_classification_unavailable(
+                                rid,
+                                expected_revision=expected_revs.get(rid),
+                                expected_snapshot=expected_snaps.get(rid),
+                            )
+                    self.diagnostics.record(
+                        "classification_refresh_done",
+                        count=persisted,
+                        requested=len(items),
+                        elapsed_ms=round((time.monotonic() - started) * 1000, 2),
+                    )
+        except InterruptedError:
+            return
+        except RunError as exc:
+            if "Storage is changing" in str(exc):
+                return
+            raise
+        except ContractError as exc:
+            if exc.code == "stopping":
+                return
+            raise
+
+    def trigger_classification(self, run_ids: list[str]) -> _PrepJob | None:
+        if not run_ids:
+            return None
+        runs_key = str(self.store.dir)
+        key = ("classify", runs_key, "")
+        with self._lock:
+            if self._closed or self.store.lifecycle.cancel_event.is_set():
+                return None
+            self._pending_classify.setdefault(runs_key, set()).update(run_ids)
+            existing = self._jobs.get(key)
+            if existing is not None and not existing.done.is_set():
+                return existing
+            job = _PrepJob(key=key)
+            self._jobs[key] = job
+
+            def target() -> None:
+                try:
+                    self._prepare_classify_worker(job, runs_key)
+                except BaseException as exc:  # Forward exact failure to waiters
+                    job.error = exc
+                    logging.getLogger(__name__).exception("Background classification worker crashed")
+                    self.diagnostics.record(
+                        "classification_refresh_failed",
+                        error=str(exc) or type(exc).__name__,
+                    )
+                finally:
+                    job.done.set()
+                    with self._lock:
+                        if self._jobs.get(key) is job:
+                            del self._jobs[key]
+                        self._threads.discard(threading.current_thread())
+
+            thread = threading.Thread(target=target, name="fsne-classify", daemon=True)
+            self._threads.add(thread)
+            thread.start()
+            return job
+
+    def wait_classification(
+        self,
+        job: _PrepJob | None,
+        *,
+        cancel_event: threading.Event | None = None,
+        timeout: float = 15.0,
+    ) -> None:
+        if job is None:
+            return
+        deadline = time.monotonic() + timeout
+        while not job.done.wait(min(0.2, max(0.0, deadline - time.monotonic()))):
+            if (
+                time.monotonic() >= deadline
+                or self.store.lifecycle.cancel_event.is_set()
+                or (cancel_event is not None and cancel_event.is_set())
+            ):
+                return
+
+    def trigger_run(self, run_id: str, rules: dict) -> _PrepJob:
+        key = (str(self.store.dir), run_id, global_filters_hash(rules))
+        rules_copy = json.loads(json.dumps(rules)) if rules else {}
+        return self._spawn(key, f"fsne-wire-{run_id}", lambda job: self._prepare_run_worker(job, run_id, rules_copy))
+
+    def ensure_run_wire(
+        self,
+        run_id: str,
+        rules: dict,
+        *,
+        cancel_event: threading.Event | None = None,
+    ) -> tuple[dict, Path | None]:
+        for _ in range(3):
+            with self.store.lock:
+                meta = self.store.get(run_id, include_classification=False)
+                if meta["status"] != "ok":
+                    raise RunError("That run has no results")
+                run = self.store.path(run_id)
+                payload_path = run / "data.json"
+                legacy_path = run / "index.html"
+                cache_dir = cache_dir_for(run / "wire", rules)
+                if is_valid(cache_dir, payload_path, rules):
+                    return meta, cache_dir
+                if not payload_path.exists() and not legacy_path.exists():
+                    return meta, None
+            job = self.trigger_run(run_id, rules)
+            self._wait_job(job, cancel_event=cancel_event)
+            if job.superseded:
+                continue
+            with self.store.lock:
+                meta = self.store.get(run_id, include_classification=False)
+                if meta["status"] != "ok":
+                    raise RunError("That run has no results")
+                run = self.store.path(run_id)
+                payload_path = run / "data.json"
+                legacy_path = run / "index.html"
+                cache_dir = cache_dir_for(run / "wire", rules)
+                if is_valid(cache_dir, payload_path, rules):
+                    return meta, cache_dir
+                if not payload_path.exists() and not legacy_path.exists():
+                    return meta, None
+            # Cache became invalid between publish and re-check (e.g. concurrent update); retry cleanly.
+            continue
+        raise RunError("Report changed while preparing data. Reload and try again.")
+
+    def _prepare_sample_worker(self, job: _PrepJob, rules: dict) -> None:
+        started = time.monotonic()
+        try:
+            with self.store.operation("wire_upgrade") as op:
+                with self._lock:
+                    job.op = op
+                    if job.cancel_event.is_set() or self._closed:
+                        op.cancel_event.set()
+                op.set_progress("preparing")
+                if not FALLBACK_HTML.is_file():
+                    job.cache_dir = None
+                    return
+                base_wire = self.store.cache_dir / "sample-wire"
+                target_cache = cache_dir_for(base_wire, rules)
+                if is_valid(target_cache, FALLBACK_HTML, rules):
+                    job.cache_dir = target_cache
+                    return
+                expected_fp = _file_fingerprint(FALLBACK_HTML)
+                base_wire.mkdir(parents=True, exist_ok=True)
+                stage_dir = Path(tempfile.mkdtemp(prefix=".sample-wire-stage-", dir=base_wire))
+                try:
+                    stage_wire_dir = stage_dir / "wire"
+                    result_path = stage_dir / "result.json"
+                    spec_path = stage_dir / "spec.json"
+                    spec = {
+                        "mode": "sample",
+                        "source_path": str(FALLBACK_HTML),
+                        "history_dir": str(ROOT / "history"),
+                        "report_path": str(ROOT / "output/inferred_report.parquet"),
+                        "input_dir": str(ROOT / "sample_input"),
+                        "rules": rules,
+                        "stage_wire_dir": str(stage_wire_dir),
+                        "result_path": str(result_path),
+                    }
+                    spec_path.write_text(json.dumps(spec, separators=(",", ":")), encoding="utf-8")
+                    result = self._run_worker(spec_path, op.cancel_event)
+                    outcome = self._check_worker_result(result, result_path, "sample", op)
+                    if not FALLBACK_HTML.is_file() or _file_fingerprint(FALLBACK_HTML) != expected_fp:
+                        job.superseded = True
+                        return
+                    op.set_progress("publishing")
+                    with self.store.publication():
+                        published = publish_wire_slices(
+                            stage_wire_dir,
+                            FALLBACK_HTML,
+                            base_wire,
+                            rules=rules,
+                            publish=None,
+                        )
+                    job.cache_dir = published
+                    self.diagnostics.record(
+                        "wire_upgrade_done",
+                        target="sample",
+                        worker_ms=outcome.get("elapsed_ms"),
+                        elapsed_ms=round((time.monotonic() - started) * 1000, 2),
+                    )
+                finally:
+                    shutil.rmtree(stage_dir, ignore_errors=True)
+        except ContractError as exc:
+            if exc.code == "stopping":
+                raise InterruptedError("Sample preparation cancelled during shutdown") from exc
+            raise
+
+    def ensure_sample_wire(
+        self,
+        rules: dict,
+        *,
+        cancel_event: threading.Event | None = None,
+    ) -> Path | None:
+        if not FALLBACK_HTML.is_file():
+            return None
+        base_wire = self.store.cache_dir / "sample-wire"
+        cache_dir = cache_dir_for(base_wire, rules)
+        if is_valid(cache_dir, FALLBACK_HTML, rules):
+            return cache_dir
+        key = ("sample", str(self.store.cache_dir), global_filters_hash(rules))
+        rules_copy = json.loads(json.dumps(rules)) if rules else {}
+        for _ in range(2):
+            job = self._spawn(key, "fsne-wire-sample", lambda j: self._prepare_sample_worker(j, rules_copy))
+            self._wait_job(job, cancel_event=cancel_event)
+            if not job.superseded:
+                return job.cache_dir
+        return cache_dir if is_valid(cache_dir, FALLBACK_HTML, rules) else None
+
+
 class AppServer(ThreadingHTTPServer):
     allow_reuse_address = False
     daemon_threads = False
@@ -300,6 +918,12 @@ class AppServer(ThreadingHTTPServer):
         self._connections = set()
         self._connections_lock = threading.Lock()
         super().__init__(*args, **kwargs)
+
+    def server_close(self) -> None:
+        preparer = getattr(self.RequestHandlerClass, "_wire_preparer", None)
+        if preparer is not None:
+            preparer.close()
+        super().server_close()
 
     def serve_forever(self, poll_interval: float = 0.5) -> None:
         self.serving.set()
@@ -334,11 +958,12 @@ def make_handler(store: Store, *, diagnostics: Diagnostics | None = None,
     diag = diagnostics or Diagnostics()
     diagnostics = diag
     boot_state = boot if boot is not None else BootState(ready=True)
-    sample_lock = threading.Lock()
+    preparer = WirePreparer(store, diag)
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         server_version = "fsne"
+        _wire_preparer = preparer
 
         def setup(self) -> None:
             super().setup()
@@ -546,8 +1171,13 @@ def make_handler(store: Store, *, diagnostics: Diagnostics | None = None,
                 return self._boot(method, path)
             try:
                 with store.lifecycle.write_request(method in {"POST", "PUT"}), store.operation(f"HTTP {method}"):
-                    independent = path in {'/', '/index.html', '/api/export.xlsx'} or path.startswith(
-                        ('/assets/', '/api/samples/', '/api/data/'))
+                    run_match = ROUTE.match(path)
+                    run_rest = (run_match["rest"] or "") if run_match else ""
+                    independent = (
+                        path in {'/', '/index.html', '/api/export.xlsx'}
+                        or path.startswith(('/assets/', '/api/samples/', '/api/data/'))
+                        or (run_match is not None and (run_rest == "" or run_rest.startswith("data/") or run_rest == "export.xlsx"))
+                    )
                     if method in {'GET', 'HEAD'} and not independent:
                         # Run access recovers its own journal under this lock.
                         with store.lock:
@@ -635,7 +1265,7 @@ def make_handler(store: Store, *, diagnostics: Diagnostics | None = None,
             run_id = parse_qs(query).get('run', [None])[0] or store.latest_ok()
             frames = []
             if run_id:
-                store.get(run_id)
+                store.get(run_id, include_classification=False)
                 folder = store.path(run_id)
                 history, current = folder / 'history', folder / 'output/inferred_report.parquet'
             else:
@@ -671,7 +1301,9 @@ def make_handler(store: Store, *, diagnostics: Diagnostics | None = None,
                     return self._page(query)
                 if method == "GET" and url == "/api/context":
                     run_id = parse_qs(query).get("run", [None])[0] or store.latest_ok()
-                    meta = store.get(run_id) if run_id else None
+                    meta = store.get(run_id, allow_compute=False) if run_id else None
+                    if meta and meta.get("classification_pending"):
+                        preparer.trigger_classification([meta["id"]])
                     return self._json({
                         "run": meta,
                         "sample": meta is None,
@@ -687,7 +1319,11 @@ def make_handler(store: Store, *, diagnostics: Diagnostics | None = None,
                     return self._json([{"slot": k, "label": v[0], "stem": v[1], "ext": v[2], "required": k != "config"} for k, v in SLOTS.items()])
                 if url == "/api/runs":
                     if method == "GET":
-                        return self._json(store.list())
+                        items = store.list(allow_compute=False)
+                        pending = [m["id"] for m in items if m.get("classification_pending")]
+                        if pending:
+                            preparer.trigger_classification(pending)
+                        return self._json(items)
                     if method == "POST":
                         body = self._body_json()
                         store._request.operation.enter_publication()
@@ -726,6 +1362,8 @@ def make_handler(store: Store, *, diagnostics: Diagnostics | None = None,
             except RunError as exc:
                 status = 404 if str(exc) == "Unknown run" else 400
                 return self._error(status, str(exc))
+            except _WirePrepError as exc:
+                return self._error(500, str(exc))
             except PermissionError:
                 logging.getLogger(__name__).exception("File access denied during %s %s", method, url)
                 return self._error(500, "File access was denied. Check the FSNE command window for the file and operation. Close other FSNE instances and retry; if it persists, check folder permissions.")
@@ -782,7 +1420,7 @@ def make_handler(store: Store, *, diagnostics: Diagnostics | None = None,
             params = parse_qs(query)
             run_id = params.get("run", [""])[0]
             if run_id:
-                store.get(run_id)
+                store.get(run_id, include_classification=False)
             root = store.path(run_id) / "history" if run_id else store.history_dir
             try:
                 if action == "history":
@@ -883,108 +1521,48 @@ def make_handler(store: Store, *, diagnostics: Diagnostics | None = None,
             name, content, mime = files()[slot]
             return self._send(200, content, mime, {"Content-Disposition": f'attachment; filename="{name}"'})
 
+        def _request_cancel_event(self) -> threading.Event | None:
+            op = getattr(store._request, "operation", None)
+            return op.cancel_event if op is not None else None
+
         def _ensure_sample_wire(self, rules: dict) -> Path | None:
-            if not FALLBACK_HTML.is_file():
-                return None
-            base_wire = store.cache_dir / "sample-wire"
-            cache_dir = cache_dir_for(base_wire, rules)
-            if is_valid(cache_dir, FALLBACK_HTML, rules):
-                return cache_dir
-            with sample_lock:
-                if is_valid(cache_dir, FALLBACK_HTML, rules):
-                    return cache_dir
-                data = extract_legacy(FALLBACK_HTML.read_text(encoding="utf-8"))
-                report_path = ROOT / 'output/inferred_report.parquet'
-                upgrade_report(data, ROOT / 'history', report_path, ROOT / 'sample_input')
-                if rules:
-                    import polars as pl
-
-                    from ui.global_filter_data import project as project_global_filters
-
-                    data = project_global_filters(data, rules, pl.read_parquet(report_path))
-                return write_wire_cache(data, FALLBACK_HTML, base_wire, rules=rules, publish=store.publication)
+            return preparer.ensure_sample_wire(rules, cancel_event=self._request_cancel_event())
 
         def _ensure_run_wire(self, run_id: str, rules: dict) -> tuple[dict, Path | None]:
-            run = store.path(run_id)
-            meta = store.get(run_id)
-            if meta["status"] != "ok":
-                raise RunError("That run has no results")
-            payload_path = run / "data.json"
-            legacy = run / "index.html"
-            base_wire = run / "wire"
-            cache_dir = cache_dir_for(base_wire, rules)
-            if is_valid(cache_dir, payload_path, rules):
-                return meta, cache_dir
-            with store.lock:
-                meta = store.get(run_id)
-                if meta["status"] != "ok":
-                    raise RunError("That run has no results")
-                if is_valid(cache_dir, payload_path, rules):
-                    return meta, cache_dir
-                converting = not payload_path.exists() and legacy.exists()
-                if converting:
-                    try:
-                        data = extract_legacy(legacy.read_text(encoding="utf-8"))
-                    except (ValueError, KeyError) as exc:
-                        raise RunError("Could not read this older run's dashboard data") from exc
-                else:
-                    if not payload_path.exists():
-                        return meta, None
-                    try:
-                        data = json.loads(payload_path.read_text(encoding="utf-8"))
-                    except (OSError, ValueError) as exc:
-                        raise RunError("Could not read this run's dashboard data") from exc
-                changed = upgrade_report(data, run / 'history', run / 'output/inferred_report.parquet', run / 'input')
-                changed = changed or converting
-                if changed:
-                    encoded = json.dumps(data, separators=(',', ':'), allow_nan=False)
-                    store._request.operation.enter_publication()
-                    tmp = run / 'data.json.tmp'
-                    tmp.write_text(encoded, encoding="utf-8")
-                    for attempt in range(10):
-                        try:
-                            tmp.replace(payload_path)
-                            break
-                        except OSError as exc:
-                            if not (getattr(exc, "winerror", None) in (5, 32, 33) or isinstance(exc, PermissionError)) or attempt == 9:
-                                raise
-                            time.sleep(0.15 * (attempt + 1))
-                    if converting:
-                        legacy.unlink()
-                target_payload = data
-                if rules:
-                    import polars as pl
-
-                    from ui.global_filter_data import project as project_global_filters
-
-                    target_payload = project_global_filters(
-                        data, rules, pl.read_parquet(run / 'output/inferred_report.parquet'),
-                    )
-                cache_dir = write_wire_cache(
-                    target_payload, payload_path, base_wire, rules=rules, publish=store.publication,
-                )
-            return meta, cache_dir
+            return preparer.ensure_run_wire(run_id, rules, cancel_event=self._request_cancel_event())
 
         def _sample_slice(self, name: str) -> None:
             if name not in VALID_SLICE_ENDPOINTS:
                 return self._error(404, "Not found")
             rules = storage.load_global_filters()
-            cache_dir = self._ensure_sample_wire(rules)
-            if cache_dir is None:
-                return self._error(404, "Not found")
-            return self._cached(cache_dir / f"{name}.json", "application/json")
+            for attempt in range(2):
+                cache_dir = self._ensure_sample_wire(rules)
+                if cache_dir is None:
+                    return self._error(404, "Not found")
+                try:
+                    return self._cached(cache_dir / f"{name}.json", "application/json")
+                except (FileNotFoundError, PermissionError):
+                    if attempt == 1:
+                        raise
+                    time.sleep(0.05)
 
         def _run_slice(self, run_id: str, name: str, query: str) -> None:
             if name not in VALID_SLICE_ENDPOINTS:
                 return self._error(404, "Not found")
             rules = storage.load_global_filters()
-            meta, cache_dir = self._ensure_run_wire(run_id, rules)
             revision = parse_qs(query).get('revision', [None])[0]
-            if revision is not None and revision != run_revision(meta):
-                return self._error(409, 'The accepted report changed. Reload the dashboard.')
-            if cache_dir is None:
-                return self._error(404, "Results data not found")
-            return self._cached(cache_dir / f"{name}.json", "application/json")
+            for attempt in range(2):
+                meta, cache_dir = self._ensure_run_wire(run_id, rules)
+                if revision is not None and revision != run_revision(meta):
+                    return self._error(409, 'The accepted report changed. Reload the dashboard.')
+                if cache_dir is None:
+                    return self._error(404, "Results data not found")
+                try:
+                    return self._cached(cache_dir / f"{name}.json", "application/json")
+                except (FileNotFoundError, PermissionError):
+                    if attempt == 1:
+                        raise
+                    time.sleep(0.05)
 
         def _export_xlsx(self, run_id: str | None) -> None:
             """Build and send the scoped reports workbook."""
@@ -1034,11 +1612,12 @@ def make_handler(store: Store, *, diagnostics: Diagnostics | None = None,
         def _page(self, query: str) -> None:
             run_id = parse_qs(query).get("run", [None])[0]
             if run_id:
-                meta = store.get(run_id)
+                meta = store.get(run_id, include_classification=False)
                 if meta["status"] != "ok":
                     raise RunError("That run has no results")
             else:
                 run_id = store.latest_ok()
+                meta = None
             rules = storage.load_global_filters()
             if not run_id:
                 overview = None
@@ -1052,10 +1631,23 @@ def make_handler(store: Store, *, diagnostics: Diagnostics | None = None,
                     'text/html; charset=utf-8',
                 )
             with store.lock:
-                meta, cache_dir = self._ensure_run_wire(run_id, rules)
-                if cache_dir is None:
+                meta = store.get(run_id, include_classification=False)
+                if meta["status"] != "ok":
+                    raise RunError("That run has no results")
+                run = store.path(run_id)
+                payload_path = run / "data.json"
+                legacy_path = run / "index.html"
+                if not payload_path.exists() and not legacy_path.exists():
                     return self._error(404, 'Results data not found')
-                overview = read_overview(cache_dir)
+                cache_dir = cache_dir_for(run / "wire", rules)
+                if is_valid(cache_dir, payload_path, rules):
+                    overview = read_overview(cache_dir)
+                    needs_prepare = False
+                else:
+                    overview = {'STATUS': {'labels': [], '_pending_upgrade': True}, 'SERIES': {}, 'MEASURES': {}, 'snapshot': ''}
+                    needs_prepare = True
+            if needs_prepare:
+                preparer.trigger_run(run_id, rules)
             return self._send(
                 200,
                 render(None, meta, global_filters=rules, inline=False, overview=overview).encode("utf-8"),
@@ -1064,7 +1656,7 @@ def make_handler(store: Store, *, diagnostics: Diagnostics | None = None,
 
         def _run_route(self, method: str, run_id: str, rest: str, query: str = "") -> None:
             body = self._body_json(limit=32 << 20 if rest in {"action-plan/accept", "conflicts/resolve"} else 1 << 16) if method == "POST" else {}
-            store.get(run_id)
+            store.get(run_id, include_classification=False)
             if method == "POST" and rest not in {"start", "action-plan/accept", "conflicts/resolve", "settle", "reopen"}:
                 store._request.operation.enter_publication()
             if rest.startswith("data/") and method in {"GET", "HEAD"}:
@@ -1072,12 +1664,21 @@ def make_handler(store: Store, *, diagnostics: Diagnostics | None = None,
             if rest.startswith("evolution/") and method in {"GET", "HEAD"}:
                 return self._evolution(run_id, rest[len("evolution/"):], query)
             if not rest and method == "GET":
-                return self._json(store.get(run_id))
+                meta = store.get(run_id, allow_compute=False)
+                if meta.get("classification_pending"):
+                    op = getattr(store._request, "operation", None)
+                    cancel = op.cancel_event if op is not None else None
+                    preparer.wait_classification(
+                        preparer.trigger_classification([run_id]),
+                        cancel_event=cancel,
+                    )
+                    meta = store.get(run_id, allow_compute=False)
+                return self._json(meta)
             if rest == "log" and method == "GET":
                 return self._send(200, store.log(run_id).encode(), "text/plain; charset=utf-8")
             if rest == "report.xlsx" and method == "GET":
                 path = store.action_plan_path(run_id)
-                run_date = store.get(run_id)["run_date"].replace("-", "_")
+                run_date = store.get(run_id, include_classification=False)["run_date"].replace("-", "_")
                 return self._file(
                     path,
                     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

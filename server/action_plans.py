@@ -534,7 +534,7 @@ class ActionPlanCycle:
             settlement = {"time": now(), "settler": user[:255], "history_file": target.name, "history_parquet": parquet.name,
                           "without_plan": check["without_plan"], "commit": {"ok": False, "error": "Commit pending"}}
             self.store.update(run_id, plan_state="settled", settlement=settlement, archived=None, superseded_by=None)
-            for other in self.store.list():
+            for other in self.store.list(include_classification=False):
                 if other["id"] != run_id and (other.get("report_date") or "")[:7] == check["month"]:
                     fields = {"archived": now()}
                     if other["plan_state"] == "settled":
@@ -575,7 +575,7 @@ class ActionPlanCycle:
             reopened = {"time": now(), "user": user[:255], "commit": {"ok": False, "error": "Commit pending"}}
             self.store.update(run_id, plan_state="plan_uploaded" if meta.get("plan_upload") else "provisional", reopened=reopened, archived=None)
             month = meta["report_date"][:7]
-            for other in self.store.list():
+            for other in self.store.list(include_classification=False):
                 if other["id"] == run_id:
                     continue
                 dependencies = other.get("history_dependencies")

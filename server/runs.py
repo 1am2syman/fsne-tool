@@ -33,7 +33,14 @@ from typing import TYPE_CHECKING
 
 from . import plan_publication
 from .errors import RunError
-from .meta import POLICY_VERSION, STATUSES, TRANSIENT_META, decorate, previous_month
+from .meta import (
+    POLICY_VERSION,
+    STATUSES,
+    TRANSIENT_META,
+    decorate,
+    previous_month,
+    run_revision,
+)
 
 if TYPE_CHECKING:
     from .action_plans import ActionPlanCycle
@@ -204,7 +211,7 @@ class Store:
             self._switching = False
             self._request = threading.local()
             self.lock = threading.RLock()
-            self._classification_cache: dict[str, tuple[tuple[int, int, int, str], dict]] = {}
+            self._classification_cache: dict[str, tuple[tuple[int, int, int, str], dict | None]] = {}
             self._cycle: ActionPlanCycle | None = None
             self.jobs: queue.Queue[str | None] = queue.Queue()
             self._job_operations = {}
@@ -259,6 +266,7 @@ class Store:
                 raise RunError("Wait for the active run to finish or cancel it before changing storage folders.")
             self._switching = True
             self._admission.notify_all()
+        self.lifecycle.cancel_staging(kind="wire_upgrade")
         try:
             with self._admission:
                 own = 1 if getattr(self._request, "operation", None) is not None else 0
@@ -331,7 +339,7 @@ class Store:
         else:
             for run_id, op in list(self._job_operations.items()):
                 with self.lock:
-                    if self.get(run_id)["status"] == "queued":
+                    if self.get(run_id, include_classification=False)["status"] == "queued":
                         self.update(run_id, status="cancelled", step=None, error="Cancelled during shutdown")
                 op.close()
                 del self._job_operations[run_id]
@@ -449,16 +457,29 @@ class Store:
             tmp = target.with_suffix(".tmp")
             record = {key: value for key, value in meta.items() if key not in TRANSIENT_META}
             tmp.write_text(json.dumps(record, indent=1))
-            tmp.replace(target)
+            for attempt in range(10):
+                try:
+                    tmp.replace(target)
+                    return
+                except OSError as exc:
+                    if not (getattr(exc, "winerror", None) in (5, 32, 33) or isinstance(exc, PermissionError)) or attempt == 9:
+                        raise
+                    time.sleep(0.15 * (attempt + 1))
 
-    def _snapshot_classification(self, run_id: str, meta: dict) -> dict | None:
+    @staticmethod
+    def _snapshot_file(run: Path) -> Path | None:
+        parquet = run / "history/snapshot.parquet"
+        if parquet.is_file():
+            return parquet
+        xlsx = run / "history/snapshot.xlsx"
+        return xlsx if xlsx.is_file() else None
+
+    def _snapshot_classification(self, run_id: str, meta: dict, *, allow_compute: bool = True) -> dict | None:
         if meta.get("status") != "ok":
             return None
         run = self.dir / run_id
-        target = run / "history/snapshot.parquet"
-        if not target.is_file():
-            target = run / "history/snapshot.xlsx"
-        if not target.is_file():
+        target = self._snapshot_file(run)
+        if target is None:
             return None
         try:
             stat = target.stat()
@@ -467,7 +488,7 @@ class Store:
         key = (POLICY_VERSION, stat.st_mtime_ns, stat.st_size, target.name)
         cached = self._classification_cache.get(run_id)
         if cached is not None and cached[0] == key:
-            return dict(cached[1])
+            return dict(cached[1]) if cached[1] is not None else None
         summary = meta.get("summary") or {}
         if (summary.get("classification_policy") == POLICY_VERSION
                 and summary.get("classification_snapshot_mtime") == stat.st_mtime_ns
@@ -476,6 +497,8 @@ class Store:
             diag = dict(summary["classification"])
             self._classification_cache[run_id] = (key, diag)
             return dict(diag)
+        if not allow_compute:
+            return None
         import fastexcel
         import polars as pl
 
@@ -484,22 +507,151 @@ class Store:
         except (OSError, ValueError, KeyError, RuntimeError, RunError,
                 pl.exceptions.PolarsError, fastexcel.FastExcelError):
             return None
-        self._classification_cache[run_id] = (key, diag)
+        # read_saved_report(snapshot.xlsx) atomically creates snapshot.parquet;
+        # cache under the post-read authoritative target so the next call hits.
+        final_target = run / "history/snapshot.parquet"
+        if not final_target.is_file():
+            final_target = target
+        try:
+            final_stat = final_target.stat()
+            final_key = (POLICY_VERSION, final_stat.st_mtime_ns, final_stat.st_size, final_target.name)
+        except OSError:
+            final_key = key
+        self._classification_cache[run_id] = (final_key, diag)
         return dict(diag)
 
-    def _decorate_run(self, meta: dict, *, include_classification: bool = True) -> dict:
+    def persist_classification(self, run_id: str, info: dict, *, expected_revision: str) -> bool:
+        """Persist subprocess-computed classification diagnostics onto meta.json after revalidation."""
+        diag = info.get("classification")
+        if not isinstance(diag, dict) or info.get("classification_policy") != POLICY_VERSION:
+            return False
+        snap_name = info.get("snapshot_name")
+        snap_mtime = info.get("classification_snapshot_mtime")
+        snap_size = info.get("classification_snapshot_size")
+        if not isinstance(snap_name, str) or not isinstance(snap_mtime, int) or not isinstance(snap_size, int):
+            return False
+        with self.lock:
+            try:
+                meta = self.get(run_id, include_classification=False)
+            except RunError:
+                return False
+            if meta.get("status") != "ok" or run_revision(meta) != expected_revision:
+                return False
+            target = self._snapshot_file(self.path(run_id))
+            if target is None or target.name != snap_name:
+                return False
+            try:
+                st = target.stat()
+            except OSError:
+                return False
+            if st.st_mtime_ns != snap_mtime or st.st_size != snap_size:
+                return False
+            summary = dict(meta.get("summary") or {})
+            changed = (
+                summary.get("classification_policy") != POLICY_VERSION
+                or summary.get("classification_snapshot_mtime") != snap_mtime
+                or summary.get("classification_snapshot_size") != snap_size
+                or summary.get("classification") != diag
+            )
+            summary["classification"] = dict(diag)
+            summary["classification_policy"] = POLICY_VERSION
+            summary["classification_snapshot_mtime"] = snap_mtime
+            summary["classification_snapshot_size"] = snap_size
+            # Preserve pre-v3 vs v3 view_flag semantics: only backfill carried/unlabelled if absent.
+            if (not ({"mitigation_carried_batches", "mitigation_unlabelled_batches"} <= summary.keys())
+                    and isinstance(info.get("mitigation_carried_batches"), int)
+                    and isinstance(info.get("mitigation_unlabelled_batches"), int)):
+                summary["mitigation_carried_batches"] = info["mitigation_carried_batches"]
+                summary["mitigation_unlabelled_batches"] = info["mitigation_unlabelled_batches"]
+                changed = True
+            key = (POLICY_VERSION, snap_mtime, snap_size, snap_name)
+            self._classification_cache[run_id] = (key, dict(diag))
+            if changed:
+                self._write({**meta, "summary": summary})
+            return changed
+
+    def snapshot_fingerprint(self, run_id: str) -> tuple[str, int, int] | None:
+        """Return (filename, mtime_ns, size) for the authoritative snapshot file, if any."""
+        target = self._snapshot_file(self.dir / run_id)
+        if target is None:
+            return None
+        try:
+            st = target.stat()
+        except OSError:
+            return None
+        return (target.name, st.st_mtime_ns, st.st_size)
+
+    def mark_classification_unavailable(
+        self,
+        run_id: str,
+        *,
+        expected_revision: str | None = None,
+        expected_snapshot: tuple[str, int, int] | None = None,
+    ) -> bool:
+        """Cache a negative lookup only when the run/snapshot still match and no valid classification exists."""
+        with self.lock:
+            try:
+                meta = self.get(run_id, include_classification=False)
+            except RunError:
+                return False
+            if meta.get("status") != "ok":
+                return False
+            if expected_revision is not None and run_revision(meta) != expected_revision:
+                return False
+            fp = self.snapshot_fingerprint(run_id)
+            if fp is None:
+                return False
+            if expected_snapshot is not None and fp != expected_snapshot:
+                return False
+            snap_name, snap_mtime, snap_size = fp
+            key = (POLICY_VERSION, snap_mtime, snap_size, snap_name)
+            cached = self._classification_cache.get(run_id)
+            if cached is not None and cached[0] == key and cached[1] is not None:
+                return False
+            summary = meta.get("summary") or {}
+            if (summary.get("classification_policy") == POLICY_VERSION
+                    and summary.get("classification_snapshot_mtime") == snap_mtime
+                    and summary.get("classification_snapshot_size") == snap_size
+                    and isinstance(summary.get("classification"), dict)):
+                self._classification_cache[run_id] = (key, dict(summary["classification"]))
+                return False
+            self._classification_cache[run_id] = (key, None)
+            return True
+
+    def _has_cached_unavailable(self, run_id: str) -> bool:
+        target = self._snapshot_file(self.dir / run_id)
+        if target is None:
+            return False
+        try:
+            stat = target.stat()
+        except OSError:
+            return False
+        key = (POLICY_VERSION, stat.st_mtime_ns, stat.st_size, target.name)
+        cached = self._classification_cache.get(run_id)
+        return cached is not None and cached[0] == key and cached[1] is None
+
+    def _decorate_run(self, meta: dict, *, include_classification: bool = True, allow_compute: bool = True) -> dict:
         if include_classification and meta.get("status") == "ok":
-            meta = self._backfill_label_counts(meta)
+            meta = self._backfill_label_counts(meta, allow_compute=allow_compute)
         decorated = decorate(meta)
         if include_classification:
-            diag = self._snapshot_classification(decorated["id"], decorated)
+            diag = self._snapshot_classification(decorated["id"], decorated, allow_compute=allow_compute)
             if diag is not None:
                 decorated["classification"] = diag
+            elif (
+                not allow_compute
+                and decorated.get("status") == "ok"
+                and self._snapshot_file(self.dir / decorated["id"]) is not None
+                and not self._has_cached_unavailable(decorated["id"])
+            ):
+                decorated["classification_pending"] = True
         return decorated
 
-    def _backfill_label_counts(self, meta: dict) -> dict:
+    def _backfill_label_counts(self, meta: dict, *, allow_compute: bool = True) -> dict:
         summary = meta.get("summary") or {}
         if {"mitigation_carried_batches", "mitigation_unlabelled_batches"} <= summary.keys():
+            return meta
+        if not allow_compute or self._has_cached_unavailable(meta["id"]):
             return meta
         snapshot = self.path(meta["id"]) / "history/snapshot.xlsx"
         if not snapshot.is_file():
@@ -521,12 +673,13 @@ class Store:
         self._write(updated)
         return updated
 
-    def get(self, run_id: str, *, include_classification: bool = True) -> dict:
+    def get(self, run_id: str, *, include_classification: bool = True, allow_compute: bool = True) -> dict:
         with self.lock:
             try:
                 return self._decorate_run(
                     json.loads((self.path(run_id) / "meta.json").read_text()),
                     include_classification=include_classification,
+                    allow_compute=allow_compute,
                 )
             except FileNotFoundError:
                 raise RunError("Unknown run") from None
@@ -536,9 +689,13 @@ class Store:
             meta = self.get(run_id, include_classification=False)
             meta.update(fields)
             self._write(meta)
-            return self._decorate_run(meta, include_classification=meta.get("status") == "ok")
+            return self._decorate_run(
+                meta,
+                include_classification=meta.get("status") == "ok",
+                allow_compute=False,
+            )
 
-    def list(self, *, include_classification: bool = True) -> list[dict]:
+    def list(self, *, include_classification: bool = True, allow_compute: bool = True) -> list[dict]:
         with self.lock:
             self.recover_publications()
             metas = []
@@ -547,6 +704,7 @@ class Store:
                     metas.append(self._decorate_run(
                         json.loads(p.read_text()),
                         include_classification=include_classification,
+                        allow_compute=allow_compute,
                     ))
                 except (OSError, ValueError):
                     continue
@@ -582,7 +740,7 @@ class Store:
 
     def save_file(self, run_id: str, slot: str, filename: str, stream, length: int) -> dict:
         with self.lock:
-            meta = self.get(run_id)
+            meta = self.get(run_id, include_classification=False)
             if meta["status"] != "draft":
                 raise RunError("Files can only be added before the run starts")
             if slot not in SLOTS:
@@ -610,7 +768,7 @@ class Store:
                     remaining -= len(chunk)
             report_date = validate_upload(slot, Path(staging))
             with self.lock:
-                meta = self.get(run_id)
+                meta = self.get(run_id, include_classification=False)
                 if json.dumps(meta, sort_keys=True) != original or self.path(run_id) != run:
                     raise RunError("Run changed during upload; retry")
                 folder = run / "input"
@@ -657,7 +815,7 @@ class Store:
         This shares the upload/start lock so a worker cannot read a partial file.
         """
         with self.lock:
-            meta = self.get(run_id)
+            meta = self.get(run_id, include_classification=False)
             if meta["status"] != "draft":
                 raise RunError("Settings can only be changed before the run starts")
             if fsne_month is not None:
@@ -692,7 +850,7 @@ class Store:
         self, run_id: str, label: str | None = None, started_by: str | None = None, *, override_unsettled: bool = False,
     ) -> dict:
         with self.lock:
-            meta = self.get(run_id)
+            meta = self.get(run_id, include_classification=False)
             if meta["status"] != "draft":
                 raise RunError("This run has already started")
             missing = [SLOTS[s][0] for s in SLOTS if s != "config" and s not in meta["files"]]
@@ -751,14 +909,14 @@ class Store:
                     raise
 
     def archive(self, run_id: str, archived: bool) -> dict:
-        meta = self.get(run_id)
+        meta = self.get(run_id, include_classification=False)
         if meta["status"] in {"queued", "running"}:
             raise RunError("A running run cannot be archived")
         return self.update(run_id, archived=_now() if archived else None)
 
     def cancel(self, run_id: str) -> dict:
         with self.lock:
-            meta = self.get(run_id)
+            meta = self.get(run_id, include_classification=False)
             if meta["status"] not in {"queued", "running"}:
                 raise RunError("Only a queued or running run can be cancelled")
             if meta["status"] == "queued":
@@ -771,9 +929,9 @@ class Store:
 
     def delete(self, run_id: str) -> None:
         with self.lock:
-            if self.get(run_id)["status"] not in {"ok", "bad", "cancelled"}:
+            meta = self.get(run_id, include_classification=False)
+            if meta["status"] not in {"ok", "bad", "cancelled"}:
                 raise RunError("Only completed, failed or cancelled runs can be deleted")
-            meta = self.get(run_id)
             if meta["plan_state"] == "settled":
                 raise RunError("Reopen this settled month before deleting its run")
             try:
@@ -891,7 +1049,7 @@ class Store:
         from . import plan_notes
 
         with self.lock:
-            meta = self.get(run_id)
+            meta = self.get(run_id, include_classification=False)
             return {"plans": plan_notes.read(self.path(run_id)),
                     "editable": meta["status"] == "ok" and meta.get("plan_state") != "settled"}
 
@@ -899,13 +1057,13 @@ class Store:
         from . import plan_notes
 
         with self.lock:
-            plans = plan_notes.save(self.path(run_id), self.get(run_id), body, user)
+            plans = plan_notes.save(self.path(run_id), self.get(run_id, include_classification=False), body, user)
         return {"plans": plans}
 
     def discard(self, run_id: str) -> None:
         """Delete a draft whose upload failed; started runs are history and stay."""
         with self.lock:
-            meta = self.get(run_id)
+            meta = self.get(run_id, include_classification=False)
             if meta["status"] != "draft":
                 raise RunError("Only an unstarted run can be discarded")
             try:
@@ -921,7 +1079,7 @@ class Store:
             return ""
 
     def latest_ok(self) -> str | None:
-        for meta in self.list():
+        for meta in self.list(include_classification=False):
             if meta["status"] == "ok" and not meta["archived"]:
                 return meta["id"]
         return None

@@ -270,15 +270,25 @@ def test_completed_run_adds_endpoints_once_without_modifying_frozen_sources(tmp_
     manifest = json.loads(manifest_path.read_text())
     manifest['version'] = 6  # Last released wire cache can be valid without endpoint facts.
     manifest_path.write_text(json.dumps(manifest))
-    with running_server(store) as port, patch('server.app.read_raw_reports', wraps=read_raw_reports) as read:
-        conn = HTTPConnection('127.0.0.1', port)
-        for _ in range(2):
-            conn.request('GET', '/?run=' + run['id'])
-            response = conn.getresponse()
-            response.read()
-            assert response.status == 200
-        conn.close()
-        assert read.call_count == 1
+    from server.app import WirePreparer
+
+    with running_server(store) as port, patch.object(
+        WirePreparer, '_run_worker', autospec=True, wraps=WirePreparer._run_worker,
+    ) as worker:
+        conn = HTTPConnection('127.0.0.1', port, timeout=30)
+        try:
+            for _ in range(2):
+                conn.request('GET', '/?run=' + run['id'])
+                response = conn.getresponse()
+                response.read()
+                assert response.status == 200
+                conn.request('GET', f'/api/runs/{run["id"]}/data/overview')
+                ov = conn.getresponse()
+                ov.read()
+                assert ov.status == 200
+        finally:
+            conn.close()
+        assert worker.call_count == 1
     upgraded = json.loads(source.read_text())
     assert upgraded['SERIES']['balance_data']['version'] == 1
     assert upgraded['MEASURES'] == original['MEASURES']

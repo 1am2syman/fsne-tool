@@ -45,8 +45,9 @@ use windows::Win32::Graphics::DirectWrite::{
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateSolidBrush, DeleteDC, DeleteObject,
-    DrawTextW, FillRect, GetDC, ReleaseDC, SelectObject, SetBkMode, SetTextColor, DT_CENTER,
-    DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, HBITMAP, HDC, HGDIOBJ, SRCCOPY, TRANSPARENT,
+    DrawTextW, FillRect, FrameRect, GetDC, ReleaseDC, SelectObject, SetBkMode, SetTextColor,
+    DT_CENTER, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, HBITMAP, HDC, HGDIOBJ,
+    SRCCOPY, TRANSPARENT,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
@@ -1664,7 +1665,7 @@ unsafe fn with_rounded_clip<F>(
 }
 
 /// Minimal safety fallback if Direct2D fails to initialize (e.g., broken display driver).
-fn paint_gdi_fallback(hdc: HDC, w: i32, h: i32, state: &SplashState) {
+fn paint_gdi_fallback(hdc: HDC, w: i32, h: i32, state: &mut SplashState) {
     unsafe {
         let bg_brush = CreateSolidBrush(COLORREF(0x00F8_F6F5));
         let rc = RECT {
@@ -1691,14 +1692,95 @@ fn paint_gdi_fallback(hdc: HDC, w: i32, h: i32, state: &SplashState) {
         );
         let mut buf = wide(msg);
         let len = buf.len().saturating_sub(1);
-        let mut trc = rc;
+        let pad_x = (w / 10).max(24);
+        let mut trc = if state.error_text.is_some() {
+            RECT {
+                left: pad_x,
+                top: (h / 2 - 110).max(24),
+                right: (w - pad_x).max(pad_x + 120),
+                bottom: (h / 2 + 10).max(100),
+            }
+        } else {
+            rc
+        };
+        let fmt = if state.error_text.is_some() {
+            (DT_CENTER | DT_WORDBREAK | DT_NOPREFIX).0
+        } else {
+            (DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX).0
+        };
         DrawTextW(
             hdc,
             &mut buf[..len],
             &mut trc,
-            windows::Win32::Graphics::Gdi::DRAW_TEXT_FORMAT(
-                (DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX).0,
-            ),
+            windows::Win32::Graphics::Gdi::DRAW_TEXT_FORMAT(fmt),
         );
+
+        if state.error_text.is_some() {
+            let btn_w = 136;
+            let btn_h = 38;
+            let gap = 16;
+            let total_w = btn_w * 2 + gap;
+            let left = (w - total_w) / 2;
+            let top = (h / 2 + 28).min((h - btn_h - 24).max(24));
+            let retry_rc = RECT {
+                left,
+                top,
+                right: left + btn_w,
+                bottom: top + btn_h,
+            };
+            let log_rc = RECT {
+                left: left + btn_w + gap,
+                top,
+                right: left + total_w,
+                bottom: top + btn_h,
+            };
+            state.buttons.retry = retry_rc;
+            state.buttons.open_log = log_rc;
+
+            let retry_fill = CreateSolidBrush(COLORREF(if state.hover_retry {
+                0x0054_3625
+            } else {
+                0x004A_2A1B
+            }));
+            FillRect(hdc, &retry_rc, retry_fill);
+            let _ = DeleteObject(HGDIOBJ(retry_fill.0));
+            SetTextColor(hdc, COLORREF(0x00FF_FFFF));
+            let mut retry_txt = wide("Retry");
+            let retry_len = retry_txt.len().saturating_sub(1);
+            let mut r_draw = retry_rc;
+            DrawTextW(
+                hdc,
+                &mut retry_txt[..retry_len],
+                &mut r_draw,
+                windows::Win32::Graphics::Gdi::DRAW_TEXT_FORMAT(
+                    (DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX).0,
+                ),
+            );
+
+            let log_fill = CreateSolidBrush(COLORREF(if state.hover_log {
+                0x00F2_EDE9
+            } else {
+                0x00FF_FFFF
+            }));
+            let border = CreateSolidBrush(COLORREF(0x00CE_C6C0));
+            FillRect(hdc, &log_rc, log_fill);
+            FrameRect(hdc, &log_rc, border);
+            let _ = DeleteObject(HGDIOBJ(log_fill.0));
+            let _ = DeleteObject(HGDIOBJ(border.0));
+            SetTextColor(hdc, COLORREF(0x002B_221E));
+            let mut log_txt = wide("Open Logs");
+            let log_len = log_txt.len().saturating_sub(1);
+            let mut l_draw = log_rc;
+            DrawTextW(
+                hdc,
+                &mut log_txt[..log_len],
+                &mut l_draw,
+                windows::Win32::Graphics::Gdi::DRAW_TEXT_FORMAT(
+                    (DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX).0,
+                ),
+            );
+        } else {
+            state.buttons = Default::default();
+        }
     }
 }

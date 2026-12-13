@@ -38,6 +38,7 @@ def _default_data_dir() -> Path:
     shell.SHGetKnownFolderPath.restype = ctypes.c_long
     ole = ctypes.WinDLL("ole32", use_last_error=True)
     ole.CoTaskMemFree.argtypes = [ctypes.c_void_p]
+    ole.CoTaskMemFree.restype = None
     try:
         if shell.SHGetKnownFolderPath(ctypes.byref(folder_id), 0, None, ctypes.byref(result)) != 0 or not result.value:
             raise ContractError("unsupported_root", "Windows could not locate Documents; set FSNE_RUNS_DIR and FSNE_HISTORY_DIR")

@@ -157,6 +157,18 @@ def _rename_with_retry(src: Path, dst: Path, *, attempts: int = 10, delay: float
             time.sleep(delay * (attempt + 1))
 
 
+def replace_file_with_retry(src: Path, dst: Path, *, attempts: int = 10, delay: float = 0.15) -> None:
+    """Retry transient Windows/OneDrive/Defender locks during atomic file replacement."""
+    for attempt in range(attempts):
+        try:
+            src.replace(dst)
+            return
+        except OSError as exc:
+            if not _is_transient_windows_lock(exc) or attempt + 1 >= attempts:
+                raise
+            time.sleep(delay * (attempt + 1))
+
+
 def _swap_dir(staging: Path, target: Path, *, publish=None) -> None:
     """Atomically replace target directory with staging on both POSIX and Windows."""
     backup: Path | None = None
@@ -182,6 +194,61 @@ def _swap_dir(staging: Path, target: Path, *, publish=None) -> None:
             shutil.rmtree(backup, ignore_errors=True)
 
 
+def write_wire_slices(payload: dict, staging: Path) -> None:
+    """Pack payload and write overview.json plus all slice JSON files into staging."""
+    if "ACTIONPLANS" not in payload and "RESCUE" in payload:
+        payload = {**payload, "ACTIONPLANS": {"rescue": payload["RESCUE"]}}
+    packed = pack_payload(payload)
+    overview = build_overview(packed)
+    staging.mkdir(parents=True, exist_ok=True)
+    (staging / "overview.json").write_text(_dump_json(overview), encoding="utf-8")
+    for slice_name, key in SLICE_TO_KEY.items():
+        default: object = [] if key == "BATCH" else {}
+        (staging / f"{slice_name}.json").write_text(_dump_json(packed.get(key, default)), encoding="utf-8")
+
+
+def publish_wire_slices(
+    staging: Path,
+    source_path: Path,
+    base_wire_dir: Path,
+    *,
+    rules: dict | None = None,
+    publish=None,
+) -> Path:
+    """Stamp manifest.json against source_path and atomically publish staging into base_wire_dir."""
+    st = source_path.stat()
+    target = cache_dir_for(base_wire_dir, rules)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    manifest = {
+        "version": WIRE_VERSION,
+        "codec_version": CODEC_VERSION,
+        "classification_policy": POLICY_VERSION,
+        "data_mtime_ns": st.st_mtime_ns,
+        "data_size": st.st_size,
+        "global_filters_hash": global_filters_hash(rules),
+        "upgraded": True,
+        "slices": list(SLICE_NAMES),
+    }
+    (staging / "manifest.json").write_text(_dump_json(manifest), encoding="utf-8")
+    _swap_dir(staging, target, publish=publish)
+    if not rules:
+        # Best-effort prune of sibling gf-* caches whose manifest no longer matches source_path.
+        for sibling in base_wire_dir.glob("gf-*"):
+            if sibling.is_dir():
+                try:
+                    sib_manifest = json.loads((sibling / "manifest.json").read_text(encoding="utf-8"))
+                    if (
+                        sib_manifest.get("classification_policy") == POLICY_VERSION
+                        and sib_manifest.get("data_mtime_ns") == st.st_mtime_ns
+                        and sib_manifest.get("data_size") == st.st_size
+                    ):
+                        continue
+                except (OSError, ValueError):
+                    pass
+                shutil.rmtree(sibling, ignore_errors=True)
+    return target
+
+
 def write_wire_cache(
     payload: dict,
     source_path: Path,
@@ -191,48 +258,13 @@ def write_wire_cache(
     publish=None,
 ) -> Path:
     """Stage and atomically publish a pre-packed wire/ split cache for payload."""
-    if "ACTIONPLANS" not in payload and "RESCUE" in payload:
-        payload = {**payload, "ACTIONPLANS": {"rescue": payload["RESCUE"]}}
-    packed = pack_payload(payload)
-    overview = build_overview(packed)
-    st = source_path.stat()
     target = cache_dir_for(base_wire_dir, rules)
     target.parent.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=f".{target.name}-new-", dir=target.parent))
     try:
-        (staging / "overview.json").write_text(_dump_json(overview), encoding="utf-8")
-        for slice_name, key in SLICE_TO_KEY.items():
-            default: object = [] if key == "BATCH" else {}
-            (staging / f"{slice_name}.json").write_text(_dump_json(packed.get(key, default)), encoding="utf-8")
-        manifest = {
-            "version": WIRE_VERSION,
-            "codec_version": CODEC_VERSION,
-            "classification_policy": POLICY_VERSION,
-            "data_mtime_ns": st.st_mtime_ns,
-            "data_size": st.st_size,
-            "global_filters_hash": global_filters_hash(rules),
-            "upgraded": True,
-            "slices": list(SLICE_NAMES),
-        }
-        (staging / "manifest.json").write_text(_dump_json(manifest), encoding="utf-8")
-        _swap_dir(staging, target, publish=publish)
-        if not rules:
-            # Best-effort prune of sibling gf-* caches whose manifest no longer matches source_path.
-            for sibling in base_wire_dir.glob("gf-*"):
-                if sibling.is_dir():
-                    try:
-                        sib_manifest = json.loads((sibling / "manifest.json").read_text(encoding="utf-8"))
-                        if (
-                            sib_manifest.get("classification_policy") == POLICY_VERSION
-                            and sib_manifest.get("data_mtime_ns") == st.st_mtime_ns
-                            and sib_manifest.get("data_size") == st.st_size
-                        ):
-                            continue
-                    except (OSError, ValueError):
-                        pass
-                    shutil.rmtree(sibling, ignore_errors=True)
+        write_wire_slices(payload, staging)
+        return publish_wire_slices(staging, source_path, base_wire_dir, rules=rules, publish=publish)
     except BaseException:
         if staging.exists():
             shutil.rmtree(staging, ignore_errors=True)
         raise
-    return target

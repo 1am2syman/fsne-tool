@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import errno
+import faulthandler
 import importlib
 import json
 import logging
@@ -14,6 +15,7 @@ import sys
 import tempfile
 import threading
 import time
+from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
 from typing import cast
@@ -31,17 +33,31 @@ from server.updater import AppControl
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def _prune_stale_caches(state_dir: Path, active_cache: Path | None, started_at: float) -> None:
-    """Best-effort cleanup of orphaned backend-cache-* dirs left by crashed runs."""
+def _prune_stale_caches(
+    state_dir: Path,
+    active_cache: Path | None,
+    started_at: float,
+    *,
+    runs_dir: Path | None = None,
+) -> None:
+    """Best-effort cleanup of orphaned cache and wire staging dirs left by crashed runs."""
     try:
         active_resolved = active_cache.resolve() if active_cache is not None else None
     except OSError:
         active_resolved = active_cache
+    candidates: list[Path] = []
     try:
-        entries = list(state_dir.glob("backend-cache-*"))
+        candidates.extend(state_dir.glob("backend-cache-*"))
     except OSError:
-        return
-    for entry in entries:
+        pass
+    if active_cache is not None:
+        with suppress(OSError):
+            candidates.extend((active_cache / "sample-wire").glob(".sample-wire-stage-*"))
+            candidates.extend((active_cache / "classify-stage").glob(".classify-*"))
+    if runs_dir is not None:
+        with suppress(OSError):
+            candidates.extend(runs_dir.glob("RUN-*/wire/.wire-stage-*"))
+    for entry in candidates:
         try:
             if not entry.is_dir():
                 continue
@@ -78,6 +94,12 @@ def _listener(host: str, port: int) -> socket.socket:
 
 
 def main(*, provision: bool = False) -> None:
+    os.environ.setdefault("POLARS_MAX_THREADS", "2")
+    try:
+        if sys.stderr is not None:
+            faulthandler.enable(all_threads=True)
+    except (OSError, ValueError, RuntimeError):
+        pass
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--desktop", action="store_true", help="run the private desktop backend")
     parser.add_argument("--host", default=None)
@@ -184,6 +206,7 @@ def main(*, provision: bool = False) -> None:
         threading.Thread(
             target=_prune_stale_caches,
             args=(config.state_dir, cache_dir, started_at),
+            kwargs={"runs_dir": store.dir},
             name="fsne-prune-cache",
             daemon=True,
         ).start()

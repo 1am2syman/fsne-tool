@@ -14,6 +14,7 @@ pub struct BootSnapshot {
     pub progress: String,
     pub error: Option<String>,
     pub seq: Option<i64>,
+    pub pid: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -166,11 +167,15 @@ pub fn parse_boot_snapshot(json: &str) -> Option<BootSnapshot> {
     let progress = extract_json_string(json, "progress").unwrap_or_default();
     let error = extract_json_string(json, "error");
     let seq = extract_json_i64(json, "seq");
+    let pid = extract_json_i64(json, "pid")
+        .filter(|&v| v > 0)
+        .and_then(|v| u32::try_from(v).ok());
     Some(BootSnapshot {
         ready,
         progress,
         error,
         seq,
+        pid,
     })
 }
 
@@ -319,7 +324,7 @@ mod tests {
 
     #[test]
     fn parses_boot_and_app_snapshots_ignoring_nested_keys() {
-        let boot_json = r#"{"ready":false,"progress":"Opening \"your\" data","error":null,"painted":[],"seq":4}"#;
+        let boot_json = r#"{"ready":false,"progress":"Opening \"your\" data","error":null,"painted":[],"seq":4,"pid":14820}"#;
         let boot = parse_boot_snapshot(boot_json).unwrap();
         assert_eq!(
             boot,
@@ -328,6 +333,7 @@ mod tests {
                 progress: "Opening \"your\" data".to_string(),
                 error: None,
                 seq: Some(4),
+                pid: Some(14820),
             }
         );
 

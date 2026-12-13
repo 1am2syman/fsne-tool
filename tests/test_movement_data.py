@@ -112,32 +112,36 @@ def test_existing_run_upgrades_once_from_private_snapshots_without_changing_froz
             'MEASURES': {'stock_bdt': 987.65}, 'NOTACTIONABLES': {'cols': COLS}}
     (folder / 'data.json').write_text(json.dumps(data))
     frozen = {p: p.read_bytes() for p in folder.rglob('*') if p.suffix in {'.xlsx', '.parquet'}}
+    from server.app import WirePreparer
+
     with running_server(store) as port:
-        connection = http.client.HTTPConnection('127.0.0.1', port)
-        connection.request('GET', '/?run=' + run['id'])
-        response = connection.getresponse()
-        html = response.read().decode()
-        assert response.status == 200, html
-        assert 'const WIRE_SLICES = true;' in html
-        embedded = extract_legacy(html)
-        slices = {}
-        for slice_name, key in (('series', 'SERIES'), ('status', 'STATUS')):
-            connection.request('GET', f'/api/runs/{run["id"]}/data/{slice_name}')
-            sr = connection.getresponse()
-            assert sr.status == 200
-            slices[key] = json.loads(sr.read().decode())
-        upgraded = {**embedded, **unpack_payload(slices)}
-        assert upgraded['SERIES']['scope'] == 'all-stock'
-        assert upgraded['SERIES']['total'][0][0]['o'] == 2100
-        assert upgraded['SERIES']['doh'] == data['SERIES']['doh']
-        assert upgraded['STATUS'] == data['STATUS']
-        assert upgraded['MEASURES'] == data['MEASURES']
-        assert json.loads((folder / 'data.json').read_text())['SERIES'] == upgraded['SERIES']
-        with patch('server.app.read_raw_reports', side_effect=AssertionError('Upgrade must be cached')):
+        connection = http.client.HTTPConnection('127.0.0.1', port, timeout=30)
+        try:
             connection.request('GET', '/?run=' + run['id'])
             response = connection.getresponse()
-            assert response.status == 200
-            response.read()
-        connection.close()
+            html = response.read().decode()
+            assert response.status == 200, html
+            assert 'const WIRE_SLICES = true;' in html
+            slices = {}
+            for slice_name, key in (('series', 'SERIES'), ('status', 'STATUS')):
+                connection.request('GET', f'/api/runs/{run["id"]}/data/{slice_name}')
+                sr = connection.getresponse()
+                assert sr.status == 200
+                slices[key] = json.loads(sr.read().decode())
+            with patch.object(WirePreparer, '_run_worker', side_effect=AssertionError('Upgrade must be cached')):
+                connection.request('GET', '/?run=' + run['id'])
+                response = connection.getresponse()
+                warm_html = response.read().decode()
+                assert response.status == 200
+            embedded = extract_legacy(warm_html)
+            upgraded = {**embedded, **unpack_payload(slices)}
+            assert upgraded['SERIES']['scope'] == 'all-stock'
+            assert upgraded['SERIES']['total'][0][0]['o'] == 2100
+            assert upgraded['SERIES']['doh'] == data['SERIES']['doh']
+            assert upgraded['STATUS'] == data['STATUS']
+            assert upgraded['MEASURES'] == data['MEASURES']
+            assert json.loads((folder / 'data.json').read_text())['SERIES'] == upgraded['SERIES']
+        finally:
+            connection.close()
     for path, content in frozen.items():
         assert path.read_bytes() == content

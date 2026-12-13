@@ -6,6 +6,7 @@ import contextvars
 import shutil
 import tempfile
 import threading
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -14,6 +15,35 @@ if TYPE_CHECKING:
 
 _REPAIR_LOCK = threading.Lock()
 _PUBLICATION = contextvars.ContextVar("saved_report_publication", default=None)
+
+
+def _is_transient_windows_lock(exc: OSError) -> bool:
+    return getattr(exc, "winerror", None) in (5, 32, 33) or isinstance(exc, PermissionError)
+
+
+def _parquet_ready(path: Path) -> bool:
+    try:
+        return path.is_file() and path.stat().st_size > 0
+    except OSError:
+        return False
+
+
+def _publish_parquet_record(staged: Path, parquet: Path, *, attempts: int = 10, delay: float = 0.15) -> None:
+    """Publish an immutable repaired Parquet file safely across concurrent processes on Windows NTFS."""
+    for attempt in range(attempts):
+        if _parquet_ready(parquet):
+            return
+        try:
+            staged.replace(parquet)
+            return
+        except OSError as exc:
+            # Another process (e.g. wire_worker vs. main server) may have published the identical
+            # immutable Parquet record and opened/mmapped it, causing MoveFileExW WinError 5/32/183.
+            if _parquet_ready(parquet):
+                return
+            if not (_is_transient_windows_lock(exc) or isinstance(exc, FileExistsError)) or attempt + 1 >= attempts:
+                raise
+            time.sleep(delay * (attempt + 1))
 
 
 @contextlib.contextmanager
@@ -39,21 +69,23 @@ def _parquet_record(path: Path) -> Path:
     in the app process. Saving the cache requires a writable history directory.
     """
     parquet = path.with_suffix(".parquet")
-    if parquet.is_file():
+    if _parquet_ready(parquet):
         return parquet
     with _REPAIR_LOCK:
-        if not parquet.is_file():
+        if not _parquet_ready(parquet):
             import polars as pl
 
             frame = pl.read_excel(path.read_bytes(), sheet_id=1, infer_schema_length=0)
-            with tempfile.TemporaryDirectory(prefix=".history-parquet-", dir=path.parent) as directory:
+            with tempfile.TemporaryDirectory(
+                prefix=".history-parquet-", dir=path.parent, ignore_cleanup_errors=True,
+            ) as directory:
                 staged = Path(directory) / "record.parquet"
                 frame.write_parquet(staged)
-                # Another publisher may have supplied the authoritative record
-                # while Excel was being parsed. Keep that record when present.
+                # Another publisher or subprocess may have supplied the authoritative
+                # record while Excel was being parsed. Keep that record when present.
                 with publication_scope():
-                    if not parquet.is_file():
-                        staged.replace(parquet)
+                    if not _parquet_ready(parquet):
+                        _publish_parquet_record(staged, parquet)
     return parquet
 
 

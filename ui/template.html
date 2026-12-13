@@ -1046,11 +1046,15 @@ main:has(#v-reports.on #r-overview:not([hidden])){min-width:0;overflow:hidden}
 #navExportAll:disabled{opacity:.5;cursor:default}
 #v-reports:has(#r-overview:not([hidden])) :is(#exportBtn,#qfGuideBtn){display:none}
 #overviewMonths{display:none}
-#v-reports:has(#r-overview:not([hidden])) #overviewMonths{display:inline-flex}
+#v-reports:has(#r-overview:not([hidden])) #overviewMonths:not(:empty){display:inline-flex}
 #r-overview{--ov-overlap:clamp(34px,5vh,50px);--ov-line:#1b2a4a;--ov-grid:#eef0f4;--ov-exp:#f1d49c;--ov-tick:#a3a8b4;--ov-lift:0 12px 28px -14px rgba(15,28,56,.32),0 1px 2px rgba(16,24,40,.05)}
 [data-theme=dark] #r-overview{--ov-line:#9db0dc;--ov-grid:#22252b;--ov-exp:#7d6026;--ov-tick:#5d6372;--ov-lift:0 12px 28px -16px rgba(0,0,0,.7)}
 #r-overview:not([hidden]){flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}
 .ov-empty{margin:auto;color:var(--ink3)}
+.ov-prep{margin:auto;max-width:460px;padding:24px 28px;border:1px solid var(--line);border-radius:12px;background:var(--surface);text-align:center;box-shadow:0 1px 2px rgba(16,24,40,.04)}
+.ov-prep h2{font-size:16px;font-weight:600;color:var(--ink);margin:0 0 8px}
+.ov-prep p{font-size:13px;line-height:1.5;color:var(--ink2);margin:0}
+.ov-prep .ov-prep-actions{margin-top:14px;display:flex;justify-content:center;gap:8px}
 .ov-plot{position:relative;flex:1;min-width:0;min-height:0}
 .ov-plot>svg{position:absolute;left:0;top:0;display:block;width:100%;height:100%;stroke:none;stroke-width:1;fill:none;overflow:visible}
 .ov-hero{flex:none;min-height:calc(64vh - 280px);display:grid;grid-template-columns:max-content minmax(0,1fr);gap:32px;padding:clamp(16px,2.6vh,24px) 28px calc(var(--ov-overlap) + clamp(8px,1.4vh,18px));border-radius:16px;color:#fff;
@@ -2462,7 +2466,7 @@ function ensureReportData(k){
 }
 let repLoadSeq=0;
 function prefetchSlices(){
-  if(!WIRE_SLICES||!HAS_REPORT)return;
+  if(!WIRE_SLICES||!HAS_REPORT||STATUS._pending_upgrade)return;
   const order=['status','series','actionplans','batch','transfer','salespush','notactionables'];
   let idx=0;
   const step=()=>{
@@ -2548,7 +2552,7 @@ $$('.item[data-view]').forEach(b=>b.onclick=()=>{
   $$('.item[data-view]').forEach(x=>{x.toggleAttribute('aria-current',cur(x)&&!(x.dataset.view==='reports'&&!x.dataset.r))}); $$('.item[aria-current]').forEach(x=>x.setAttribute('aria-current','page'));
   $$('.view').forEach(v=>v.classList.toggle('on',v.id==='v-'+b.dataset.view));
   if(b.dataset.view==='reports'){
-    if(STATUS._pending_upgrade)openPendingSample();
+    if(STATUS._pending_upgrade)openPendingReport();
     else showRep(curRep);
   }
 });
@@ -2619,25 +2623,78 @@ function table({t,cols,rows,sort,onSort,foot,emptyMsg,onSelect,groups}){
 }
 const cmp=(k,d)=>(a,b)=>{const x=a[k],y=b[k];if(x==null&&y==null)return 0;if(x==null)return 1;if(y==null)return -1;return (typeof x==='string'?x.localeCompare(y):x-y)*d};
 
-let sampleLoad;
-function openPendingSample(){
-  $('#repName').textContent='Sample report';
+let pendingReportLoad,pendingReportReady=false;
+function openPendingReport(){
+  ['overview','batch','move','status','transfer','salespush','plan','evolution','not-actionables'].forEach(n=>$('#r-'+n).hidden=n!=='overview');
+  const ap=ACTION_PLANS.includes(curRep);
+  $('#repGroup').textContent=ap?'Action plans':'Reports';
+  $('#repName').textContent=RUN_ID?`${RUN_ID} · Preparing report`:'Sample report';
+  $('#repRange').hidden=true;
+  $('#unitTools').hidden=true;
+  $('#repRun').textContent='Preparing report…';
+  $('#repDate').hidden=true;
+  $('#repSep').hidden=false;
   const panel=$('#r-overview');
   panel.hidden=false;
-  if(sampleLoad)return;
-  panel.innerHTML='<p class="ov-empty" role="status">Preparing the saved sample report…</p>';
-  sampleLoad=fetch(rcApi('data/overview'),{cache:'no-cache'}).then(response=>{
-    if(!response.ok)throw new Error(`HTTP ${response.status}`);
-    if($('#v-reports').classList.contains('on')){
-      sessionStorage.setItem('fsne.sample-report',curRep);
-      location.reload();
+  const showPendingError=msg=>{
+    const label=RUN_ID?`report data for ${esc(RUN_ID)}`:'the sample report';
+    panel.innerHTML=`<div class="ov-prep" role="alert"><h2>Could not prepare ${label}</h2><p>${esc(msg||'Unexpected error')}</p><div class="ov-prep-actions"><button type="button" class="btn sm" id="retryPendingReport">Retry</button></div></div>`;
+    const retry=$('#retryPendingReport');
+    if(retry)retry.onclick=()=>{sessionStorage.removeItem('fsne.pending-reloads');pendingReportReady=false;openPendingReport()};
+  };
+  const reloadPrepared=()=>{
+    const reloadKey=`${RUN_ID||''}|${RUN_REVISION||''}`;
+    let count=0;
+    try{
+      const prev=JSON.parse(sessionStorage.getItem('fsne.pending-reloads')||'null');
+      if(prev&&prev.key===reloadKey&&(Date.now()-Number(prev.at||0))<30000)count=Number(prev.count||0);
+    }catch{}
+    if(count>=2){
+      showPendingError('Report data changed repeatedly while reloading. Click Retry to try again.');
+      return;
     }
+    sessionStorage.setItem('fsne.pending-reloads',JSON.stringify({key:reloadKey,count:count+1,at:Date.now()}));
+    sessionStorage.setItem('fsne.pending-report',JSON.stringify({runId:RUN_ID||null,rep:curRep}));
+    location.reload();
+  };
+  if(pendingReportReady){reloadPrepared();return}
+  if(pendingReportLoad)return;
+  const heading=RUN_ID?`Preparing updated report data for ${esc(RUN_ID)}…`:'Preparing the saved sample report…';
+  panel.innerHTML=`<div class="ov-prep" role="status"><h2>${heading}</h2><p>FSNE is updating cached views after an app update or filter change. Upload, Runs, Storage, and app controls remain available while this finishes.</p></div>`;
+  const revision=RUN_REVISION?'?revision='+encodeURIComponent(RUN_REVISION):'';
+  const url=rcApi((RUN_ID?'runs/'+encodeURIComponent(RUN_ID)+'/':'')+'data/overview'+revision);
+  pendingReportLoad=fetch(url,{cache:'no-cache'}).then(async response=>{
+    if(response.status===409&&RUN_REVISION){reloadPrepared();return}
+    if(!response.ok){
+      let detail=`HTTP ${response.status}`;
+      try{const body=await response.json();if(body&&body.error)detail=body.error;}catch{}
+      throw new Error(detail);
+    }
+    pendingReportReady=true;
+    if($('#v-reports').classList.contains('on'))reloadPrepared();
   }).catch(error=>{
-    panel.textContent=`Could not load the sample report (${error.message}). Select a report to retry.`;
-  }).finally(()=>{sampleLoad=null});
+    showPendingError(error.message||'Unexpected error');
+  }).finally(()=>{pendingReportLoad=null});
 }
 
 // Uploads and run management work while the sample is prepared.
+if(WIRE_SLICES&&STATUS._pending_upgrade){
+  const rawPending=sessionStorage.getItem('fsne.pending-report')||sessionStorage.getItem('fsne.sample-report');
+  if(rawPending){
+    sessionStorage.removeItem('fsne.pending-report');
+    sessionStorage.removeItem('fsne.sample-report');
+    let targetRep=null;
+    try{
+      const parsed=JSON.parse(rawPending);
+      if(parsed&&typeof parsed==='object'){
+        if((parsed.runId||null)===(RUN_ID||null))targetRep=parsed.rep;
+      }else if(!RUN_ID&&typeof rawPending==='string'){
+        targetRep=rawPending;
+      }
+    }catch{if(!RUN_ID)targetRep=rawPending}
+    if(targetRep)$$('.item[data-r]').find(button=>button.dataset.r===targetRep)?.click();
+  }
+}
 if(!HAS_REPORT||STATUS._pending_upgrade)return;
 
 /* Report cells carry explicit evolution scopes; the same chart is moved into a modal and restored on close. */
@@ -5271,10 +5328,21 @@ $('#exportBtn').onclick=async()=>{
   curRep==='evolution'?toast(window.FSNE&&window.FSNE.evolution&&window.FSNE.evolution.exportCsv()?'Exported flows':'Nothing to export'):curRep==='transfer'?exportTransfer():curRep==='salespush'?exportSP():curRep==='not-actionables'?exportNotActionables():curRep==='move'?exportMovement():ACTION_PLANS.includes(curRep)?exportRescue():toast('Export is not connected yet');
 };
 if(WIRE_SLICES){
-  if(!RUN_ID){
-    const sampleReport=sessionStorage.getItem('fsne.sample-report');
-    sessionStorage.removeItem('fsne.sample-report');
-    $$('.item[data-r]').find(button=>button.dataset.r===sampleReport)?.click();
+  sessionStorage.removeItem('fsne.pending-reloads');
+  const rawPending=sessionStorage.getItem('fsne.pending-report')||sessionStorage.getItem('fsne.sample-report');
+  sessionStorage.removeItem('fsne.pending-report');
+  sessionStorage.removeItem('fsne.sample-report');
+  if(rawPending){
+    let targetRep=null;
+    try{
+      const parsed=JSON.parse(rawPending);
+      if(parsed&&typeof parsed==='object'){
+        if((parsed.runId||null)===(RUN_ID||null))targetRep=parsed.rep;
+      }else if(!RUN_ID&&typeof rawPending==='string'){
+        targetRep=rawPending;
+      }
+    }catch{if(!RUN_ID)targetRep=rawPending}
+    if(targetRep)$$('.item[data-r]').find(button=>button.dataset.r===targetRep)?.click();
   }
   if(document.readyState!=='loading')prefetchSlices();
   else document.addEventListener('DOMContentLoaded',prefetchSlices,{once:true});

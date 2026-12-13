@@ -141,6 +141,12 @@ class _Lifecycle:
                 raise ContractError("stopping", "Backend cannot become ready after stopping")
             self._state = "ready"
 
+    def cancel_staging(self, *, kind: str) -> None:
+        with self._condition:
+            for op in self._operations.values():
+                if op._summary.kind == kind and op._summary.phase == "staging":
+                    op._cancel.set()
+
     def request_stop(self, *, confirm_active: bool = False) -> bool:
         with self._condition:
             if self._state not in ("starting", "ready"):

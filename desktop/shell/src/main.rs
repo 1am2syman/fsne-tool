@@ -9,6 +9,7 @@
 mod animation;
 mod config;
 mod protocol;
+mod shell_state;
 
 #[cfg(windows)]
 mod backend;

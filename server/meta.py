@@ -9,7 +9,7 @@ from datetime import UTC, date, datetime, timedelta
 
 STATUSES = ("Actionable", "Not actionable", "Incorrect Stock", "RSL>10M_Good stock")
 POLICY_VERSION = 3
-TRANSIENT_META = frozenset({"view_label", "view_flag", "classification"})
+TRANSIENT_META = frozenset({"view_label", "view_flag", "classification", "classification_pending"})
 LABELS = {
     "provisional": "Pre-action plan view",
     "plan_uploaded": "Action plan view (not settled)",

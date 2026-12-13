@@ -3,9 +3,9 @@
   "target": "x86_64-pc-windows-msvc",
   "aumid": "FSNE.Tool.Desktop",
   "webview2_loader": "WebView2LoaderStatic.lib (webview2-com-sys 0.39.1)",
-  "sha256": "a9759a5746d7849c446c06feada177ee779a7df05a2ee14b06d6474b6ba120fc",
+  "sha256": "af3dde1173468a0b85bd9c31a467da903d38effcbdb780225188c727b57450a8",
   "pe": {
-    "size": 548352,
+    "size": 574976,
     "machine": "0x8664",
     "subsystem": 2,
     "dll_characteristics": "0x8160",
