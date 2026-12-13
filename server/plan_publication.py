@@ -8,9 +8,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import shutil
 import stat
+import sys
+import time
 import uuid
 from pathlib import Path
 
@@ -18,11 +21,136 @@ from .errors import RunError
 
 JOURNAL = "plan-publication.json"
 _IS_WINDOWS = os.name == "nt"
+_TRANSIENT_WINERRORS = frozenset({5, 32, 33})
+_WINDOWS_LOCK_ATTEMPTS = 20
+_STAGE_CLEANUP_ATTEMPTS = 6
+_LOG = logging.getLogger(__name__)
+
+
+def _is_transient_windows_lock(exc: BaseException) -> bool:
+    """True for transient Windows sharing/AV/sync locks (never plain POSIX/injected OSError)."""
+    if not _IS_WINDOWS or not isinstance(exc, OSError):
+        return False
+    return isinstance(exc, PermissionError) or getattr(exc, "winerror", None) in _TRANSIENT_WINERRORS
+
+
+def _retry_delay(attempt: int) -> float:
+    return min(0.05 * (attempt + 1), 0.5)
+
+
+def retry_windows_lock(action, *, attempts: int = _WINDOWS_LOCK_ATTEMPTS):
+    """Run ``action`` with short progressive retries on transient Windows file locks."""
+    for attempt in range(attempts):
+        try:
+            return action()
+        except OSError as exc:
+            if not _is_transient_windows_lock(exc) or attempt + 1 >= attempts:
+                raise
+            time.sleep(_retry_delay(attempt))
+
+
+def _clear_readonly_if_private(path: Path) -> None:
+    """Clear read-only bit on a private non-symlink file so Windows replace/unlink can proceed."""
+    try:
+        if path.is_symlink() or not path.exists():
+            return
+        info = path.stat()
+        is_dir = stat.S_ISDIR(info.st_mode)
+        if (not is_dir and info.st_nlink > 1) or (info.st_mode & stat.S_IWRITE):
+            return
+        os.chmod(path, info.st_mode | stat.S_IWRITE)
+    except OSError:
+        return
+
+
+def replace_path(src: Path, dst: Path, *, attempts: int = _WINDOWS_LOCK_ATTEMPTS) -> None:
+    """Atomically replace ``dst`` with ``src``, retrying transient Windows locks."""
+    for attempt in range(attempts):
+        try:
+            src.replace(dst)
+            return
+        except OSError as exc:
+            if not _is_transient_windows_lock(exc) or attempt + 1 >= attempts:
+                raise
+            _clear_readonly_if_private(dst)
+            time.sleep(_retry_delay(attempt))
+
+
+def unlink_path(path: Path, *, missing_ok: bool = True, attempts: int = _WINDOWS_LOCK_ATTEMPTS) -> None:
+    """Remove ``path``, retrying transient Windows locks and clearing private read-only bits."""
+    for attempt in range(attempts):
+        try:
+            path.unlink(missing_ok=missing_ok)
+            return
+        except OSError as exc:
+            if not _is_transient_windows_lock(exc) or attempt + 1 >= attempts:
+                raise
+            _clear_readonly_if_private(path)
+            time.sleep(_retry_delay(attempt))
+
+
+def cleanup_stage(path: Path, *, attempts: int = _STAGE_CLEANUP_ATTEMPTS) -> None:
+    """Best-effort removal of a private temporary/stage directory.
+
+    Retries transient Windows locks and clears read-only attributes on private
+    files, but never raises so cleanup cannot mask an upstream error or turn an
+    already-committed publication into a failure.
+    """
+    if not path.exists():
+        return
+
+    def handle_error(operation, entry_path, exc) -> None:
+        entry = Path(entry_path)
+        if isinstance(exc, PermissionError) and not entry.is_symlink():
+            try:
+                info = entry.stat()
+                is_dir = stat.S_ISDIR(info.st_mode)
+                if (is_dir or info.st_nlink <= 1) and not (info.st_mode & stat.S_IWRITE):
+                    os.chmod(entry, info.st_mode | stat.S_IWRITE)
+                    operation(entry_path)
+                    return
+            except OSError:
+                pass
+        raise exc
+
+    rmtree_kwargs = (
+        {"onexc": handle_error}
+        if sys.version_info >= (3, 12)
+        else {"onerror": lambda op, p, info: handle_error(op, p, info[1])}
+    )
+    for attempt in range(attempts):
+        if not path.exists():
+            return
+        try:
+            shutil.rmtree(path, **rmtree_kwargs)
+            return
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            if not _is_transient_windows_lock(exc) or attempt + 1 >= attempts:
+                _LOG.warning("Leftover staging directory could not be removed (%s): %s", path.name, exc)
+                return
+            time.sleep(_retry_delay(attempt))
 
 
 def digest(path: Path) -> str:
-    with path.open("rb") as handle:
-        return hashlib.file_digest(handle, "sha256").hexdigest()
+    def _read_digest() -> str:
+        with path.open("rb") as handle:
+            return hashlib.file_digest(handle, "sha256").hexdigest()
+
+    return retry_windows_lock(_read_digest)
+
+
+def _copy_sync_digest(source: Path, dest: Path) -> str:
+    """Copy ``source`` to ``dest``, compute SHA-256, and flush the active writable handle."""
+    hasher = hashlib.sha256()
+    with source.open("rb") as src, dest.open("wb") as dst:
+        while chunk := src.read(1 << 20):
+            dst.write(chunk)
+            hasher.update(chunk)
+        dst.flush()
+        os.fsync(dst.fileno())
+    return hasher.hexdigest()
 
 
 def sync_dir(path: Path) -> None:
@@ -42,26 +170,34 @@ def sync_file(path: Path) -> None:
     Windows ``FlushFileBuffers`` (behind CRT ``_commit`` / ``os.fsync``)
     requires ``GENERIC_WRITE``, so opening ``rb`` fails with ``EBADF``.
     Opening ``r+b`` uses the same writable-handle path across platforms without
-    modifying file contents.
+    modifying file contents, retrying transient Windows AV/sync read locks.
     """
-    try:
-        with path.open("r+b") as handle:
-            os.fsync(handle.fileno())
-        return
-    except PermissionError:
-        if not _IS_WINDOWS:
-            with path.open("rb") as handle:
-                os.fsync(handle.fileno())
-            return
-        mode = path.stat().st_mode
-        if mode & stat.S_IWRITE:
-            raise
-        os.chmod(path, mode | stat.S_IWRITE)
+    if not _IS_WINDOWS:
         try:
             with path.open("r+b") as handle:
                 os.fsync(handle.fileno())
-        finally:
-            os.chmod(path, mode)
+        except PermissionError:
+            with path.open("rb") as handle:
+                os.fsync(handle.fileno())
+        return
+
+    def _flush_windows() -> None:
+        try:
+            with path.open("r+b") as handle:
+                os.fsync(handle.fileno())
+            return
+        except PermissionError:
+            mode = path.stat().st_mode
+            if mode & stat.S_IWRITE:
+                raise
+            os.chmod(path, mode | stat.S_IWRITE)
+            try:
+                with path.open("r+b") as handle:
+                    os.fsync(handle.fileno())
+            finally:
+                os.chmod(path, mode)
+
+    retry_windows_lock(_flush_windows)
 
 
 def sync_tree(root: Path) -> None:
@@ -75,11 +211,17 @@ def sync_tree(root: Path) -> None:
 
 def atomic_json(path: Path, value: dict) -> None:
     temp = path.with_name(path.name + ".tmp")
-    with temp.open("w", encoding="utf-8") as handle:
-        json.dump(value, handle, ensure_ascii=False, allow_nan=False, indent=1)
-        handle.flush()
-        os.fsync(handle.fileno())
-    temp.replace(path)
+
+    def _write_temp() -> None:
+        if _IS_WINDOWS:
+            _clear_readonly_if_private(temp)
+        with temp.open("w", encoding="utf-8") as handle:
+            json.dump(value, handle, ensure_ascii=False, allow_nan=False, indent=1)
+            handle.flush()
+            os.fsync(handle.fileno())
+
+    retry_windows_lock(_write_temp)
+    replace_path(temp, path)
     sync_dir(path.parent)
 
 
@@ -100,16 +242,18 @@ def preserve_revision(run: Path, revision: str, names: list[str]) -> None:
             if source.is_file():
                 dest = stage / name
                 dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(source, dest)
-                manifest[name] = digest(dest)
+                # Copy, hash, and fsync on one active writable handle so we never
+                # re-read large files or reopen them r+b against AV/sync scanners.
+                manifest[name] = _copy_sync_digest(source, dest)
         atomic_json(stage / "manifest.json", {"revision": revision, "files": manifest})
-        sync_tree(stage)
-        stage.replace(target)
+        for path in sorted((p for p in stage.rglob("*") if p.is_dir()), key=lambda p: len(p.parts), reverse=True):
+            sync_dir(path)
+        sync_dir(stage)
+        replace_path(stage, target)
         sync_dir(root)
         sync_dir(run)
     finally:
-        if stage.exists():
-            shutil.rmtree(stage)
+        cleanup_stage(stage)
 
 
 def recover(run: Path) -> None:
@@ -128,7 +272,7 @@ def recover(run: Path) -> None:
                 raise ValueError("invalid publication target")
             target = run / relative
             if expected is None:
-                target.unlink(missing_ok=True)
+                unlink_path(target, missing_ok=True)
                 sync_dir(target.parent)
                 continue
             source = stage / relative
@@ -138,20 +282,26 @@ def recover(run: Path) -> None:
                 continue
             target.parent.mkdir(parents=True, exist_ok=True)
             temporary = target.with_name(target.name + ".publishing")
-            with source.open("rb") as src, temporary.open("wb") as dst:
-                shutil.copyfileobj(src, dst)
-                dst.flush()
-                os.fsync(dst.fileno())
-            temporary.replace(target)
+
+            def _stage_copy(src_path: Path = source, tmp_path: Path = temporary) -> None:
+                if _IS_WINDOWS:
+                    _clear_readonly_if_private(tmp_path)
+                with src_path.open("rb") as src, tmp_path.open("wb") as dst:
+                    shutil.copyfileobj(src, dst)
+                    dst.flush()
+                    os.fsync(dst.fileno())
+
+            retry_windows_lock(_stage_copy)
+            replace_path(temporary, target)
             sync_dir(target.parent)
         sync_dir(run)
-        journal.unlink()
+        unlink_path(journal, missing_ok=False)
         sync_dir(run)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise RunError("Run publication is temporarily unavailable; recovery must complete before reading") from exc
     # No journal references these files now. Leftover stages after a crash here
     # are harmless and are deliberately not mistaken for committed candidates.
-    shutil.rmtree(stage, ignore_errors=True)
+    cleanup_stage(stage)
 
 
 def publish(run: Path, stage: Path, names: list[str], *, previous_revision: str, operation=None) -> None:

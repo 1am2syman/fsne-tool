@@ -155,6 +155,14 @@ _OBSOLETE_SUMMARY_KEYS = frozenset({
     "mitigation_classified_batches",
     "mitigation_reviewed_batches",
 })
+_DERIVED_SUMMARY_CACHE_KEYS = frozenset({
+    "classification",
+    "classification_policy",
+    "classification_snapshot_mtime",
+    "classification_snapshot_size",
+    "mitigation_carried_batches",
+    "mitigation_unlabelled_batches",
+})
 
 
 def _finite_number(value: object) -> float | None:
@@ -261,6 +269,22 @@ class ActionPlanCycle:
     def _persisted_meta(self, meta: dict) -> dict:
         return {k: v for k, v in meta.items() if k not in TRANSIENT_META}
 
+    def _meta_concurrency_key(self, meta: dict) -> str:
+        """Canonical persisted metadata for optimistic-concurrency checks.
+
+        Excludes derived classification cache fields that background wire or
+        classification workers may backfill onto meta['summary'] without
+        changing the run's accepted data or review state.
+        """
+        persisted = self._persisted_meta(meta)
+        summary = persisted.get("summary")
+        if isinstance(summary, dict):
+            persisted = {
+                **persisted,
+                "summary": {k: v for k, v in summary.items() if k not in _DERIVED_SUMMARY_CACHE_KEYS},
+            }
+        return json.dumps(persisted, sort_keys=True)
+
     def _publish_revision(
         self,
         run_id: str,
@@ -286,37 +310,51 @@ class ActionPlanCycle:
         try:
             with self.store.lock:
                 current = self.completed(run_id)
-                persisted = self._persisted_meta(current)
                 valid = (
                     self.store.path(run_id) == run
-                    and json.dumps(persisted, sort_keys=True) == original_meta
+                    and self._meta_concurrency_key(current) == original_meta
                     and self._signature(run) == expected_signature
                     and (recheck is None or recheck())
                 )
                 if not valid:
                     raise RunError(stale_error)
-                shutil.copytree(run / "history", stage / "history")
-                # Evolution caches are content-addressed by snapshot signature and built on demand.
+                shutil.copytree(
+                    run / "history",
+                    stage / "history",
+                    ignore=shutil.ignore_patterns("snapshot.xlsx", "snapshot.parquet"),
+                    copy_function=shutil.copyfile,
+                )
+                # Evolution caches are built on demand; movement outputs and stale action plans are rebuilt/removed.
                 shutil.copytree(
                     run / "output",
                     stage / "output",
-                    ignore=shutil.ignore_patterns("evolution"),
+                    ignore=shutil.ignore_patterns(
+                        "evolution",
+                        "action_plan.xlsx",
+                        "movement_series.parquet",
+                        "movement_parents.parquet",
+                    ),
+                    copy_function=shutil.copyfile,
                 )
                 shutil.copyfile(run / "data.json", stage / "data.json")
                 if copy_pending_to_accepted:
                     shutil.copyfile(run / "pending-plan.xlsx", stage / "accepted-plan.xlsx")
         except BaseException:
-            shutil.rmtree(stage)
+            plan_publication.cleanup_stage(stage)
             raise
         op = getattr(self.store._request, "operation", None)
         try:
             self.rebuild(run_id, saved, stage, op)
+            # Stop any background wire-cache reader on this run before swapping
+            # data.json/snapshot files under store.lock (prevents Windows lock collisions).
+            self.store.lifecycle.cancel_staging(kind="wire_upgrade", run_id=run_id)
+            self.store.lifecycle.wait_staging_drained(kind="wire_upgrade", run_id=run_id, timeout=5.0)
             with self.store.lock:
                 current = self.completed(run_id)
                 persisted = self._persisted_meta(current)
                 valid = (
                     self.store.path(run_id) == run
-                    and json.dumps(persisted, sort_keys=True) == original_meta
+                    and self._meta_concurrency_key(current) == original_meta
                     and self._signature(run) == expected_signature
                     and (recheck is None or recheck())
                 )
@@ -359,7 +397,7 @@ class ActionPlanCycle:
                 )
                 plan_publication.atomic_json(stage / "meta.json", self._persisted_meta(persisted))
                 # A stale export is always removed in the same journal.
-                (stage / "output/action_plan.xlsx").unlink(missing_ok=True)
+                plan_publication.unlink_path(stage / "output/action_plan.xlsx", missing_ok=True)
                 outputs = sorted({
                     path.relative_to(root).as_posix()
                     for root in (run, stage)
@@ -380,7 +418,7 @@ class ActionPlanCycle:
                 return self.store.get(run_id)
         finally:
             if stage.exists() and not (run / plan_publication.JOURNAL).exists():
-                shutil.rmtree(stage)
+                plan_publication.cleanup_stage(stage)
 
     def check(self, run_id: str, filename: str, stream, length: int) -> dict:
         from .runs import MAX_UPLOAD
@@ -392,9 +430,9 @@ class ActionPlanCycle:
             run = self.store.path(run_id)
             accepted, _raw_saved, lm_fallback_keys = self._accepted_with_context(run, meta)
             signature = self._signature(run)
-            original = json.dumps(self._persisted_meta(meta), sort_keys=True)
+            original = self._meta_concurrency_key(meta)
         op = getattr(self.store._request, "operation", None)
-        with tempfile.TemporaryDirectory(dir=run) as directory:
+        with tempfile.TemporaryDirectory(dir=run, ignore_cleanup_errors=True) as directory:
             path = Path(directory) / "plan.xlsx"
             remaining = length
             with path.open("wb") as handle:
@@ -416,12 +454,12 @@ class ActionPlanCycle:
                        "workbook_digest": digest(path)}
             with self.store.lock:
                 current = self.completed(run_id)
-                if (self.store.path(run_id) != run or json.dumps(self._persisted_meta(current), sort_keys=True) != original
+                if (self.store.path(run_id) != run or self._meta_concurrency_key(current) != original
                         or self._signature(run) != signature):
                     raise RunError("Run changed during upload; check the file again")
                 if op is not None:
                     op.enter_publication()
-                path.replace(run / "pending-plan.xlsx")
+                plan_publication.replace_path(path, run / "pending-plan.xlsx")
                 plan_publication.atomic_json(run / "pending-plan.json", pending)
             return {"token": token, **counts}
 
@@ -442,7 +480,7 @@ class ActionPlanCycle:
             if (token != pending["token"] or pending_sig != current_signature
                     or pending["workbook_digest"] != digest(run / "pending-plan.xlsx")):
                 raise RunError("The plan check has expired. Check the file again")
-            original = json.dumps(self._persisted_meta(meta), sort_keys=True)
+            original = self._meta_concurrency_key(meta)
             accepted, raw_saved, _ = self._accepted_with_context(run, meta)
             saved, audit_rows = plan_import.resolve_decisions(
                 accepted, pending["entries"], pending["counts"]["review"], decisions,
@@ -612,7 +650,7 @@ class ActionPlanCycle:
             signature = self._signature(run)
             if not revision or revision != signature["snapshot_revision"]:
                 raise RunError("This run changed while you were reviewing. Refresh conflicts and try again.")
-            original = json.dumps(self._persisted_meta(meta), sort_keys=True)
+            original = self._meta_concurrency_key(meta)
             raw_saved = read_saved_report(run / "history/snapshot.xlsx")
             saved, audit_rows = plan_import.resolve_conflict_decisions(raw_saved, decisions)
             new_revision = uuid.uuid4().hex
@@ -647,7 +685,13 @@ class ActionPlanCycle:
         run = self.store.path(run_id)
         hist, out = stage / "history", stage / "output"
         write_snapshot_excel(saved, hist / "snapshot.xlsx")
-        saved.write_parquet(hist / "snapshot.parquet")
+        tmp_parquet = hist / f".snapshot.{uuid.uuid4().hex[:8]}.parquet"
+        try:
+            saved.write_parquet(tmp_parquet)
+            plan_publication.replace_path(tmp_parquet, hist / "snapshot.parquet")
+        except BaseException:
+            plan_publication.unlink_path(tmp_parquet, missing_ok=True)
+            raise
         commands = [["-m", "src", name, "--history-dir", str(hist), "--output", str(out / f"{name}.parquet")]
                     for name in ("movement_series", "movement_parents")]
         commands.append(["ui/build.py", "--data-dir", str(run / "input"), "--history-dir", str(hist),
@@ -658,9 +702,16 @@ class ActionPlanCycle:
                 ChildSpec([sys.executable, *command], ROOT, dict(os.environ), stdout="capture", stderr="capture"),
                 timeout=3600, cancel_event=op.cancel_event if op is not None else None,
             )
-            with (run / "log.txt").open("a") as log:
-                log.write("\nAction plan rebuild: " + " ".join(command) + "\n"
-                          + (result.stdout or b"").decode(errors="replace") + (result.stderr or b"").decode(errors="replace"))
+            entry = (
+                "\nAction plan rebuild: " + " ".join(command) + "\n"
+                + (result.stdout or b"").decode(errors="replace") + (result.stderr or b"").decode(errors="replace")
+            )
+
+            def _append_log(text: str = entry) -> None:
+                with (run / "log.txt").open("a") as log:
+                    log.write(text)
+
+            plan_publication.retry_windows_lock(_append_log)
             if result.returncode:
                 raise RunError("Could not rebuild the action plan view. The accepted run is unchanged; see its log.")
 
@@ -791,7 +842,7 @@ class ActionPlanCycle:
             # Prepare both formats from the single validated authoritative frame
             # before replacing either published file.
             parquet = target.with_suffix(".parquet")
-            with tempfile.TemporaryDirectory(dir=history) as directory:
+            with tempfile.TemporaryDirectory(dir=history, ignore_cleanup_errors=True) as directory:
                 stage = Path(directory)
                 snapshot = self.store.path(run_id) / "history/snapshot.xlsx"
                 raw_saved = read_saved_report(snapshot)
@@ -805,18 +856,18 @@ class ActionPlanCycle:
                     op.enter_publication()
                 self.store.freeze_history_links([target, *replaced])
                 try:
-                    (stage / target.name).replace(target)
-                    (stage / parquet.name).replace(parquet)
+                    plan_publication.replace_path(stage / target.name, target)
+                    plan_publication.replace_path(stage / parquet.name, parquet)
                 except OSError:
                     for published in (target, parquet):
                         if published in originals:
                             shutil.copyfile(stage / (published.name + ".backup"), published)
                         else:
-                            published.unlink(missing_ok=True)
+                            plan_publication.unlink_path(published, missing_ok=True)
                     raise
             replaced_parquets = [p.with_suffix(".parquet") for p in replaced if p.with_suffix(".parquet").exists()]
             for old in [*replaced, *replaced_parquets]:
-                old.unlink(missing_ok=True)
+                plan_publication.unlink_path(old, missing_ok=True)
             settlement = {"time": now(), "settler": user[:255], "history_file": target.name, "history_parquet": parquet.name,
                           "without_plan": check["without_plan"], "commit": {"ok": False, "error": "Commit pending"}}
             self.store.update(run_id, plan_state="settled", settlement=settlement, archived=None, superseded_by=None)
@@ -854,10 +905,10 @@ class ActionPlanCycle:
             if op is not None:
                 op.enter_publication()
             self.store.freeze_history_links([target])
-            target.unlink(missing_ok=True)
+            plan_publication.unlink_path(target, missing_ok=True)
             parquet = target.with_suffix(".parquet")
             removed = [target, parquet] if parquet.exists() else [target]
-            parquet.unlink(missing_ok=True)
+            plan_publication.unlink_path(parquet, missing_ok=True)
             reopened = {"time": now(), "user": user[:255], "commit": {"ok": False, "error": "Commit pending"}}
             self.store.update(run_id, plan_state="plan_uploaded" if meta.get("plan_upload") else "provisional", reopened=reopened, archived=None)
             month = meta["report_date"][:7]

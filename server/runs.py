@@ -1040,7 +1040,7 @@ class Store:
             identity = {**signature, "run_id": run_id, "export_id": uuid.uuid4().hex}
             exports = run / "exports"
             exports.mkdir(exist_ok=True)
-            with tempfile.TemporaryDirectory(prefix=".export-", dir=exports) as directory:
+            with tempfile.TemporaryDirectory(prefix=".export-", dir=exports, ignore_cleanup_errors=True) as directory:
                 staged = Path(directory)
                 override = bool(meta.get("history_override"))
                 frame = write_action_plan(
@@ -1063,11 +1063,11 @@ class Store:
                 if op is not None:
                     op.enter_publication()
                 baseline = exports / identity["export_id"]
-                staged.replace(baseline)
+                plan_publication.replace_path(staged, baseline)
                 plan_publication.sync_dir(exports)
                 temporary = target.with_suffix(".tmp")
                 shutil.copyfile(baseline / "workbook.xlsx", temporary)
-                temporary.replace(target)
+                plan_publication.replace_path(temporary, target)
                 self.update(run_id, run_date=run_date, action_plan_format=plan_import.FORMAT,
                             action_plan_notes=noted, action_plan_signature=signature,
                             action_plan_export_id=identity["export_id"])
@@ -1709,6 +1709,7 @@ def write_snapshot_excel(frame, target: Path) -> None:
     """
     import polars as pl
 
+    target = Path(target)
     excel_frame = (
         frame.with_columns(pl.col("batch_index").cast(pl.String))
         if "batch_index" in frame.columns and frame.schema["batch_index"] != pl.String
@@ -1719,12 +1720,19 @@ def write_snapshot_excel(frame, target: Path) -> None:
         if "batch_index" in excel_frame.columns and excel_frame.height > 0
         else None
     )
-    excel_frame.write_excel(
-        target,
-        worksheet="Sheet1",
-        float_precision=15,
-        column_formats=column_formats,
-    )
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_name(f".{target.stem}.{uuid.uuid4().hex[:8]}.xlsx")
+    try:
+        excel_frame.write_excel(
+            temporary,
+            worksheet="Sheet1",
+            float_precision=15,
+            column_formats=column_formats,
+        )
+        plan_publication.replace_path(temporary, target)
+    except BaseException:
+        plan_publication.unlink_path(temporary, missing_ok=True)
+        raise
 
 
 def write_action_plan(
@@ -1753,7 +1761,7 @@ def write_action_plan(
     if frame.schema["batch_index"] != pl.String:
         frame = frame.with_columns(pl.col("batch_index").cast(pl.String))
     target.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=target.parent) as staging:
+    with tempfile.TemporaryDirectory(dir=target.parent, ignore_cleanup_errors=True) as staging:
         temporary = Path(staging) / target.name
         frame.write_excel(temporary, worksheet="Sheet1", float_precision=15)
         # Excel protection is an editing aid. Uploads still discard every
@@ -1787,7 +1795,7 @@ def write_action_plan(
         sheet.protection.selectUnlockedCells = False
         workbook.save(temporary)
         workbook.close()
-        temporary.replace(target)
+        plan_publication.replace_path(temporary, target)
     return frame
 
 

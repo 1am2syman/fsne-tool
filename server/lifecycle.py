@@ -33,6 +33,7 @@ class _Operation:
             if self._cancel.is_set() or self._owner._state not in ("starting", "ready"):
                 raise InterruptedError("operation cancelled before publication")
             self._summary = replace(self._summary, phase="publishing")
+            self._owner._condition.notify_all()
 
     def set_progress(self, progress: str) -> None:
         with self._owner._condition:
@@ -141,11 +142,33 @@ class _Lifecycle:
                 raise ContractError("stopping", "Backend cannot become ready after stopping")
             self._state = "ready"
 
-    def cancel_staging(self, *, kind: str) -> None:
+    def cancel_staging(self, *, kind: str, run_id: str | None = None) -> None:
         with self._condition:
             for op in self._operations.values():
-                if op._summary.kind == kind and op._summary.phase == "staging":
+                if (
+                    op._summary.kind == kind
+                    and op._summary.phase == "staging"
+                    and (run_id is None or op._summary.run_id == run_id)
+                ):
                     op._cancel.set()
+
+    def wait_staging_drained(self, *, kind: str, run_id: str | None = None, timeout: float = 5.0) -> bool:
+        """Wait until matching staging operations leave the staging phase or exit."""
+        deadline = monotonic() + timeout
+        with self._condition:
+            while True:
+                active = any(
+                    op._summary.kind == kind
+                    and op._summary.phase == "staging"
+                    and (run_id is None or op._summary.run_id == run_id)
+                    for op in self._operations.values()
+                )
+                if not active:
+                    return True
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    return False
+                self._condition.wait(remaining)
 
     def request_stop(self, *, confirm_active: bool = False) -> bool:
         with self._condition:

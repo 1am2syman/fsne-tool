@@ -318,3 +318,206 @@ def test_windows_fsync_requires_writable_descriptor_in_publish_sync_tree_and_rec
             assert not (ro_file.stat().st_mode & stat.S_IWRITE)
         finally:
             ro_file.chmod(stat.S_IREAD | stat.S_IWRITE)
+
+
+def test_windows_transient_lock_retries_sync_file_replace_and_recover(cycle):
+    """Transient Windows Defender/OneDrive locks retry cleanly across sync, preserve, and recover."""
+    from server import plan_publication
+
+    ident, run, checked = candidate(cycle)
+    real_open = Path.open
+    real_replace = Path.replace
+    real_unlink = Path.unlink
+    hits = {'sync_open': 0, 'preserve_replace': 0, 'recover_replace': 0, 'journal_unlink': 0}
+
+    def flaky_open(self_path, mode='r', *args, **kwargs):
+        if mode == 'r+b' and self_path.name == 'data.json' and hits['sync_open'] < 2:
+            hits['sync_open'] += 1
+            # Python CRT open("r+b") on FILE_SHARE_READ raises PermissionError with winerror=None.
+            raise PermissionError(13, 'Permission denied', str(self_path))
+        return real_open(self_path, mode, *args, **kwargs)
+
+    def flaky_replace(self_path, destination):
+        dest = Path(destination)
+        if self_path.name.startswith('.staging-') and hits['preserve_replace'] < 2:
+            hits['preserve_replace'] += 1
+            err = PermissionError(13, 'Access is denied', str(self_path), str(dest))
+            err.winerror = 5  # type: ignore[attr-defined]
+            raise err
+        if self_path.name == 'data.json.publishing' and hits['recover_replace'] < 2:
+            hits['recover_replace'] += 1
+            err = PermissionError(13, 'Sharing violation', str(self_path), str(dest))
+            err.winerror = 32  # type: ignore[attr-defined]
+            raise err
+        return real_replace(self_path, destination)
+
+    def flaky_unlink(self_path, *args, **kwargs):
+        if self_path == run / JOURNAL and hits['journal_unlink'] < 2:
+            hits['journal_unlink'] += 1
+            err = PermissionError(13, 'Access is denied', str(self_path))
+            err.winerror = 5  # type: ignore[attr-defined]
+            raise err
+        return real_unlink(self_path, *args, **kwargs)
+
+    with (
+        patch.object(plan_publication, '_IS_WINDOWS', True),
+        patch.object(plan_publication.time, 'sleep'),
+        patch.object(Path, 'open', flaky_open),
+        patch.object(Path, 'replace', flaky_replace),
+        patch.object(Path, 'unlink', flaky_unlink),
+    ):
+        accept(cycle, ident, checked)
+
+    assert_published(cycle, ident, run)
+    assert hits == {'sync_open': 2, 'preserve_replace': 2, 'recover_replace': 2, 'journal_unlink': 2}
+
+
+def test_windows_post_commit_stage_cleanup_permission_error_does_not_fail_publish(cycle):
+    """A locked orphaned stage directory must never turn a committed publication into PermissionError."""
+    from server import plan_publication
+
+    ident, run, checked = candidate(cycle)
+    rmtree_attempts = 0
+
+    def locked_rmtree(path, *args, **kwargs):
+        nonlocal rmtree_attempts
+        rmtree_attempts += 1
+        err = PermissionError(13, 'Access is denied', str(path))
+        err.winerror = 5  # type: ignore[attr-defined]
+        raise err
+
+    with (
+        patch.object(plan_publication, '_IS_WINDOWS', True),
+        patch.object(plan_publication.time, 'sleep'),
+        patch.object(plan_publication.shutil, 'rmtree', locked_rmtree),
+    ):
+        meta = accept(cycle, ident, checked)
+
+    assert meta['plan_state'] == 'plan_uploaded'
+    assert_published(cycle, ident, run)
+    assert rmtree_attempts >= plan_publication._STAGE_CLEANUP_ATTEMPTS
+
+
+def test_readonly_run_files_do_not_block_staging_or_publish(cycle):
+    """Read-only source files in run/history or run/output must not cause PermissionError on publish."""
+    import stat
+
+    from server import plan_publication
+
+    ident, run, checked = candidate(cycle)
+    readonly_targets = [
+        run / 'history/saved-0000.xlsx',
+        run / 'history/snapshot.xlsx',
+        run / 'history/snapshot.parquet',
+        run / 'output/inferred_report.parquet',
+        run / 'output/action_plan.xlsx',
+        run / 'data.json',
+    ]
+    for path in readonly_targets:
+        if path.exists():
+            path.chmod(stat.S_IREAD)
+    try:
+        with patch.object(plan_publication, '_IS_WINDOWS', True), patch.object(plan_publication.time, 'sleep'):
+            accept(cycle, ident, checked)
+        assert_published(cycle, ident, run)
+    finally:
+        for path in run.rglob('*'):
+            if path.is_file() and not path.is_symlink():
+                path.chmod(stat.S_IREAD | stat.S_IWRITE)
+
+
+def test_publish_cancels_in_flight_wire_upgrade_for_same_run(cycle):
+    """Publishing a revision cancels staging wire_upgrade readers on the same run without touching others."""
+    ident, run, checked = candidate(cycle)
+    other_cancelled = threading.Event()
+    target_cancelled = threading.Event()
+    started = threading.Event()
+
+    def target_reader():
+        with cycle.operation('wire_upgrade', run_id=ident) as op:
+            started.set()
+            if op.cancel_event.wait(5.0):
+                target_cancelled.set()
+
+    def other_reader(release_other: threading.Event):
+        with cycle.operation('wire_upgrade', run_id='RUN-9999') as op:
+            release_other.wait(5.0)
+            if op.cancel_event.is_set():
+                other_cancelled.set()
+
+    release_other = threading.Event()
+    t1 = threading.Thread(target=target_reader, daemon=True)
+    t2 = threading.Thread(target=other_reader, args=(release_other,), daemon=True)
+    t1.start()
+    t2.start()
+    try:
+        assert started.wait(5.0)
+        accept(cycle, ident, checked)
+        assert_published(cycle, ident, run)
+        t1.join(timeout=5.0)
+        assert target_cancelled.is_set()
+        assert not other_cancelled.is_set()
+    finally:
+        release_other.set()
+        t1.join(timeout=5.0)
+        t2.join(timeout=5.0)
+
+
+def test_http_permission_error_reports_target_basename_without_command_window(cycle):
+    """Persistent PermissionError returns actionable basename message and records diagnostics."""
+    ident, run, _ = candidate(cycle)
+    server = make_server(cycle, port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    locked = PermissionError(13, 'Access is denied', str(run / 'data.json.publishing'), None, str(run / 'data.json'))
+    locked.winerror = 5  # type: ignore[attr-defined]
+    try:
+        with patch.object(cycle.cycle, 'resolve_conflicts', side_effect=locked):
+            conn = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=10)
+            try:
+                body = json.dumps({'revision': 'rev', 'decisions': {}})
+                conn.request('POST', f'/api/runs/{ident}/conflicts/resolve', body, {'Content-Type': 'application/json'})
+                response = conn.getresponse()
+                status = response.status
+                payload = json.loads(response.read().decode('utf-8'))
+            finally:
+                conn.close()
+        assert status == 500
+        assert 'data.json' in payload['error']
+        assert str(run) not in payload['error']
+        assert 'command window' not in payload['error'].lower()
+        events = [e for e in server.diagnostics.events if e['kind'] == 'permission_denied']
+        assert events and events[-1]['target'] == 'data.json' and events[-1]['winerror'] == 5
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+def test_background_persist_classification_during_rebuild_does_not_expire_publish(cycle):
+    """Background wire/classify cache persistence onto meta['summary'] must not abort an active rebuild."""
+    from server.meta import POLICY_VERSION, run_revision
+
+    ident, run, checked = candidate(cycle)
+    snap = run / 'history/snapshot.parquet'
+    st = snap.stat()
+    meta_before = cycle.get(ident, include_classification=False)
+
+    def rebuild_with_bg_classification(*args):
+        fake_rebuild(*args)
+        cycle.persist_classification(
+            ident,
+            {
+                'classification': {'reviewed': True, 'classified': 1, 'unclassified': 0, 'conflicts': 0},
+                'classification_policy': POLICY_VERSION,
+                'classification_snapshot_mtime': st.st_mtime_ns,
+                'classification_snapshot_size': st.st_size,
+                'snapshot_name': snap.name,
+            },
+            expected_revision=run_revision(meta_before),
+        )
+
+    with patch.object(cycle.cycle, 'rebuild', side_effect=rebuild_with_bg_classification):
+        cycle.cycle.accept(ident, checked['token'], 'Reviewer')
+
+    assert_published(cycle, ident, run)

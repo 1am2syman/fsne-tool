@@ -107,7 +107,17 @@ if not _args.skip_evolution:
     except (OSError, ValueError, pl.exceptions.PolarsError) as exc:
         print(f'evolution: skipped ({exc.__class__.__name__}: {exc})')
 if _args.payload:
-    _args.payload.write_text(json.dumps(payload, separators=(',', ':'), allow_nan=False, default=str))
+    import uuid
+
+    from ui.wire_cache import replace_file_with_retry
+
+    tmp_payload = _args.payload.with_name(f'.{_args.payload.name}.{uuid.uuid4().hex[:8]}.tmp')
+    try:
+        tmp_payload.write_text(json.dumps(payload, separators=(',', ':'), allow_nan=False, default=str))
+        replace_file_with_retry(tmp_payload, _args.payload)
+    except BaseException:
+        tmp_payload.unlink(missing_ok=True)
+        raise
     if not _args.skip_wire_cache:
         from ui.wire_cache import write_wire_cache
 

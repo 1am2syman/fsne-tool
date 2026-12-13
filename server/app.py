@@ -490,6 +490,16 @@ class WirePreparer:
                     }
                     spec_path.write_text(json.dumps(spec, separators=(",", ":")), encoding="utf-8")
                     result = self._run_worker(spec_path, op.cancel_event)
+                    if (
+                        op.cancel_event.is_set()
+                        and not job.cancel_event.is_set()
+                        and not self._closed
+                        and not self.store.lifecycle.cancel_event.is_set()
+                        and not self.store._switching
+                    ):
+                        job.superseded = True
+                        self.diagnostics.record("wire_upgrade_superseded", run_id=run_id, reason="run_publishing")
+                        return
                     outcome = self._check_worker_result(result, result_path, run_id, op)
                     if outcome.get("error_kind") == "missing":
                         job.cache_dir = None
@@ -1364,9 +1374,30 @@ def make_handler(store: Store, *, diagnostics: Diagnostics | None = None,
                 return self._error(status, str(exc))
             except _WirePrepError as exc:
                 return self._error(500, str(exc))
-            except PermissionError:
-                logging.getLogger(__name__).exception("File access denied during %s %s", method, url)
-                return self._error(500, "File access was denied. Check the FSNE command window for the file and operation. Close other FSNE instances and retry; if it persists, check folder permissions.")
+            except PermissionError as exc:
+                raw_target = exc.filename2 or exc.filename
+                target_name = Path(str(raw_target)).name if raw_target else ""
+                winerror = getattr(exc, "winerror", None)
+                logging.getLogger(__name__).exception(
+                    "File access denied during %s %s (target=%s, winerror=%s)",
+                    method, url, target_name or "unknown", winerror,
+                )
+                diagnostics.record(
+                    "permission_denied",
+                    method=method,
+                    url=url,
+                    target=target_name or None,
+                    winerror=winerror,
+                )
+                if target_name:
+                    return self._error(
+                        500,
+                        f"File access was denied for {target_name}. Close Excel, other FSNE windows, or sync apps holding this file and retry; if it persists, check folder permissions and the FSNE log.",
+                    )
+                return self._error(
+                    500,
+                    "File access was denied. Close Excel, other FSNE windows, or sync apps holding run files and retry; if it persists, check folder permissions and the FSNE log.",
+                )
             except Exception as exc:  # noqa: BLE001 - never leak a traceback to the page
                 return self._unexpected_error(method, url, exc)
 
