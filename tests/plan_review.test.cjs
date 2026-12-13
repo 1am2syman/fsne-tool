@@ -488,3 +488,337 @@ test('remounting mountConflictResolver and mountReview disposes prior listeners 
   assert.equal(rev2.decision(1).choice, 'use');
   assert.equal(rev1.decisions.size, 0);
 });
+
+test('ConflictResolver renders Rule A column, source, placeholder-clear hint, unavailable BDT chip and exact tooltips', () => {
+  const resolver = new R.ConflictResolver({
+    revision: 'rev-2',
+    plan_state: 'plan_uploaded',
+    plan_filename: 'oct.xlsx',
+    conflict_exposure: {
+      bdt: null, kl: 0.000045,
+      bdt_known_rows: 0, bdt_missing_rows: 2,
+      kl_known_rows: 2, kl_missing_rows: 0,
+    },
+    coverage: {units: {bdt: {conflict_known_total: 0}, kl: {conflict_known_total: 0.000045}}},
+    rows: [
+      {
+        batch_index: 'adamjee-1', town: 'Adamjee', brand: 'PAEC', material_desc: 'PAEC 0TK', rsl_days: 232, rsl_group: '6M - 10M',
+        exposure_bdt: null, exposure_kl: 0.000045, lnd_fc_bdt: 0, lnd_fc_kl: 0,
+        lm_mitigation_status: null, lm_action_plan: null,
+        current_status: GOOD, action_plan: 'RSL>10M_Good stock', action_plan_placeholder: true, source: 'returned',
+        missing_inputs: ['Closing stock BDT'],
+        issue: 'Good stock requires >10M RSL (rsl_days > 300); has positive exposure or LND',
+        suggested_status: 'Actionable', good_valid: false,
+      },
+      {
+        batch_index: 'agrabad-2', town: 'Agrabad', brand: 'PAEC', material_desc: 'PAEC 0TK', rsl_days: 400, rsl_group: '> 10M',
+        exposure_bdt: null, exposure_kl: 0, lnd_fc_bdt: null, lnd_fc_kl: 0,
+        lm_mitigation_status: 'Actionable', lm_action_plan: 'Sales Push',
+        current_status: GOOD, action_plan: 'Real sales note', action_plan_placeholder: false, source: 'previous_exact',
+        missing_inputs: [],
+        issue: 'Good stock has missing exposure amounts',
+        suggested_status: null, good_valid: false,
+      },
+    ],
+  });
+  const html = R.conflictMarkup(resolver);
+  assert.match(html, /<th scope="col">Current &amp; source<\/th>/);
+  assert.match(html, /<th scope="col">Calculated \(Rule A\)<\/th>/);
+  assert.match(html, /<th scope="col">Conflict issue<\/th>/);
+  assert.doesNotMatch(html, /<th scope="col">Last month<\/th>/);
+  // All-missing BDT shows Unavailable BDT, never 0 BDT.
+  assert.match(html, /Conflict exposure: Unavailable BDT · &#60; 0\.001 KL/);
+  assert.match(html, /Workbook: oct\.xlsx/);
+  // Null last-month renders em-dash, never Unclassified.
+  assert.match(html, /Last month: —<\/small>/);
+  assert.match(html, /Last month: Actionable · Plan: Sales Push/);
+  // Source, placeholder clear hint, missing inputs, exact KL tooltip, and Rule A rationale all render.
+  assert.match(html, /Source: Returned workbook/);
+  assert.match(html, /Source: Carried from last month/);
+  assert.match(html, /\(clears on resolve\)/);
+  assert.match(html, /Missing: Closing stock BDT/);
+  assert.match(html, /title="0\.000045 KL"/);
+  assert.match(html, /Positive risk · &#62;90d RSL/);
+  assert.match(html, /Insufficient evidence/);
+  // Filtered search updates bulk button label to say "matching" (honest scope, never falsely "visible").
+  resolver.setQuery('Returned workbook');
+  assert.equal(resolver.matching().length, 1);
+  assert.match(R.conflictMarkup(resolver), /Apply Rule A to 1 matching conflict/);
+});
+
+test('PlanReview renders RSL days, LND, last month reference and Rule A suggestion', () => {
+  const review = new R.PlanReview(check([
+    statusChange('b-full', 'Actionable', GOOD, {
+      classification_conflict: true,
+      issue: 'Good stock requires >10M RSL (rsl_days > 300); has positive exposure or LND',
+      exposure_bdt: 0, exposure_kl: 0.000045, lnd_fc_bdt: 1200, lnd_fc_kl: 0,
+      rsl_days: 232, lm_mitigation_status: 'Actionable', lm_action_plan: 'Sales Push',
+      suggested_status: 'Actionable', good_valid: false,
+    }),
+  ]));
+  const html = R.reviewMarkup(review, 'returned.xlsx');
+  assert.match(html, /<th scope="col">Frozen risk<\/th>/);
+  assert.match(html, /232d RSL/);
+  assert.match(html, /<div class="pr-lnd"><small>LND:<\/small>/);
+  assert.match(html, /Last month: Actionable · Plan: Sales Push/);
+  assert.match(html, /Rule A: Actionable/);
+  assert.match(html, /title="0\.000045 KL"/);
+  review.setQuery('Sales Push');
+  assert.equal(review.view().total, 1);
+  // S6: searching LND numeric value finds the matching row.
+  review.setQuery('1200');
+  assert.equal(review.view().total, 1);
+  review.setQuery('1,200');
+  assert.equal(review.view().total, 1);
+});
+
+test('S3 & S4: fallback LM is distinguished from exact LM, history warnings render, and honest missing sources map cleanly', () => {
+  assert.equal(R.sourceText('legacy_provisional'), 'Legacy provisional');
+  assert.equal(R.sourceText('source_unavailable'), 'Source unavailable');
+  assert.equal(R.sourceText(null), 'Source unavailable');
+
+  const resolver = new R.ConflictResolver({
+    revision: 'rev-s3',
+    history_warning: 'Saved history saved-0000.xlsx has an unreadable or invalid report_date',
+    coverage: {},
+    rows: [
+      {
+        batch_index: 'fb-1', exposure_bdt: 500, exposure_kl: 0.1, lnd_fc_bdt: 0, lnd_fc_kl: 0,
+        current_status: GOOD, source: 'legacy_provisional',
+        lm_mitigation_status: 'Actionable', lm_action_plan: 'Rotate 40 cases', lm_fallback: true,
+        issue: 'Good stock has positive exposure or LND', suggested_status: 'Actionable',
+      },
+      {
+        batch_index: 'exact-2', exposure_bdt: 400, exposure_kl: 0.1, lnd_fc_bdt: 0, lnd_fc_kl: 0,
+        current_status: GOOD, source: 'source_unavailable',
+        lm_mitigation_status: 'Not actionable', lm_action_plan: 'Exact plan', lm_fallback: false,
+        issue: 'Good stock has positive exposure or LND', suggested_status: 'Actionable',
+      },
+    ],
+  });
+  const html = R.conflictMarkup(resolver);
+  assert.match(html, /Prior-month reference unavailable: Saved history saved-0000\.xlsx/);
+  assert.match(html, /Last month \(matched batch, not exact\): Actionable · Plan: Rotate 40 cases/);
+  assert.match(html, /Last month: Not actionable · Plan: Exact plan/);
+  assert.match(html, /Source: Legacy provisional/);
+  assert.match(html, /Source: Source unavailable/);
+
+  const review = new R.PlanReview(check([
+    statusChange('fb-rev', GOOD, 'Actionable', {
+      classification_conflict: true,
+      lm_mitigation_status: 'Actionable', lm_action_plan: 'Rotate 40 cases', lm_fallback: true,
+      suggested_status: null,
+    }),
+  ]));
+  const rhtml = R.reviewMarkup(review);
+  assert.match(rhtml, /Last month \(matched batch, not exact\): Actionable · Plan: Rotate 40 cases/);
+});
+
+test('S5: bulk labels honestly name cross-page scope, exclude partial manual edits, and PlanReview scopes to matching rows', () => {
+  // 58 conflicts where 56 match a town query (50 on page 1, 6 on page 2).
+  const conflictRows = Array.from({length: 58}, (_, i) => ({
+    batch_index: `c-${String(i).padStart(2, '0')}`,
+    town: i < 56 ? 'Dhaka' : 'Sylhet',
+    exposure_bdt: 1000 - i, exposure_kl: 0.1, lnd_fc_bdt: 0, lnd_fc_kl: 0,
+    current_status: GOOD, issue: 'Good stock has positive exposure or LND', suggested_status: 'Actionable',
+  }));
+  const resolver = new R.ConflictResolver({revision: 'rev-58', coverage: {}, rows: conflictRows});
+  assert.match(R.conflictMarkup(resolver), /Apply Rule A to all 58 conflicts across pages/);
+  resolver.setQuery('Dhaka');
+  assert.equal(resolver.matching().length, 56);
+  assert.equal(resolver.view().items.length, 50);
+  const filteredHtml = R.conflictMarkup(resolver);
+  assert.match(filteredHtml, /Apply Rule A to all 56 matching conflicts across pages/);
+  assert.doesNotMatch(filteredHtml, /visible conflict/);
+
+  // Partial manual choice (status without reason) and completed manual choice must BOTH survive bulk actions.
+  resolver.setStatus(0, 'Incorrect Stock');
+  resolver.setStatus(1, 'Not actionable');
+  resolver.setReason(1, 'Confirmed manual');
+  assert.equal(resolver.problem(0), 'Give a reason for this resolution.');
+  assert.equal(resolver.undecidedSuggested().length, 54);
+  assert.equal(resolver.applySuggested('Bulk Rule A'), 54);
+  assert.deepEqual(resolver.decision(0), {status: 'Incorrect Stock'});
+  assert.deepEqual(resolver.decision(1), {status: 'Not actionable', reason: 'Confirmed manual'});
+  assert.equal(resolver.decision(55).status, 'Actionable');
+  assert.equal(resolver.decision(56), undefined);
+  assert.equal(resolver.decision(57), undefined);
+  assert.equal(resolver.undoBulk(), 54);
+  assert.deepEqual(resolver.decision(0), {status: 'Incorrect Stock'});
+  assert.deepEqual(resolver.decision(1), {status: 'Not actionable', reason: 'Confirmed manual'});
+  assert.equal(resolver.decision(2), undefined);
+
+  // applyBulkStatus also excludes partial started manual choices (reason-only or status-only).
+  resolver.setReason(2, 'Investigating');
+  assert.deepEqual(resolver.applyBulkStatus(null, 'Clear untouched'), {applied: 53, cleared: 53});
+  assert.deepEqual(resolver.decision(0), {status: 'Incorrect Stock'});
+  assert.deepEqual(resolver.decision(2), {reason: 'Investigating'});
+  assert.equal(resolver.decision(3).status, null);
+
+  // PlanReview: search matching only A leaves hidden rows B-D untouched for BOTH grouped actions.
+  const reviewRows = [
+    statusChange('A-routine', 'Actionable', 'Not actionable', {lm_action_plan: 'Alpha marker'}),
+    statusChange('A-conflict', GOOD, 'Actionable', {classification_conflict: true, issue: 'Good stock has positive exposure or LND', lm_action_plan: 'Alpha marker'}),
+    statusChange('B-routine', 'Actionable', 'Not actionable', {lm_action_plan: 'Other'}),
+    statusChange('C-conflict', GOOD, 'Actionable', {classification_conflict: true, issue: 'Good stock has positive exposure or LND', lm_action_plan: 'Other'}),
+    statusChange('D-routine', 'Actionable', 'Incorrect Stock', {lm_action_plan: 'Other'}),
+  ];
+  const review = new R.PlanReview(check(reviewRows));
+  review.setQuery('Alpha marker');
+  assert.deepEqual(review.eligible().map(r => r.key), ['A-routine']);
+  assert.deepEqual(review.resolvableConflicts().map(r => r.key), ['A-conflict']);
+  assert.match(R.reviewMarkup(review), /Use proposed for 1 matching eligible row/);
+  assert.match(R.reviewMarkup(review), /Use proposed for 1 matching resolved conflict/);
+  assert.equal(review.useEligible(), 1);
+  assert.equal(review.useConflictResolutions(), 1);
+  for (const hidden of ['B-routine', 'C-conflict', 'D-routine']) {
+    assert.equal(review.decision(indexOf(review, hidden)), undefined, hidden + ' must stay undecided while filtered out');
+  }
+
+  // PlanReview: >50 matching eligible rows across pages says "across pages" and preserves started partial edits.
+  const manyReview = new R.PlanReview(check(
+    Array.from({length: 56}, (_, i) => statusChange(`r-${i}`, 'Actionable', 'Not actionable')),
+  ));
+  manyReview.setReason(0, 'Started note');
+  assert.equal(manyReview.eligible().length, 55);
+  assert.match(R.reviewMarkup(manyReview), /Use proposed for all 55 eligible rows across pages/);
+  assert.equal(manyReview.useEligible(), 55);
+  assert.deepEqual(manyReview.decision(0), {reason: 'Started note'});
+});
+
+test('S6: round-trippable exact numeric tooltips, separate invalid inputs, and explicit null Rule A / blank LM in PlanReview', () => {
+  assert.equal(R.exactAmountTitle(0.000045678, 'KL'), '0.000045678 KL');
+  assert.equal(R.exactAmountTitle(0.45678, 'BDT'), '0.45678 BDT');
+  assert.equal(R.exactAmountTitle(1234.56, 'BDT'), '1234.56 BDT');
+
+  const review = new R.PlanReview(check([
+    statusChange('tiny-null', GOOD, 'Actionable', {
+      classification_conflict: true,
+      exposure_bdt: 0.45678, exposure_kl: 0.000045678, lnd_fc_bdt: 1234.56, lnd_fc_kl: 0,
+      lm_mitigation_status: null, lm_action_plan: null, suggested_status: null,
+    }),
+  ]));
+  const rhtml = R.reviewMarkup(review);
+  assert.match(rhtml, /title="0\.000045678 KL"/);
+  assert.match(rhtml, /title="0\.45678 BDT"/);
+  assert.match(rhtml, /title="1234\.56 BDT"/);
+  assert.match(rhtml, /Rule A: Insufficient evidence/);
+  assert.match(rhtml, /Last month: —<\/small>/);
+
+  const resolver = new R.ConflictResolver({
+    revision: 'rev-s6', coverage: {},
+    rows: [{
+      batch_index: 'inv-1', exposure_bdt: 0, exposure_kl: 0, lnd_fc_bdt: 0, lnd_fc_kl: 0,
+      current_status: GOOD, action_plan: GOOD, action_plan_placeholder: false,
+      missing_inputs: ['Closing stock KL'],
+      invalid_inputs: ['Closing stock BDT', 'Sales rate (avg_sec_m)'],
+      issue: 'Good stock has incomplete source inputs', suggested_status: null,
+    }],
+  });
+  const chtml = R.conflictMarkup(resolver);
+  assert.match(chtml, /Missing: Closing stock KL/);
+  assert.match(chtml, /Invalid: Closing stock BDT, Sales rate \(avg_sec_m\)/);
+  // Server-authoritative action_plan_placeholder: false wins over client placeholder list.
+  assert.doesNotMatch(chtml, /\(clears on resolve\)/);
+  assert.deepEqual([...R.GOOD_PLAN_PLACEHOLDERS].sort(), ['good', 'good stock', 'rsl>10m_good stock']);
+  resolver.setQuery('Sales rate');
+  assert.equal(resolver.matching().length, 1);
+});
+
+test('B1: settlementMarkup distinguishes unavailable, genuine zero, mixed, and absent Unclassified exposure', () => {
+  // All-unpriced Unclassified BDT must display Unavailable BDT, NEVER 0 BDT.
+  const allUnpriced = R.settlementMarkup({
+    month: '2026-11', batches: 2, without_status: 1, conflicts: 0,
+    unclassified_exposure: {bdt: null, kl: 0.433333, bdt_known_rows: 0, bdt_missing_rows: 1, kl_known_rows: 1, kl_missing_rows: 0},
+    coverage: {
+      rows: 2, conflict_rows: 0, unclassified_rows: 1, unknown_status_rows: 0, incomplete_input_rows: 1,
+      units: {
+        bdt: {known_rows: 1, missing_rows: 1, known_total: 195000, unclassified_known_total: 0, unclassified_known_rows: 0, unclassified_missing_rows: 1},
+        kl: {known_rows: 2, missing_rows: 0, known_total: 0.866666, unclassified_known_total: 0.433333, unclassified_known_rows: 1, unclassified_missing_rows: 0},
+      },
+    },
+  });
+  assert.match(allUnpriced, /Unclassified exposure<\/dt><dd>Unavailable BDT · 0\.433 KL<\/dd>/);
+  assert.doesNotMatch(allUnpriced, /Unclassified exposure<\/dt><dd>0 BDT/);
+
+  // Genuine zero Unclassified BDT displays 0 BDT explicitly.
+  const genuineZero = R.settlementMarkup({
+    month: '2026-11', batches: 1, without_status: 1, conflicts: 0,
+    unclassified_exposure: {bdt: 0, kl: 0, bdt_known_rows: 1, bdt_missing_rows: 0, kl_known_rows: 1, kl_missing_rows: 0},
+    coverage: {units: {bdt: {known_rows: 1, missing_rows: 0, unclassified_known_total: 0, unclassified_known_rows: 1, unclassified_missing_rows: 0},
+      kl: {known_rows: 1, missing_rows: 0, unclassified_known_total: 0, unclassified_known_rows: 1, unclassified_missing_rows: 0}}},
+  });
+  assert.match(genuineZero, /Unclassified exposure<\/dt><dd>0 BDT · 0 KL<\/dd>/);
+
+  // Mixed priced + unpriced Unclassified shows partial sum plus unavailable count.
+  const mixed = R.settlementMarkup({
+    month: '2026-11', batches: 2, without_status: 2, conflicts: 0,
+    unclassified_exposure: {bdt: 2500, kl: 0.558, bdt_known_rows: 1, bdt_missing_rows: 1, kl_known_rows: 2, kl_missing_rows: 0},
+    coverage: {units: {bdt: {known_rows: 1, missing_rows: 1, unclassified_known_total: 2500, unclassified_known_rows: 1, unclassified_missing_rows: 1},
+      kl: {known_rows: 2, missing_rows: 0, unclassified_known_total: 0.558, unclassified_known_rows: 2, unclassified_missing_rows: 0}}},
+  });
+  assert.match(mixed, /Unclassified exposure<\/dt><dd>2,500 BDT \(1 unavailable\) · 0\.558 KL<\/dd>/);
+
+  // Zero Unclassified rows omits the Unclassified exposure line.
+  const none = R.settlementMarkup({
+    month: '2026-11', batches: 1, without_status: 0, conflicts: 0,
+    unclassified_exposure: {bdt: null, kl: null, bdt_known_rows: 0, bdt_missing_rows: 0, kl_known_rows: 0, kl_missing_rows: 0},
+    coverage: {units: {bdt: {known_rows: 1, missing_rows: 0}, kl: {known_rows: 1, missing_rows: 0}}},
+  });
+  assert.doesNotMatch(none, /Unclassified exposure/);
+});
+
+test('S6: invalid non-numeric rsl_days renders Invalid RSL instead of NaNd RSL in both review and resolver', () => {
+  assert.equal(R.rslText(232), '232d RSL');
+  assert.equal(R.rslText(0), '0d RSL');
+  assert.equal(R.rslText('bad'), 'Invalid RSL');
+  assert.equal(R.rslText('bad', '3M - 6M'), 'Invalid RSL');
+  assert.equal(R.rslText('   ', '3M - 6M'), '3M - 6M');
+  assert.equal(R.rslText(null, '3M - 6M'), '3M - 6M');
+  assert.equal(R.rslText(null), null);
+
+  const resolver = new R.ConflictResolver({
+    revision: 'rev-bad-rsl',
+    coverage: {},
+    rows: [
+      {
+        batch_index: 'bad-rsl-1', town: 'Dhaka', material_desc: 'Pack 100',
+        rsl_days: 'bad', rsl_group: '3M - 6M',
+        exposure_bdt: 12, exposure_kl: 1, lnd_fc_bdt: 0, lnd_fc_kl: 0,
+        current_status: GOOD, issue: 'Good stock has positive exposure or LND; has incomplete source inputs',
+        invalid_inputs: ['RSL days'], missing_inputs: [], suggested_status: null,
+      },
+      {
+        batch_index: 'blank-rsl-2', town: 'Dhaka', material_desc: 'Pack 100',
+        rsl_days: null, rsl_group: '3M - 6M',
+        exposure_bdt: 12, exposure_kl: 1, lnd_fc_bdt: 0, lnd_fc_kl: 0,
+        current_status: GOOD, issue: 'Good stock has positive exposure or LND; has incomplete source inputs',
+        invalid_inputs: [], missing_inputs: ['RSL days'], suggested_status: null,
+      },
+    ],
+  });
+  const crHtml = R.conflictMarkup(resolver);
+  assert.match(crHtml, /Invalid RSL/);
+  assert.match(crHtml, /Invalid: RSL days/);
+  assert.match(crHtml, /Missing: RSL days/);
+  assert.doesNotMatch(crHtml, /NaNd RSL/);
+  resolver.setQuery('invalid rsl');
+  assert.deepEqual(resolver.matching().map(e => e.key), ['bad-rsl-1']);
+
+  const review = new R.PlanReview(check([
+    statusChange('bad-rsl-1', GOOD, 'Actionable', {
+      classification_conflict: true, rsl_days: 'bad', suggested_status: null,
+    }),
+  ]));
+  const prHtml = R.reviewMarkup(review);
+  assert.match(prHtml, /Invalid RSL/);
+  assert.doesNotMatch(prHtml, /NaNd RSL/);
+  review.setQuery('invalid rsl');
+  assert.deepEqual(review.matching().map(e => e.key), ['bad-rsl-1']);
+
+  // F2: padded numeric strings match Polars strict numeric parsing (invalid/unavailable), unpadded strings parse.
+  assert.equal(R.rslText(' 350 '), 'Invalid RSL');
+  assert.equal(R.rslText('350'), '350d RSL');
+  assert.equal(R.amountText('0 ', 'BDT'), null);
+  assert.equal(R.amountText('0', 'BDT'), '0');
+});

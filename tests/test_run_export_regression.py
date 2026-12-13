@@ -61,9 +61,10 @@ def seed(store, report_date="2026-08-30", keys=("exact-1-2", "similar-3-4", "new
     (folder / "output").mkdir()
     (folder / "history").mkdir()
     n = len(keys)
+    serial = (date.fromisoformat(report_date) - date(1899, 12, 30)).days
     frame = pl.DataFrame({
-        "batch_index": keys, "report_date": [45000] * n,
-        "Expiry Date": [46000] * n, "total_closing_stock_kl": [3.5] * n,
+        "batch_index": keys, "report_date": [serial] * n,
+        "Expiry Date": [serial + 1000] * n, "total_closing_stock_kl": [3.5] * n,
         "total_closing_stock_bdt": [350.0] * n,
         "avg_sec_m": [1.0] * n,
         "rsl_days": [120, 80, 400][:n] if n <= 3 else [120] * n,

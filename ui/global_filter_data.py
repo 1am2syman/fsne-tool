@@ -91,7 +91,8 @@ def _coverage(rows: list[dict], calendar: list) -> list:
             continue
         total = {'rows': 0, 'conflict_rows': 0, 'unclassified_rows': 0,
                  'units': {unit: dict.fromkeys(('known_rows', 'missing_rows', 'known_total',
-                                                'conflict_known_total', 'unclassified_known_total'), 0)
+                                                'conflict_known_total', 'unclassified_known_total',
+                                                'unclassified_known_rows', 'unclassified_missing_rows'), 0)
                            for unit in ('bdt', 'kl')}}
         for row in rows:
             values = row.get('coverage', [])
@@ -103,7 +104,7 @@ def _coverage(rows: list[dict], calendar: list) -> list:
                     total[name] = total.get(name, 0) + value
             for unit, fields in item.get('units', {}).items():
                 for name, value in fields.items():
-                    total['units'][unit][name] += value
+                    total['units'][unit][name] = total['units'][unit].get(name, 0) + value
         result.append(total)
     return result
 

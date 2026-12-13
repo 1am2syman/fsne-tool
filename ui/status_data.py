@@ -57,7 +57,9 @@ def finalize_snapshot(current: pl.DataFrame, history_dir: Path) -> pl.DataFrame:
     staged_excel = history_dir / 'snapshot.xlsx.finalizing'
     staged_parquet = history_dir / 'snapshot.parquet.finalizing'
     try:
-        finalized.write_excel(staged_excel, worksheet='Sheet1', float_precision=15)
+        from server.runs import write_snapshot_excel
+
+        write_snapshot_excel(finalized, staged_excel)
         finalized.write_parquet(staged_parquet)
         staged_excel.replace(history_dir / 'snapshot.xlsx')
         staged_parquet.replace(target)
@@ -160,12 +162,15 @@ def with_categories(status: dict, history: Sequence[pl.DataFrame], *, current: p
                 for name in ('rows', 'conflict_rows', 'unclassified_rows', 'unknown_status_rows', 'incomplete_input_rows'):
                     diagnostics[name] += row[name]
             counts = diagnostics['units'].setdefault(unit, dict.fromkeys(
-                ('known_rows', 'missing_rows', 'known_total', 'conflict_known_total', 'unclassified_known_total'), 0))
+                ('known_rows', 'missing_rows', 'known_total', 'conflict_known_total',
+                 'unclassified_known_total', 'unclassified_known_rows', 'unclassified_missing_rows'), 0))
             counts['known_rows'] += row['rows'] - row['missing_rows']
             counts['missing_rows'] += row['missing_rows']
             counts['known_total'] += row['exposure']
             counts['conflict_known_total'] += row['conflict_known_total']
             counts['unclassified_known_total'] += row['unclassified_known_total']
+            counts['unclassified_known_rows'] += row['unclassified_known_rows']
+            counts['unclassified_missing_rows'] += row['unclassified_missing_rows']
     # Evaluate monthly coverage against each snapshot's original schema so an
     # older frame lacking rsl_days does not inherit null rsl_days from later months.
     parsed = [f.with_columns(parse_date('report_date').alias('_report_date')) for f in frames]

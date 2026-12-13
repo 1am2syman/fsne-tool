@@ -16,6 +16,7 @@
 const GOOD = 'RSL>10M_Good stock';
 const STATUSES = Object.freeze(['Actionable', 'Not actionable', 'Incorrect Stock', GOOD]);
 const CONFLICT_STATUSES = Object.freeze(['Actionable', 'Not actionable', 'Incorrect Stock']);
+const GOOD_PLAN_PLACEHOLDERS = new Set(['rsl>10m_good stock', 'good stock', 'good']);
 const CHOICES = Object.freeze(['keep', 'use', 'set']);
 const PAGE_SIZE = 50;
 const LIST_PREVIEW = 20;
@@ -37,6 +38,7 @@ const CONFLICT_FILTERS = Object.freeze({
 const SOURCES = {
   returned: 'Returned workbook', accepted: 'Accepted plan', calculated: 'Calculated from report',
   previous_exact: 'Carried from last month', previous_fallback: 'Carried from last month (matched batch)',
+  legacy_provisional: 'Legacy provisional', source_unavailable: 'Source unavailable',
   blank: 'No earlier entry', notes: 'Draft note',
 };
 const KINDS = {classification: 'Status change', cleared: 'Status cleared', conflict: 'Classification conflict', plan: 'Plan remark change'};
@@ -45,27 +47,54 @@ const esc = value => String(value ?? '').replace(/[&<>"']/g, c => '&#' + c.charC
 const count = n => Number(n || 0).toLocaleString('en-GB');
 const plural = (n, one, many = one + 's') => count(n) + ' ' + (n === 1 ? one : many);
 const isStatus = status => STATUSES.includes(status);
+const isGoodPlanPlaceholder = value => typeof value === 'string' && GOOD_PLAN_PLACEHOLDERS.has(value.trim().toLowerCase());
 const text = value => value == null ? '' : String(value);
+const clip = (value, max = 72) => {
+  const s = String(value);
+  return s.length > max ? s.slice(0, max - 1) + '…' : s;
+};
 
 /** Display text for a source label such as "previous_exact+notes". */
 function sourceText(source) {
-  if (!source) return 'Accepted plan';
+  if (!source) return 'Source unavailable';
   return String(source).split('+').map(part => SOURCES[part] || part).join(' + ');
+}
+
+/** Parse finite numeric values without trimming padded strings (matching Polars strict float casts). */
+function strictNumber(value) {
+  if (value == null || typeof value === 'boolean') return null;
+  if (typeof value === 'string') {
+    if (!value || value !== value.trim()) return null;
+  }
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
 }
 
 /** Frozen amount for display: null when unavailable. A nonzero amount never displays as zero. */
 function amountText(value, unit) {
-  if (value == null || value === '' || !Number.isFinite(Number(value))) return null;
-  const amount = Number(value), digits = unit === 'KL' ? 3 : 0, smallest = 10 ** -digits;
+  const amount = strictNumber(value);
+  if (amount == null) return null;
+  const digits = unit === 'KL' ? 3 : 0, smallest = 10 ** -digits;
   const format = n => n.toLocaleString('en-GB', {maximumFractionDigits: digits});
   if (amount > 0 && amount < smallest) return '< ' + format(smallest);
   if (amount < 0 && amount > -smallest) return '> −' + format(smallest);
   return (amount < 0 ? '−' : '') + format(Math.abs(amount));
 }
 
+/** Display text for frozen rsl_days: null/fallback when absent, 'Invalid RSL' when non-numeric. */
+function rslText(value, fallbackGroup = null) {
+  if (value == null || (typeof value === 'string' && !value.trim())) return fallbackGroup ? String(fallbackGroup) : null;
+  const n = strictNumber(value);
+  if (n == null) return 'Invalid RSL';
+  return `${count(n)}d RSL`;
+}
+
 /** True when a Good stock label would contradict these frozen exposure amounts (nonzero or unavailable). */
 function exposureAtRisk(row) {
-  return [row.exposure_bdt, row.exposure_kl].some(v => v == null || !Number.isFinite(Number(v)) || Number(v) !== 0);
+  return [row.exposure_bdt, row.exposure_kl].some(v => {
+    const n = strictNumber(v);
+    return n == null || n !== 0;
+  });
 }
 
 /** What the reviewer may choose for one server review row. Derived only from the server's row. */
@@ -181,9 +210,22 @@ class PlanReview {
     return this.rows.filter(r => r.facts.required && this.problem(r.index)).length;
   }
 
-  /** Rows the grouped "Use proposed" action would decide: undecided, unconflicted and valid. */
+  hasStartedDecision(index) {
+    const d = this.decisions.get(index);
+    return !!d && (!!d.choice || d.status !== undefined || text(d.reason).trim().length > 0);
+  }
+
+  matching() {
+    return this.rows.filter(entry => this.matches(entry));
+  }
+
+  isFiltered() {
+    return !!(this.query.trim() || !['all', 'pending', 'required'].includes(this.filter));
+  }
+
+  /** Rows the grouped "Use proposed" action would decide: matching, untouched, unconflicted and valid. */
   eligible() {
-    return this.rows.filter(r => r.facts.groupEligible && !this.decisions.get(r.index)?.choice);
+    return this.matching().filter(r => r.facts.groupEligible && !this.hasStartedDecision(r.index));
   }
 
   /** Explicit grouped approval. Returns how many rows it decided; Undo reverts only those. */
@@ -194,9 +236,9 @@ class PlanReview {
     return rows.length;
   }
 
-  /** Conflict rows whose returned status validly resolves the conflict, still undecided. */
+  /** Conflict rows whose returned status validly resolves the conflict, matching and untouched. */
   resolvableConflicts() {
-    return this.rows.filter(r => r.facts.conflictResolvable && !this.decisions.get(r.index)?.choice);
+    return this.matching().filter(r => r.facts.conflictResolvable && !this.hasStartedDecision(r.index));
   }
 
   /** True when this check includes any valid conflict resolutions (decided or undecided). */
@@ -236,8 +278,14 @@ class PlanReview {
     if (this.filter === 'plans' && !facts.planChanged) return false;
     const query = this.query.trim().toLowerCase();
     if (!query) return true;
+    const hasSuggest = Object.prototype.hasOwnProperty.call(row, 'suggested_status');
     return [row.batch_index, row.before_status ?? 'Unclassified', row.proposed_status ?? 'Unclassified',
-      row.before_plan, row.proposed_plan, row.issue, sourceText(row.source), row.note_proposed_status, row.note_proposed_plan]
+      row.before_plan, row.proposed_plan, row.issue, sourceText(row.source), row.note_proposed_status, row.note_proposed_plan,
+      row.suggested_status, hasSuggest && row.suggested_status == null ? 'insufficient evidence' : null,
+      row.lm_mitigation_status, row.lm_action_plan, rslText(row.rsl_days), row.rsl_days != null ? `${row.rsl_days}d` : null,
+      row.exposure_bdt, row.exposure_kl, row.lnd_fc_bdt, row.lnd_fc_kl,
+      amountText(row.exposure_bdt, 'BDT'), amountText(row.exposure_kl, 'KL'),
+      amountText(row.lnd_fc_bdt, 'BDT'), amountText(row.lnd_fc_kl, 'KL')]
       .some(value => value != null && String(value).toLowerCase().includes(query));
   }
 
@@ -258,7 +306,7 @@ class PlanReview {
 
   /** The current page of rows matching the filter and search; the page is clamped into range. */
   view() {
-    const matching = this.rows.filter(entry => this.matches(entry));
+    const matching = this.matching();
     const pages = Math.max(1, Math.ceil(matching.length / this.pageSize));
     this.page = Math.min(this.page, pages - 1);
     const start = this.page * this.pageSize;
@@ -293,10 +341,32 @@ function statusMarkup(status) {
   return `<span class="pr-status">${esc(status)}</span>`;
 }
 
+function exactAmountTitle(value, unit) {
+  const n = strictNumber(value);
+  if (n == null) return '';
+  return `${String(n)} ${unit}`;
+}
+
 function amountMarkup(value, unit) {
   const shown = amountText(value, unit);
-  return shown == null ? `<span class="pr-amount is-missing">Unavailable <small>${unit}</small></span>`
-    : `<span class="pr-amount">${esc(shown)} <small>${unit}</small></span>`;
+  if (shown == null) return `<span class="pr-amount is-missing">Unavailable <small>${unit}</small></span>`;
+  const n = strictNumber(value);
+  const approx = shown.startsWith('< ') || shown.startsWith('> ')
+    || Number(shown.replace(/,/g, '').replace('−', '-')) !== n;
+  const title = approx ? ` title="${esc(exactAmountTitle(value, unit))}"` : '';
+  return `<span class="pr-amount"${title}>${esc(shown)} <small>${unit}</small></span>`;
+}
+
+function lmReferenceMarkup(status, plan, {always = false, fallback = false} = {}) {
+  if (!always && status == null && !plan) return '';
+  const label = status == null ? '—' : esc(status);
+  const planPart = plan ? ` · Plan: ${esc(clip(plan, 56))}` : '';
+  const heading = fallback ? 'Last month (matched batch, not exact)' : 'Last month';
+  const titleText = fallback
+    ? (plan ? `Matched batch (not exact batch_index) · ${plan}` : 'Saved matched-batch fallback, not an exact batch_index match')
+    : (plan ? plan : status == null ? 'No last-month classification' : '');
+  const title = titleText ? ` title="${esc(titleText)}"` : '';
+  return `<small class="pr-lm${fallback ? ' is-fallback' : ''}"${title}>${heading}: ${label}${planPart}</small>`;
 }
 
 /** Visible state of one decision cell, shared by first render and in-place updates. */
@@ -345,24 +415,38 @@ function provenanceMarkup(row) {
   const notes = [];
   if (row.note_proposed_status != null) notes.push('Draft note suggested status: ' + (row.note_proposed_status || 'Unclassified'));
   if (row.note_proposed_plan != null) notes.push('Draft note suggested a different plan');
-  return `<span>${esc(sourceText(row.source))}</span>` + notes.map(n => `<small>${esc(n)}</small>`).join('');
+  const hasLm = Object.prototype.hasOwnProperty.call(row, 'lm_mitigation_status')
+    || Object.prototype.hasOwnProperty.call(row, 'lm_action_plan');
+  return `<span>${esc(sourceText(row.source))}</span>`
+    + notes.map(n => `<small>${esc(n)}</small>`).join('')
+    + lmReferenceMarkup(row.lm_mitigation_status ?? null, row.lm_action_plan ?? null, {always: hasLm, fallback: row.lm_fallback === true});
 }
 
 function planMarkup(plan, other) {
   if (text(plan) === text(other)) return '';
   return plan == null ? '<small class="pr-plan is-blank">Plan: blank</small>'
-    : `<small class="pr-plan" title="${esc(plan)}">Plan: ${esc(String(plan).length > 80 ? String(plan).slice(0, 79) + '…' : plan)}</small>`;
+    : `<small class="pr-plan" title="${esc(plan)}">Plan: ${esc(clip(plan, 80))}</small>`;
 }
 
 function rowMarkup(review, entry) {
   const {row, facts} = entry;
   const kind = facts.unknownProposal ? 'Unrecognised status' : KINDS[row.change_kind] || (facts.required ? 'Status change' : 'Plan remark change');
+  const rslLabel = rslText(row.rsl_days);
+  const rslMeta = rslLabel ? ` · ${rslLabel}` : '';
+  const hasLnd = Object.prototype.hasOwnProperty.call(row, 'lnd_fc_bdt') || Object.prototype.hasOwnProperty.call(row, 'lnd_fc_kl');
+  const amounts = hasLnd ? riskAmountsMarkup(row) : amountMarkup(row.exposure_bdt, 'BDT') + amountMarkup(row.exposure_kl, 'KL');
   const issue = row.issue ? `<span class="pr-issue${facts.conflict ? ' is-conflict' : ''}">${esc(row.issue)}</span>` : '<span class="pr-issue is-none">None</span>';
-  return `<tr data-i="${entry.index}" class="${facts.conflict ? 'is-conflict' : ''}"><th scope="row"><span class="pr-batch">${esc(row.batch_index)}</span><small>${esc(kind)}</small></th>`
+  const hasSuggest = Object.prototype.hasOwnProperty.call(row, 'suggested_status');
+  const suggest = isStatus(row.suggested_status)
+    ? `<span class="pr-suggest-chip">Rule A: ${esc(row.suggested_status)}</span>`
+    : hasSuggest
+      ? '<span class="pr-suggest-chip is-blank">Rule A: Insufficient evidence</span>'
+      : '';
+  return `<tr data-i="${entry.index}" class="${facts.conflict ? 'is-conflict' : ''}"><th scope="row"><span class="pr-batch">${esc(row.batch_index)}</span><small>${esc(kind)}${esc(rslMeta)}</small></th>`
     + `<td>${statusMarkup(row.before_status ?? null)}${planMarkup(row.before_plan, row.proposed_plan)}</td>`
     + `<td>${statusMarkup(row.proposed_status ?? null)}${planMarkup(row.proposed_plan, row.before_plan)}</td>`
-    + `<td class="pr-amounts">${amountMarkup(row.exposure_bdt, 'BDT')}${amountMarkup(row.exposure_kl, 'KL')}</td>`
-    + `<td class="pr-source">${provenanceMarkup(row)}</td><td>${issue}</td><td class="pr-decision">${decisionMarkup(review, entry)}</td></tr>`;
+    + `<td class="pr-amounts">${amounts}</td>`
+    + `<td class="pr-source">${provenanceMarkup(row)}</td><td>${issue}${suggest}</td><td class="pr-decision">${decisionMarkup(review, entry)}</td></tr>`;
 }
 
 function pagerMarkup(view) {
@@ -385,14 +469,29 @@ function pendingText(review) {
   return pending ? `${plural(pending, 'classification decision')} still needed, of ${count(required)}.` : `All ${count(required)} classification decisions are complete.`;
 }
 
+function bulkScopeText(targets, view, filtered, one, many = one + 's') {
+  const n = targets.length;
+  const pageIndices = new Set(view.items.map(entry => entry.index));
+  const offPage = targets.some(entry => !pageIndices.has(entry.index));
+  const prefix = filtered ? 'matching ' : '';
+  const noun = plural(n, prefix + one, prefix + many);
+  return offPage ? `all ${noun} across pages` : noun;
+}
+
 function groupLabel(review) {
-  const eligible = review.eligible().length;
-  return eligible ? `Use proposed for ${plural(eligible, 'eligible row')}` : 'No undecided rows are eligible for Use proposed';
+  const targets = review.eligible();
+  if (!targets.length) {
+    return review.isFiltered() ? 'No matching undecided rows are eligible for Use proposed' : 'No undecided rows are eligible for Use proposed';
+  }
+  return `Use proposed for ${bulkScopeText(targets, review.view(), review.isFiltered(), 'eligible row')}`;
 }
 
 function conflictGroupLabel(review) {
-  const resolvable = review.resolvableConflicts().length;
-  return resolvable ? `Use proposed for ${plural(resolvable, 'resolved conflict')}` : 'No undecided resolved conflicts';
+  const targets = review.resolvableConflicts();
+  if (!targets.length) {
+    return review.isFiltered() ? 'No matching undecided resolved conflicts' : 'No undecided resolved conflicts';
+  }
+  return `Use proposed for ${bulkScopeText(targets, review.view(), review.isFiltered(), 'resolved conflict')}`;
 }
 
 function listPreview(items, line) {
@@ -446,7 +545,7 @@ function reviewMarkup(review, filename = '') {
     + `<button type="button" class="btn sm ghost" id="prUndoGroup"${review.lastGroup.length ? '' : ' hidden'}>Undo</button></div>`
     + `<p class="pr-pending${review.pendingCount() ? ' is-pending' : ''}" id="prPending" role="status" aria-live="polite">${esc(pendingText(review))}</p>`
     + '<div class="plan-review-scroll"><table class="plan-review-table"><caption class="sr-only">Returned classifications needing review</caption><thead><tr>'
-    + '<th scope="col">Batch</th><th scope="col">Accepted</th><th scope="col">Proposed</th><th scope="col">Frozen exposure</th><th scope="col">Provenance</th><th scope="col">Issue</th><th scope="col">Decision</th>'
+    + '<th scope="col">Batch</th><th scope="col">Accepted</th><th scope="col">Proposed</th><th scope="col">Frozen risk</th><th scope="col">Provenance</th><th scope="col">Issue</th><th scope="col">Decision</th>'
     + `</tr></thead><tbody id="prRows">${rowsMarkup(review, view)}</tbody></table></div>`
     + `<nav class="plan-review-pager" id="prPager" aria-label="Review pages">${pagerMarkup(view)}</nav></div>`;
 }
@@ -554,6 +653,12 @@ class ConflictResolver {
     return !!d && d.status !== undefined && !this.problem(index);
   }
 
+  /** True when the reviewer has completed or started editing this row (must not be silently overwritten by bulk). */
+  hasStartedDecision(index) {
+    const d = this.decisions.get(index);
+    return !!d && (d.status !== undefined || text(d.reason).trim().length > 0);
+  }
+
   decidedCount() {
     return this.rows.filter(r => this.isDecided(r.index)).length;
   }
@@ -582,8 +687,20 @@ class ConflictResolver {
     const query = this.query.trim().toLowerCase();
     if (!query) return true;
     return [row.batch_index, row.town, row.brand, row.material_desc, row.rsl_group,
-      row.lm_mitigation_status, row.current_status, row.action_plan, row.issue, row.suggested_status]
+      rslText(row.rsl_days, row.rsl_group), row.rsl_days != null ? `${row.rsl_days}d` : null,
+      row.lm_mitigation_status, row.lm_action_plan, row.current_status, row.action_plan,
+      row.source ? sourceText(row.source) : null,
+      Array.isArray(row.missing_inputs) ? row.missing_inputs.join(' ') : null,
+      Array.isArray(row.invalid_inputs) ? row.invalid_inputs.join(' ') : null,
+      row.issue, row.suggested_status, row.suggested_status == null ? 'insufficient evidence' : null,
+      row.exposure_bdt, row.exposure_kl, row.lnd_fc_bdt, row.lnd_fc_kl,
+      amountText(row.exposure_bdt, 'BDT'), amountText(row.exposure_kl, 'KL'),
+      amountText(row.lnd_fc_bdt, 'BDT'), amountText(row.lnd_fc_kl, 'KL')]
       .some(value => value != null && String(value).toLowerCase().includes(query));
+  }
+
+  isFiltered() {
+    return !!(this.query.trim() || this.issueFilter || this.filter === 'decided');
   }
 
   matching() {
@@ -591,7 +708,7 @@ class ConflictResolver {
   }
 
   undecidedMatching() {
-    return this.matching().filter(entry => !this.isDecided(entry.index));
+    return this.matching().filter(entry => !this.hasStartedDecision(entry.index));
   }
 
   undecidedSuggested() {
@@ -710,23 +827,85 @@ function conflictRowState(resolver, index) {
   };
 }
 
+function ruleAReason(row) {
+  if (row.suggested_status === 'Not actionable') return 'Positive risk · ≤90d RSL';
+  if (row.suggested_status === 'Actionable') return 'Positive risk · >90d RSL';
+  return 'Insufficient evidence';
+}
+
+function ruleAMarkup(row) {
+  if (CONFLICT_STATUSES.includes(row.suggested_status)) {
+    return `<span class="pr-suggest-chip">${esc(row.suggested_status)}</span><small>${esc(ruleAReason(row))}</small>`;
+  }
+  return '<span class="pr-status is-blank">Unclassified</span><small>Insufficient evidence</small>';
+}
+
+function conflictExposureUnit(rows, ce, cov, unit) {
+  const field = unit === 'BDT' ? 'exposure_bdt' : 'exposure_kl';
+  const key = unit.toLowerCase();
+  const hasCe = ce && (ce[key + '_known_rows'] != null || ce[key + '_missing_rows'] != null || Object.prototype.hasOwnProperty.call(ce, key));
+  if (hasCe) {
+    const known = Number(ce[key + '_known_rows'] ?? 0);
+    const missing = Number(ce[key + '_missing_rows'] ?? 0);
+    const amount = known > 0 ? amountText(ce[key], unit) : null;
+    if (amount == null) return `Unavailable ${unit}`;
+    return `${amount} ${unit}${missing ? ` (${count(missing)} unavailable)` : ''}`;
+  }
+  const covUnit = cov?.units?.[key];
+  if (!covUnit) return null;
+  let known = 0, missing = 0;
+  for (const entry of rows) {
+    if (strictNumber(entry.row[field]) != null) known++;
+    else missing++;
+  }
+  if (rows.length && known === 0) return `Unavailable ${unit}`;
+  const amount = amountText(covUnit.conflict_known_total, unit);
+  if (amount == null) return `Unavailable ${unit}`;
+  return `${amount} ${unit}${missing ? ` (${count(missing)} unavailable)` : ''}`;
+}
+
+function conflictChipsMarkup(resolver) {
+  const total = resolver.rows.length, decided = resolver.decidedCount();
+  const ce = resolver.data.conflict_exposure, cov = resolver.data.coverage || {};
+  const bdtPart = conflictExposureUnit(resolver.rows, ce, cov, 'BDT');
+  const klPart = conflictExposureUnit(resolver.rows, ce, cov, 'KL');
+  const expParts = [bdtPart, klPart].filter(Boolean);
+  const contextChip = resolver.data.plan_filename
+    ? [`Workbook: ${resolver.data.plan_filename}`, '']
+    : resolver.data.plan_state === 'provisional' ? ['Pre-action plan (provisional)', ''] : null;
+  return [
+    [plural(total, 'conflict'), 'is-bad'],
+    expParts.length ? [`Conflict exposure: ${expParts.join(' · ')}`, ''] : null,
+    contextChip,
+    [`${count(decided)} decided`, decided === total && total ? 'is-next' : ''],
+    [`${count(total - decided)} remaining`, ''],
+  ].filter(Boolean).map(([label, cls]) => `<span class="pr-chip ${cls}">${esc(label)}</span>`).join('');
+}
+
 function conflictRowMarkup(resolver, entry) {
   const {index, key, row} = entry;
   const state = conflictRowState(resolver, index), label = esc(key);
-  const meta = [row.town, row.material_desc, row.rsl_days != null ? `${count(row.rsl_days)}d RSL` : row.rsl_group].filter(Boolean).join(' · ');
+  const meta = [row.town, row.material_desc, rslText(row.rsl_days, row.rsl_group)].filter(Boolean).join(' · ');
   const options = [['', 'Choose status…'], ...CONFLICT_STATUSES.map(s => [s, s]), [BLANK, 'Unclassified (blank)']]
     .map(([value, caption]) => `<option value="${esc(value)}"${state.status === value ? ' selected' : ''}>${esc(caption)}</option>`).join('');
-  const suggestChip = CONFLICT_STATUSES.includes(row.suggested_status)
-    ? `<span class="pr-suggest-chip">Suggested: ${esc(row.suggested_status)}</span>` : '';
   const quickSuggest = CONFLICT_STATUSES.includes(row.suggested_status)
     ? `<button type="button" class="btn sm ghost pr-suggest-btn" data-use-suggested="${index}">Use ${esc(row.suggested_status)}</button>` : '';
-  const lmPlan = row.lm_action_plan ? `<small class="pr-plan" title="${esc(row.lm_action_plan)}">Plan: ${esc(String(row.lm_action_plan).length > 72 ? String(row.lm_action_plan).slice(0, 71) + '…' : row.lm_action_plan)}</small>` : '';
-  const planNote = row.action_plan ? `<small class="pr-plan" title="${esc(row.action_plan)}">Plan: ${esc(String(row.action_plan).length > 72 ? String(row.action_plan).slice(0, 71) + '…' : row.action_plan)}</small>` : '';
+  const sourceNote = row.source ? `<small class="pr-src-line">Source: ${esc(sourceText(row.source))}</small>` : '';
+  const clearsPlan = typeof row.action_plan_placeholder === 'boolean'
+    ? row.action_plan_placeholder
+    : isGoodPlanPlaceholder(row.action_plan);
+  const planNote = row.action_plan
+    ? `<small class="pr-plan${clearsPlan ? ' is-placeholder' : ''}" title="${esc(row.action_plan)}">Plan: ${esc(clip(row.action_plan, 64))}${clearsPlan ? ' <em>(clears on resolve)</em>' : ''}</small>` : '';
+  const lmNote = lmReferenceMarkup(row.lm_mitigation_status ?? null, row.lm_action_plan ?? null, {always: true, fallback: row.lm_fallback === true});
+  const missingInputs = Array.isArray(row.missing_inputs) && row.missing_inputs.length
+    ? `<small class="pr-missing-inputs">Missing: ${esc(row.missing_inputs.join(', '))}</small>` : '';
+  const invalidInputs = Array.isArray(row.invalid_inputs) && row.invalid_inputs.length
+    ? `<small class="pr-missing-inputs">Invalid: ${esc(row.invalid_inputs.join(', '))}</small>` : '';
   return `<tr data-i="${index}" class="is-conflict"><th scope="row"><span class="pr-batch">${label}</span>${meta ? `<small>${esc(meta)}</small>` : ''}</th>`
-    + `<td>${statusMarkup(row.lm_mitigation_status ?? null)}${lmPlan}</td>`
-    + `<td>${statusMarkup(row.current_status ?? GOOD)}${planNote}</td>`
-    + `<td class="pr-amounts">${riskAmountsMarkup(row)}</td>`
-    + `<td><span class="pr-issue is-conflict">${esc(row.issue || 'Classification conflict')}</span>${suggestChip}</td>`
+    + `<td>${statusMarkup(row.current_status ?? GOOD)}${sourceNote}${planNote}${lmNote}</td>`
+    + `<td class="pr-amounts">${riskAmountsMarkup(row)}${missingInputs}${invalidInputs}</td>`
+    + `<td>${ruleAMarkup(row)}</td>`
+    + `<td><span class="pr-issue is-conflict">${esc(row.issue || 'Classification conflict')}</span></td>`
     + `<td class="pr-decision"><div class="pr-choice${state.problem ? ' is-problem' : ''}${state.decided ? ' is-decided' : ''}" data-i="${index}">`
     + `<div class="pr-resolve-row"><select data-cr-role="status" data-i="${index}" aria-label="New status for batch ${label}">${options}</select>${quickSuggest}</div>`
     + `<input type="text" class="pr-reason" data-cr-role="reason" data-i="${index}" maxlength="${REASON_LIMIT}" value="${esc(state.reason)}" placeholder="Reason (required)" aria-label="Resolution reason for batch ${label}">`
@@ -741,7 +920,7 @@ function conflictRowsMarkup(resolver, view = resolver.view()) {
 function conflictPendingText(resolver) {
   if (resolver.expired) return 'This run changed while you were reviewing. Refresh conflicts to continue.';
   const total = resolver.rows.length, decided = resolver.decidedCount(), incomplete = resolver.incompleteCount();
-  if (incomplete) return `${plural(incomplete, 'row')} need both a status and a reason before applying.`;
+  if (incomplete) return `${plural(incomplete, 'row')} ${incomplete === 1 ? 'needs' : 'need'} both a status and a reason before applying.`;
   if (!decided) return `0 of ${count(total)} conflicts decided. Resolve all ${count(total)} to unblock settlement.`;
   const remaining = total - decided;
   if (remaining) return `${count(decided)} of ${count(total)} conflicts decided (${count(remaining)} will remain blocked until resolved).`;
@@ -749,29 +928,26 @@ function conflictPendingText(resolver) {
 }
 
 function conflictBulkButtonLabel(resolver, bulkStatus) {
-  const n = resolver.undecidedMatching().length;
-  if (!n) return 'No undecided matching conflicts';
-  if (bulkStatus === BLANK) return `Clear ${plural(n, 'conflict')} to Unclassified`;
-  if (CONFLICT_STATUSES.includes(bulkStatus)) return `Set ${plural(n, 'conflict')} to ${bulkStatus}`;
-  return `Apply status to ${plural(n, 'visible conflict')}`;
+  const targets = resolver.undecidedMatching();
+  if (!targets.length) return 'No undecided matching conflicts';
+  const scope = bulkScopeText(targets, resolver.view(), resolver.isFiltered(), 'conflict');
+  if (bulkStatus === BLANK) return `Clear ${scope} to Unclassified`;
+  if (CONFLICT_STATUSES.includes(bulkStatus)) return `Set ${scope} to ${bulkStatus}`;
+  return `Apply status to ${scope}`;
 }
 
 function conflictSuggestedButtonLabel(resolver) {
-  const n = resolver.undecidedSuggested().length;
-  return n ? `Apply suggested to ${plural(n, 'conflict')}` : 'No undecided suggested conflicts';
+  const targets = resolver.undecidedSuggested();
+  if (!targets.length) return 'No undecided Rule A suggestions';
+  const scope = bulkScopeText(targets, resolver.view(), resolver.isFiltered(), 'conflict');
+  return `Apply Rule A to ${scope}`;
 }
 
 /** Complete in-app conflict resolver modal body. */
 function conflictMarkup(resolver) {
-  const cov = resolver.data.coverage || {}, bdt = cov.units?.bdt, kl = cov.units?.kl;
-  const total = resolver.rows.length, decided = resolver.decidedCount();
-  const chips = [
-    [plural(total, 'conflict'), 'is-bad'],
-    bdt ? [`Conflict exposure: ${amountText(bdt.conflict_known_total, 'BDT') ?? 'Unavailable'} BDT`
-      + (kl ? ` · ${amountText(kl.conflict_known_total, 'KL') ?? 'Unavailable'} KL` : ''), ''] : null,
-    [`${count(decided)} decided`, decided === total && total ? 'is-next' : ''],
-    [`${count(total - decided)} remaining`, ''],
-  ].filter(Boolean).map(([label, cls]) => `<span class="pr-chip ${cls}">${esc(label)}</span>`).join('');
+  const chips = conflictChipsMarkup(resolver);
+  const historyNotice = resolver.data.history_warning
+    ? `<p class="plan-notice is-warn">Prior-month reference unavailable: ${esc(resolver.data.history_warning)}</p>` : '';
   const filters = Object.entries(CONFLICT_FILTERS)
     .map(([v, l]) => `<option value="${v}"${resolver.filter === v ? ' selected' : ''}>${l}</option>`).join('');
   const issues = [['', 'All issues'], ...resolver.issues().map(i => [i, i])]
@@ -780,8 +956,9 @@ function conflictMarkup(resolver) {
     .map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('');
   const view = resolver.view();
   return `<div class="plan-review conflict-resolver"><div class="plan-review-summary" id="crChips">${chips}</div>`
-    + '<p class="pr-lede">Resolve Good stock classification conflicts directly in the app. Untouched rows, action plan remarks and frozen exposure amounts stay unchanged, and every decision is recorded in the audit trail.</p>'
-    + `<div class="plan-review-tools"><label class="pr-search"><span>Search</span><input type="search" id="crSearch" value="${esc(resolver.query)}" placeholder="Batch, town, SKU, remark or issue"></label>`
+    + '<p class="pr-lede">Resolve Good stock classification conflicts directly in the app. Untouched rows, real action plan remarks and frozen exposure amounts stay unchanged; Good-stock placeholder remarks are cleared on resolution, and every decision is recorded in the audit trail.</p>'
+    + historyNotice
+    + `<div class="plan-review-tools"><label class="pr-search"><span>Search</span><input type="search" id="crSearch" value="${esc(resolver.query)}" placeholder="Batch, town, SKU, source, remark or issue"></label>`
     + `<label class="pr-filter"><span>Show</span><select id="crFilter">${filters}</select></label>`
     + `<label class="pr-filter"><span>Issue</span><select id="crIssue">${issues}</select></label></div>`
     + `<div class="pr-bulk-bar"><label><span>Bulk status</span><select id="crBulkStatus">${bulkOptions}</select></label>`
@@ -792,7 +969,7 @@ function conflictMarkup(resolver) {
     + `<button type="button" class="btn sm ghost" id="crUndoBulk"${resolver.lastBulk.length ? '' : ' hidden'}>Undo</button></div>`
     + `<p class="pr-pending${resolver.remainingCount() ? ' is-pending' : ''}" id="crPending" role="status" aria-live="polite">${esc(conflictPendingText(resolver))}</p>`
     + '<div class="plan-review-scroll"><table class="plan-review-table conflict-table"><caption class="sr-only">Good stock classification conflicts</caption><thead><tr>'
-    + '<th scope="col">Batch</th><th scope="col">Last month</th><th scope="col">Current</th><th scope="col">Frozen risk</th><th scope="col">Issue &amp; suggestion</th><th scope="col">Resolution</th>'
+    + '<th scope="col">Batch</th><th scope="col">Current &amp; source</th><th scope="col">Frozen risk</th><th scope="col">Calculated (Rule A)</th><th scope="col">Conflict issue</th><th scope="col">Resolution</th>'
     + `</tr></thead><tbody id="crRows">${conflictRowsMarkup(resolver, view)}</tbody></table></div>`
     + `<nav class="plan-review-pager" id="crPager" aria-label="Conflict pages">${pagerMarkup(view)}</nav></div>`;
 }
@@ -830,17 +1007,7 @@ function mountConflictResolver(container, resolver, {onChange = () => {}, announ
     }
     q('#crUndoBulk').hidden = !resolver.lastBulk.length;
     const chips = q('#crChips');
-    if (chips) {
-      const total = resolver.rows.length, decided = resolver.decidedCount();
-      const cov = resolver.data.coverage || {}, bdt = cov.units?.bdt, kl = cov.units?.kl;
-      chips.html = [
-        [plural(total, 'conflict'), 'is-bad'],
-        bdt ? [`Conflict exposure: ${amountText(bdt.conflict_known_total, 'BDT') ?? 'Unavailable'} BDT`
-          + (kl ? ` · ${amountText(kl.conflict_known_total, 'KL') ?? 'Unavailable'} KL` : ''), ''] : null,
-        [`${count(decided)} decided`, decided === total && total ? 'is-next' : ''],
-        [`${count(total - decided)} remaining`, ''],
-      ].filter(Boolean).map(([label, cls]) => `<span class="pr-chip ${cls}">${esc(label)}</span>`).join('');
-    }
+    if (chips) chips.html = conflictChipsMarkup(resolver);
     onChange();
   }
   function syncRow(index) {
@@ -952,12 +1119,48 @@ function unitCoverage(units, unit, label) {
   return `<dt>${label} known</dt><dd>${count(u.known_rows)} batches${u.missing_rows ? ` <span class="pr-missing">· ${count(u.missing_rows)} unavailable</span>` : ''}</dd>`;
 }
 
-function unclassifiedExposureMarkup(units, unclassified) {
-  if (!unclassified || !units) return '';
-  const bdt = amountText(units.bdt?.unclassified_known_total, 'BDT');
-  const kl = amountText(units.kl?.unclassified_known_total, 'KL');
-  if (bdt == null && kl == null) return '';
-  return `<dt>Unclassified exposure</dt><dd>${[bdt != null ? `${esc(bdt)} BDT` : '', kl != null ? `${esc(kl)} KL` : ''].filter(Boolean).join(' · ')}</dd>`;
+function subsetExposureUnit(subset, covUnit, subsetTotalKey, knownKey, missingKey, unit) {
+  const key = unit.toLowerCase();
+  const hasSubset = subset && (
+    subset[key + '_known_rows'] != null
+    || subset[key + '_missing_rows'] != null
+    || Object.prototype.hasOwnProperty.call(subset, key)
+  );
+  if (hasSubset) {
+    const known = Number(subset[key + '_known_rows'] ?? 0);
+    const missing = Number(subset[key + '_missing_rows'] ?? 0);
+    const amount = known > 0 ? amountText(subset[key], unit) : null;
+    if (amount == null) return `Unavailable ${unit}`;
+    return `${amount} ${unit}${missing ? ` (${count(missing)} unavailable)` : ''}`;
+  }
+  if (!covUnit) return null;
+  if (covUnit[knownKey] != null || covUnit[missingKey] != null) {
+    const known = Number(covUnit[knownKey] ?? 0);
+    const missing = Number(covUnit[missingKey] ?? 0);
+    const amount = known > 0 ? amountText(covUnit[subsetTotalKey], unit) : null;
+    if (amount == null) return `Unavailable ${unit}`;
+    return `${amount} ${unit}${missing ? ` (${count(missing)} unavailable)` : ''}`;
+  }
+  if (Number(covUnit.known_rows ?? 0) === 0 && Number(covUnit.missing_rows ?? 0) > 0) {
+    return `Unavailable ${unit}`;
+  }
+  const amount = amountText(covUnit[subsetTotalKey], unit);
+  return amount == null ? null : `${amount} ${unit}`;
+}
+
+function unclassifiedExposureMarkup(units, unclassified, unclassifiedExposure = null) {
+  if (!unclassified || (!units && !unclassifiedExposure)) return '';
+  const bdt = subsetExposureUnit(
+    unclassifiedExposure, units?.bdt, 'unclassified_known_total',
+    'unclassified_known_rows', 'unclassified_missing_rows', 'BDT',
+  );
+  const kl = subsetExposureUnit(
+    unclassifiedExposure, units?.kl, 'unclassified_known_total',
+    'unclassified_known_rows', 'unclassified_missing_rows', 'KL',
+  );
+  const parts = [bdt, kl].filter(Boolean);
+  if (!parts.length) return '';
+  return `<dt>Unclassified exposure</dt><dd>${parts.map(esc).join(' · ')}</dd>`;
 }
 
 /** Settlement dialog body. Conflicts are a blocker the server also enforces. */
@@ -973,7 +1176,7 @@ function settlementMarkup(check) {
     + '<div class="plan-blocker-actions"><button type="button" class="btn sm soft" data-resolve-conflicts>Resolve conflicts in app</button></div></div>' : '';
   return `${blocker}<p><b>${esc(month)}</b> · ${plural(check.batches, 'batch', 'batches')} · ${count(check.without_status)} Unclassified${unknown ? ` (${count(unknown)} with an unrecognised status)` : ''}.</p>`
     + `<dl class="plan-checks plan-coverage">${unitCoverage(coverage.units, 'bdt', 'Exposure in BDT')}${unitCoverage(coverage.units, 'kl', 'Exposure in KL')}`
-    + `${unclassifiedExposureMarkup(coverage.units, check.without_status)}`
+    + `${unclassifiedExposureMarkup(coverage.units, check.without_status, check.unclassified_exposure)}`
     + `<dt>Classification conflicts</dt><dd>${count(conflicts)}</dd></dl>`
     + '<p>Unavailable amounts are not counted as zero. Settling publishes the frozen snapshot to history and archives other runs for this month.</p>';
 }
@@ -1081,9 +1284,10 @@ function mountReview(container, review, {filename = '', onChange = () => {}, ann
 }
 
 const api = {
-  GOOD, STATUSES, CONFLICT_STATUSES, CHOICES, FILTERS, CONFLICT_FILTERS, BLANK, PAGE_SIZE,
+  GOOD, STATUSES, CONFLICT_STATUSES, GOOD_PLAN_PLACEHOLDERS: Object.freeze([...GOOD_PLAN_PLACEHOLDERS]),
+  CHOICES, FILTERS, CONFLICT_FILTERS, BLANK, PAGE_SIZE,
   PlanReview, ConflictResolver,
-  rowFacts, decisionProblem, serializeDecision, amountText, sourceText,
+  rowFacts, decisionProblem, serializeDecision, amountText, rslText, exactAmountTitle, sourceText,
   reviewMarkup, rowsMarkup, rowMarkup, pagerMarkup, settlementMarkup, failureAdvice, errorBatch, mountReview,
   conflictMarkup, conflictRowsMarkup, conflictRowMarkup, mountConflictResolver,
 };

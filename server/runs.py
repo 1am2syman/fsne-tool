@@ -469,11 +469,13 @@ class Store:
         if cached is not None and cached[0] == key:
             return dict(cached[1])
         summary = meta.get("summary") or {}
+        persisted_cls = summary.get("classification")
         if (summary.get("classification_policy") == POLICY_VERSION
                 and summary.get("classification_snapshot_mtime") == stat.st_mtime_ns
                 and summary.get("classification_snapshot_size") == stat.st_size
-                and isinstance(summary.get("classification"), dict)):
-            diag = dict(summary["classification"])
+                and isinstance(persisted_cls, dict)
+                and "reviewed" in persisted_cls):
+            diag = dict(persisted_cls)
             self._classification_cache[run_id] = (key, diag)
             return dict(diag)
         import fastexcel
@@ -490,16 +492,19 @@ class Store:
     def _decorate_run(self, meta: dict, *, include_classification: bool = True) -> dict:
         if include_classification and meta.get("status") == "ok":
             meta = self._backfill_label_counts(meta)
-        decorated = decorate(meta)
-        if include_classification:
-            diag = self._snapshot_classification(decorated["id"], decorated)
+            diag = self._snapshot_classification(meta["id"], meta)
             if diag is not None:
-                decorated["classification"] = diag
-        return decorated
+                meta["classification"] = diag
+        return decorate(meta)
 
     def _backfill_label_counts(self, meta: dict) -> dict:
         summary = meta.get("summary") or {}
-        if {"mitigation_carried_batches", "mitigation_unlabelled_batches"} <= summary.keys():
+        if (meta.get("baseline_policy") == POLICY_VERSION
+                or meta.get("accepted_revision")
+                or meta.get("plan_upload")
+                or "mitigation_classified_batches" in summary
+                or "mitigation_calculated_batches" in summary
+                or {"mitigation_carried_batches", "mitigation_unlabelled_batches"} <= summary.keys()):
             return meta
         snapshot = self.path(meta["id"]) / "history/snapshot.xlsx"
         if not snapshot.is_file():
@@ -844,25 +849,48 @@ class Store:
 
             paths = sorted((run / "history").glob("saved-*.xlsx"))
             snapshot_xlsx = run / "history/snapshot.xlsx"
+            snapshot_parquet = run / "history/snapshot.parquet"
             accepted = None
             defaults = None
-            if snapshot_xlsx.exists():
-                has_accepted = bool(meta.get("accepted_revision") or meta.get("plan_upload"))
-                if has_accepted:
-                    accepted = read_saved_report(snapshot_xlsx)
+            saved_lm = None
+            diagnostic_facts = None
+            export_frame = pl.read_parquet(parquet)
+            if snapshot_parquet.is_file() or snapshot_xlsx.is_file():
+                snap = read_saved_report(snapshot_xlsx)
+                export_frame, diagnostic_facts = _authoritative_export_frame(export_frame, snap, meta["report_date"])
+                saved_lm = snap
+                if meta.get("plan_upload"):
+                    accepted = snap
+                elif meta.get("accepted_revision"):
+                    # Sparse provisional in-app resolution marks only resolved rows
+                    # as accepted; keep untouched rows unaccepted so draft notes
+                    # can still overlay them and provenance stays honest.
+                    if "planning_source" in snap.columns:
+                        is_acc = (pl.col("planning_source").cast(pl.String) == "accepted").fill_null(False)
+                        accepted = snap.filter(is_acc)
+                        if meta.get("baseline_policy") != POLICY_VERSION:
+                            defaults = snap.filter(~is_acc)
+                    else:
+                        accepted = snap
                 elif meta.get("baseline_policy") != POLICY_VERSION:
                     # Pre-v3 legacy unaccepted snapshot: keep saved entries as
                     # defaults while still allowing current draft notes to overlay.
-                    defaults = read_saved_report(snapshot_xlsx)
+                    defaults = snap
+            else:
+                expected_day = _require_iso_report_date(meta.get("report_date"), action="export a consistent action plan") if meta.get("report_date") else None
+                _validate_frame_report_date(export_frame, "Source report", expected_day)
             identity = {**signature, "run_id": run_id, "export_id": uuid.uuid4().hex}
             exports = run / "exports"
             exports.mkdir(exist_ok=True)
             with tempfile.TemporaryDirectory(prefix=".export-", dir=exports) as directory:
                 staged = Path(directory)
+                override = bool(meta.get("history_override"))
                 frame = write_action_plan(
-                    pl.read_parquet(parquet), meta["report_date"], staged / "workbook.xlsx",
-                    {} if meta.get("history_override") else history_by_date(paths),
+                    export_frame, meta["report_date"], staged / "workbook.xlsx",
+                    {} if override else history_by_date(paths),
                     entries=plan_notes.entries(run, plans), accepted=accepted, defaults=defaults,
+                    saved_lm=saved_lm, clear_lm=override, exclude_fallback_lm=True,
+                    diagnostic_facts=diagnostic_facts,
                 )
                 op = getattr(self._request, "operation", None)
                 if op is not None and op.cancel_event.is_set():
@@ -1079,10 +1107,9 @@ def run_summary(out: Path, hist: Path, report_date: str) -> dict:
     totals = current.select(pl.col("total_closing_stock_bdt").sum(), pl.col("exposure_bdt").sum()).row(0, named=True)
     previous = None
     for path in hist.glob("saved-*.xlsx"):
-        frame = read_saved_report(path)
-        dates = frame["report_date"].drop_nulls().cast(pl.String).str.slice(0, 10)
-        if len(dates) and (previous is None or dates[0] > previous[0]):
-            previous = (dates[0], frame)
+        dates = _read_report_dates(path)
+        if dates and (previous is None or dates[-1] > previous[0]):
+            previous = (dates[-1], read_saved_report(path))
     previous_totals = None
     if previous:
         previous_totals = previous[1].select(
@@ -1252,17 +1279,255 @@ def remove_run_tree(folder: Path) -> None:
     shutil.rmtree(folder, onerror=retry_readonly)
 
 
-def history_by_date(paths: list[Path]) -> dict[str, Path]:
-    """One source per report date; later supplied versions win."""
+_EXPORT_PLANNING_AND_DIAG = frozenset({
+    "batch_index", "report_date", "Expiry Date",
+    "action_plan", "mitigation_status", "action_plan_remarks", "mitigation_status_category",
+    "lm_action_plan", "lm_mitigation_status", "lm_source", "original_status",
+    "planning_source", "planning_issue", "note_proposed_status", "note_proposed_plan",
+    "classification_conflict", "classification_issue", "classification_unknown_status",
+    "classification_incomplete_inputs", "exposure_bdt_missing", "exposure_kl_missing",
+})
+_EXPORT_LEGACY_PLAN_ALIASES = frozenset({"mitigation_status_category", "action_plan_remarks"})
+_EXPORT_LM_COLS = frozenset({"lm_action_plan", "lm_mitigation_status", "lm_source"})
+_ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_EXPORT_FACT_ALIASES: dict[str, tuple[str, ...]] = {
+    "exposure_bdt": ("exposure_bdt", "exposure"),
+    "exposure_kl": ("exposure_kl", "exp_vol"),
+    "lnd_fc_bdt": ("lnd_fc_bdt", "lnd"),
+    "lnd_fc_kl": ("lnd_fc_kl", "lnd_vol"),
+    "total_closing_stock_kl": ("total_closing_stock_kl", "Closing Stock"),
+    "total_closing_stock_bdt": ("total_closing_stock_bdt", "DB Landing value"),
+    "avg_sec_m": ("avg_sec_m", "avg_sec"),
+}
+_EXPORT_ALIAS_TO_CANONICAL: dict[str, str] = {
+    alias: canonical
+    for canonical, aliases in _EXPORT_FACT_ALIASES.items()
+    for alias in aliases[1:]
+}
+_EXPORT_DERIVED_MEASURES = frozenset({
+    "rsl_days", "rsl_group", "doh",
+    "total_pri_sales", "total_sec_sales",
+    "consumable_kl", "consumable_bdt", "consumable_kl_2x_rate",
+    "rotation_req_kl", "rotation_req_bdt",
+    "exposure_kl_%", "exposure_bdt_%", "lnd_fc_kl_%", "lnd_fc_bdt_%",
+})
+_EXPORT_CORE_MEASURES = frozenset({
+    *_EXPORT_FACT_ALIASES,
+    *_EXPORT_ALIAS_TO_CANONICAL,
+    *_EXPORT_DERIVED_MEASURES,
+})
+_EXPORT_IDENTITY_COLS = (
+    "Town", "Brand Name", "parent_material_code", "Material Code", "material_desc",
+    "Batch", "Batch code", "Distributor Code", "Distributor code",
+)
+
+
+def _norm_identity_values(series) -> list[str | None]:
+    out: list[str | None] = []
+    for val in series.to_list():
+        if val is None:
+            out.append(None)
+        elif isinstance(val, (bool, int)):
+            out.append(str(val))
+        elif isinstance(val, float):
+            if val.is_integer():
+                out.append(str(int(val)))
+            else:
+                out.append(str(val))
+        else:
+            s = str(val)
+            out.append(None if not s.strip() else s)
+    return out
+
+
+def _align_column_dtype(series, target_dtype, name: str):
     import polars as pl
 
+    if series.dtype == target_dtype:
+        return series.alias(name)
+    if series.dtype == pl.Null:
+        return series.cast(target_dtype).alias(name)
+    if target_dtype.is_numeric():
+        if series.dtype == pl.String:
+            # Whitespace-only cells are absent (matching classification._absent),
+            # while padded strings like " 350 " stay unparsed strings so Excel
+            # matches Polars strict numeric interpretation across every surface.
+            cleaned = series.to_frame("_v").select(
+                pl.when(pl.col("_v").str.strip_chars() == "").then(None).otherwise(pl.col("_v")).alias("_v")
+            )["_v"]
+            try:
+                return cleaned.cast(target_dtype, strict=True).alias(name)
+            except pl.exceptions.PolarsError:
+                if target_dtype.is_integer():
+                    try:
+                        return cleaned.cast(pl.Float64, strict=True).alias(name)
+                    except pl.exceptions.PolarsError:
+                        return cleaned.alias(name)
+                return cleaned.alias(name)
+        if target_dtype.is_float() and series.dtype.is_integer():
+            return series.cast(pl.Float64).alias(name)
+        if target_dtype.is_integer() and series.dtype.is_float():
+            non_null = series.drop_nulls()
+            if non_null.is_empty() or (non_null.is_finite() & (non_null == non_null.floor())).all():
+                return series.cast(target_dtype).alias(name)
+            return series.alias(name)
+    return series.alias(name)
+
+
+def _require_iso_report_date(value: object, *, action: str) -> date:
+    """Require canonical YYYY-MM-DD run metadata date before month selection or naming."""
+    if not isinstance(value, str) or not value.strip():
+        raise RunError(f"Run metadata has no report date; cannot {action}.")
+    if not _ISO_DATE.fullmatch(value):
+        raise RunError(f"Run metadata has an invalid report date ({value}); expected YYYY-MM-DD to {action}.")
+    try:
+        return date.fromisoformat(value)
+    except ValueError as exc:
+        raise RunError(f"Run metadata has an invalid report date ({value}); cannot {action}.") from exc
+
+
+def _validate_frame_report_date(
+    frame, label: str, expected_day: date | None, *, require_column: bool = False,
+    action: str = "export a consistent action plan",
+) -> date | None:
+    """Require a frame's report_date column to parse to one date matching expected_day."""
+    if "report_date" not in frame.columns:
+        if require_column:
+            raise RunError(f"{label} is missing report_date; cannot {action}.")
+        return None
+    import polars as pl
+
+    from src.io import date as parse_date
+
+    try:
+        col = frame["report_date"]
+        if col.dtype == pl.String:
+            rd_frame = frame.select(pl.col("report_date").str.strip_chars().replace("", None))
+        else:
+            rd_frame = frame.select("report_date")
+        parsed = rd_frame.select(parse_date("report_date"))["report_date"]
+    except (ValueError, TypeError, OverflowError, pl.exceptions.PolarsError) as exc:
+        raise RunError(f"{label} has an unreadable or invalid report_date") from exc
+    unique = parsed.drop_nulls().unique().to_list()
+    if parsed.null_count() or len(unique) != 1:
+        raise RunError(f"{label} report date differs from this run; cannot {action}.")
+    if expected_day is not None and unique[0] != expected_day:
+        raise RunError(f"{label} report date differs from this run ({expected_day.isoformat()}); cannot {action}.")
+    return unique[0]
+
+
+def _authoritative_export_frame(report, snap, report_date: str):
+    """Overlay authoritative frozen snapshot measures onto the export frame.
+
+    Preserves the report's row order and Excel-serial date representation while
+    ensuring sales, upload review, the in-app resolver and settlement all see
+    the exact same frozen risk, stock and RSL facts. Includes snapshot policy
+    columns absent from a thinner inferred report so authoritative risk/RSL
+    evidence is never hidden. Returns ``(export_frame, aligned_snapshot)`` where
+    ``aligned_snapshot`` keeps the unaltered authoritative snapshot schema and
+    values in ``report``'s row order for classification diagnostics.
+    """
+    import polars as pl
+
+    from src.io import date as parse_date
+
+    from .plan_baseline import _keys
+
+    rep_keys = _keys(report, "report")["batch_index"].to_list()
+    snap_keys = _keys(snap, "snapshot")["batch_index"].to_list()
+    if set(rep_keys) != set(snap_keys):
+        raise RunError("Snapshot batch identities differ from the source report; cannot export a consistent action plan.")
+
+    expected_day = _require_iso_report_date(report_date, action="export a consistent action plan") if report_date else None
+    snap_day = _validate_frame_report_date(snap, "Snapshot", expected_day)
+    rep_day = _validate_frame_report_date(report, "Source report", expected_day)
+    if snap_day is not None and rep_day is not None and rep_day != snap_day:
+        raise RunError("Snapshot report date differs from the source report; cannot export a consistent action plan.")
+
+    aligned = report.select(pl.col("batch_index").cast(pl.String).alias("_join_key")).join(
+        snap.with_columns(pl.col("batch_index").cast(pl.String).alias("_join_key")),
+        on="_join_key", how="left", validate="1:1", maintain_order="left",
+    ).drop("_join_key")
+
+    if "Expiry Date" in report.columns and "Expiry Date" in aligned.columns:
+        try:
+            rep_exp = report.select(parse_date("Expiry Date"))["Expiry Date"]
+            snap_exp_raw = aligned["Expiry Date"]
+            if snap_exp_raw.dtype == pl.String:
+                snap_exp_frame = aligned.select(pl.col("Expiry Date").str.strip_chars().replace("", None))
+            else:
+                snap_exp_frame = aligned.select("Expiry Date")
+            snap_exp = snap_exp_frame.select(parse_date("Expiry Date"))["Expiry Date"]
+        except (ValueError, TypeError, OverflowError, pl.exceptions.PolarsError) as exc:
+            raise RunError("Snapshot has an unreadable or invalid Expiry Date") from exc
+        if not rep_exp.eq_missing(snap_exp).all():
+            raise RunError("Snapshot and source report disagree on Expiry Date; cannot export a consistent action plan.")
+
+    for col in _EXPORT_IDENTITY_COLS:
+        if col in report.columns and col in aligned.columns and _norm_identity_values(report[col]) != _norm_identity_values(aligned[col]):
+            raise RunError(f"Snapshot and source report disagree on identity column {col}; cannot export a consistent action plan.")
+
+    drop_redundant = [
+        col for col in report.columns
+        if col in _EXPORT_LEGACY_PLAN_ALIASES
+        or col in _EXPORT_LM_COLS
+        or (col in _EXPORT_ALIAS_TO_CANONICAL and _EXPORT_ALIAS_TO_CANONICAL[col] in report.columns)
+    ]
+    base = report.drop(drop_redundant) if drop_redundant else report
+
+    updates = []
+    for col in base.columns:
+        if col in _EXPORT_PLANNING_AND_DIAG or col in _EXPORT_IDENTITY_COLS:
+            continue
+        canonical = _EXPORT_ALIAS_TO_CANONICAL.get(col, col)
+        if canonical in _EXPORT_FACT_ALIASES:
+            src = next((c for c in _EXPORT_FACT_ALIASES[canonical] if c in aligned.columns), None)
+        else:
+            src = col if col in aligned.columns else None
+        if src is None:
+            if col in _EXPORT_CORE_MEASURES:
+                updates.append(pl.repeat(None, base.height, dtype=base.schema[col]).alias(col))
+            continue
+        updates.append(_align_column_dtype(aligned[src], base.schema[col], col))
+
+    # Include authoritative snapshot policy/risk columns omitted from a thinner inferred report.
+    for canonical, aliases in _EXPORT_FACT_ALIASES.items():
+        if not any(alias in base.columns for alias in aliases):
+            src = next((c for c in aliases if c in aligned.columns), None)
+            if src is not None:
+                updates.append(aligned[src].alias(canonical))
+    if "rsl_days" not in base.columns and "rsl_days" in aligned.columns:
+        updates.append(aligned["rsl_days"].alias("rsl_days"))
+
+    return (base.with_columns(updates) if updates else base), aligned
+
+
+def _read_report_dates(path: Path) -> list[str]:
+    """Parse unique ISO report dates from a saved snapshot (ISO, locale or Excel serial)."""
+    import fastexcel
+    import polars as pl
+
+    from src.io import date as parse_date
     from src.saved_reports import read_saved_report
 
+    try:
+        frame = read_saved_report(path, columns=["report_date"])
+        if frame["report_date"].dtype == pl.String:
+            frame = frame.with_columns(pl.col("report_date").str.strip_chars().replace("", None))
+        parsed = frame.select(parse_date("report_date"))["report_date"]
+    except InterruptedError:
+        raise
+    except (OSError, ValueError, TypeError, OverflowError, KeyError,
+            pl.exceptions.PolarsError, fastexcel.FastExcelError) as exc:
+        raise RunError(f"Saved history {path.name} has an unreadable or invalid report_date") from exc
+    return [d.isoformat() for d in parsed.drop_nulls().unique().sort().to_list()]
+
+
+def history_by_date(paths: list[Path]) -> dict[str, Path]:
+    """One source per report date; later supplied versions win."""
     result: dict[str, Path] = {}
     for path in paths:
-        # Reading bytes releases the OS handle before retaining parsed sheets.
-        dates = read_saved_report(path, columns=["report_date"])["report_date"]
-        unique = dates.drop_nulls().cast(pl.String).str.slice(0, 10).unique().to_list()
+        unique = _read_report_dates(path)
         if len(unique) != 1:
             raise RunError(f"Saved history {path.name} must contain exactly one report date")
         date.fromisoformat(unique[0])
@@ -1277,14 +1542,67 @@ def previous_plan(report_date: str, by_date: dict[str, Path]):
     return read_saved_report(by_date[max(candidates)]) if candidates else None
 
 
-def write_action_plan(frame, report_date: str, target: Path, by_date: dict[str, Path], entries=None, *, accepted=None, defaults=None):
+def write_snapshot_excel(frame, target: Path) -> None:
+    """Write a snapshot or settled Excel workbook with canonical text batch_index.
+
+    Prevents IEEE-754 double precision loss on 18-digit Int64 IDs and collapse
+    of Float IDs in Excel while keeping native identities untouched in caller
+    DataFrames, Parquet files and audits.
+    """
+    import io
+
+    import polars as pl
+    from openpyxl import load_workbook
+
+    excel_frame = (
+        frame.with_columns(pl.col("batch_index").cast(pl.String))
+        if "batch_index" in frame.columns and frame.schema["batch_index"] != pl.String
+        else frame
+    )
+    if "batch_index" in excel_frame.columns and excel_frame.height > 0:
+        buffer = io.BytesIO()
+        excel_frame.write_excel(buffer, worksheet="Sheet1", float_precision=15)
+        buffer.seek(0)
+        workbook = load_workbook(buffer)
+        try:
+            sheet = workbook.active
+            assert sheet is not None
+            id_index = excel_frame.columns.index("batch_index") + 1
+            for row in sheet.iter_rows(min_row=2, min_col=id_index, max_col=id_index):
+                row[0].number_format = "@"
+            with target.open("wb") as handle:
+                workbook.save(handle)
+        finally:
+            workbook.close()
+    else:
+        excel_frame.write_excel(target, worksheet="Sheet1", float_precision=15)
+
+
+def write_action_plan(
+    frame, report_date: str, target: Path, by_date: dict[str, Path], entries=None,
+    *, accepted=None, defaults=None, saved_lm=None, clear_lm: bool = False,
+    exclude_fallback_lm: bool = False, diagnostic_facts=None,
+    diagnostic_drop_columns: set[str] | frozenset[str] | None = None,
+):
     """Use the same exact/fallback pair as snapshots; notes are draft prefills."""
+    import polars as pl
+
     from .plan_baseline import build_baseline
 
     columns = ("action_plan", "mitigation_status")
     planning = [f"lm_{c}" for c in columns] + list(columns)
-    frame = build_baseline(frame, previous_plan(report_date, by_date), accepted=accepted, notes=entries, defaults=defaults)
+    frame = build_baseline(
+        frame, previous_plan(report_date, by_date), accepted=accepted, notes=entries,
+        defaults=defaults, saved_lm=saved_lm, clear_lm=clear_lm,
+        exclude_fallback_lm=exclude_fallback_lm, diagnostic_facts=diagnostic_facts,
+        diagnostic_drop_columns=diagnostic_drop_columns,
+    )
     frame = frame.select(*[c for c in frame.columns if c not in planning], *planning)
+    # Write canonical batch_index as protected text in Excel so 18-digit Int64
+    # IDs never lose precision in IEEE-754 doubles and integral Float IDs never
+    # collapse ("42.0" -> 42). Snapshots and audits retain native IDs.
+    if frame.schema["batch_index"] != pl.String:
+        frame = frame.with_columns(pl.col("batch_index").cast(pl.String))
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target.parent) as staging:
         temporary = Path(staging) / target.name
@@ -1299,6 +1617,9 @@ def write_action_plan(frame, report_date: str, target: Path, by_date: dict[str, 
         workbook = load_workbook(temporary)
         sheet = workbook.active
         assert sheet is not None
+        id_index = frame.columns.index("batch_index") + 1
+        for row in sheet.iter_rows(min_row=2, min_col=id_index, max_col=id_index):
+            row[0].number_format = "@"
         for name in columns:
             index = frame.columns.index(name) + 1
             for row in sheet.iter_rows(min_row=2, min_col=index, max_col=index):
@@ -1360,7 +1681,7 @@ def snapshot(
         old.unlink()
     for i, (_, path) in enumerate(sorted(by_date.items())):
         copy_saved_report(path, hist_dir / f"saved-{i:04d}.xlsx")
-    saved.write_excel(hist_dir / "snapshot.xlsx", worksheet="Sheet1", float_precision=15)
+    write_snapshot_excel(saved, hist_dir / "snapshot.xlsx")
     saved.write_parquet(hist_dir / "snapshot.parquet")
     return frame.height
 
@@ -1383,12 +1704,18 @@ def snapshot_classification_summary(path: Path) -> dict:
     conflict_kl_known = int((conflict_mask & ~ann["exposure_kl_missing"]).sum())
     unclass_bdt_known = int((unclass_mask & ~ann["exposure_bdt_missing"]).sum())
     unclass_kl_known = int((unclass_mask & ~ann["exposure_kl_missing"]).sum())
+    reviewed = (
+        int((frame["planning_source"].cast(pl.String) == "accepted").fill_null(False).sum())
+        if "planning_source" in frame.columns
+        else None
+    )
     return {
         "rows": int(cov["rows"]),
         "conflicts": int(cov["conflict_rows"]),
         "unclassified": int(cov["unclassified_rows"]),
         "unknown_status": int(cov["unknown_status_rows"]),
         "classified": int(cov["rows"] - cov["unclassified_rows"]),
+        "reviewed": reviewed,
         "incomplete_inputs": int(cov["incomplete_input_rows"]),
         "conflict_bdt": float(bdt["conflict_known_total"]) if conflict_bdt_known else None,
         "conflict_kl": float(kl["conflict_known_total"]) if conflict_kl_known else None,
@@ -1398,19 +1725,38 @@ def snapshot_classification_summary(path: Path) -> dict:
         "conflict_kl_known_rows": conflict_kl_known,
         "unclassified_bdt_known_rows": unclass_bdt_known,
         "unclassified_kl_known_rows": unclass_kl_known,
+        "unclassified_bdt_missing_rows": int(bdt["unclassified_missing_rows"]),
+        "unclassified_kl_missing_rows": int(kl["unclassified_missing_rows"]),
         "bdt_missing": int(bdt["missing_rows"]),
         "kl_missing": int(kl["missing_rows"]),
     }
 
 
-def snapshot_summary_fields(path: Path) -> dict:
+def snapshot_summary_fields(path: Path, *, calculated_baseline: bool = True, reviewed: bool = False) -> dict:
     """Persist policy-stamped classification diagnostics beside snapshot mtime/size."""
     stat = path.stat()
     diag = snapshot_classification_summary(path)
+    if reviewed:
+        counts = {
+            "mitigation_classified_batches": diag["classified"],
+            "mitigation_unclassified_batches": diag["unclassified"],
+            "mitigation_reviewed_batches": diag["reviewed"],
+        }
+    elif calculated_baseline:
+        counts = {
+            "mitigation_calculated_batches": diag["classified"],
+            "mitigation_unclassified_batches": diag["unclassified"],
+            "mitigation_unlabelled_batches": diag["unclassified"],
+            "mitigation_reviewed_batches": diag["reviewed"],
+        }
+    else:
+        counts = {
+            "mitigation_carried_batches": diag["classified"],
+            "mitigation_unlabelled_batches": diag["unclassified"],
+            "mitigation_reviewed_batches": diag["reviewed"],
+        }
     return {
-        "mitigation_calculated_batches": diag["classified"],
-        "mitigation_unclassified_batches": diag["unclassified"],
-        "mitigation_unlabelled_batches": diag["unclassified"],
+        **counts,
         "classification": diag,
         "classification_policy": POLICY_VERSION,
         "classification_snapshot_mtime": stat.st_mtime_ns,

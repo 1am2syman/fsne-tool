@@ -198,9 +198,11 @@ def test_coverage_partitions_rows_without_adding_subsets_to_gross_totals():
     assert stats == {"rows": 5, "conflict_rows": 1, "unclassified_rows": 2,
                      "unknown_status_rows": 1, "incomplete_input_rows": 0,
                      "units": {"bdt": {"known_rows": 4, "missing_rows": 1, "known_total": 70.,
-                                       "conflict_known_total": 10., "unclassified_known_total": 20.},
+                                       "conflict_known_total": 10., "unclassified_known_total": 20.,
+                                       "unclassified_known_rows": 1, "unclassified_missing_rows": 1},
                                "kl": {"known_rows": 4, "missing_rows": 1, "known_total": 8.,
-                                      "conflict_known_total": 1., "unclassified_known_total": 3.}}}
+                                      "conflict_known_total": 1., "unclassified_known_total": 3.,
+                                      "unclassified_known_rows": 1, "unclassified_missing_rows": 1}}}
     grouped = frame.with_columns(classification.report_category(frame)).group_by("category").agg(pl.col("exposure_bdt").sum())
     assert grouped["exposure_bdt"].sum() == stats["units"]["bdt"]["known_total"]
     assert classification.coverage(classification.annotate(frame)) == stats
@@ -344,3 +346,66 @@ def test_genuinely_missing_or_blank_bdt_with_positive_kl_still_suggests(missing_
         "rsl_days": [120],
     })
     assert frame.select(classification.suggest_status(frame)).item() == "Actionable"
+
+
+def test_aged_batch_issue_surfaces_rsl_and_positive_risk_separately_from_over_10m_excess():
+    aged = facts(
+        "RSL>10M_Good stock", bdt=0.0, kl=0.000045,
+        lnd_fc_bdt=0.0, lnd_fc_kl=0.0, avg_sec_m=0.0008,
+        total_closing_stock_kl=0.000045, total_closing_stock_bdt=0.0, rsl_days=232,
+    )
+    over_10m = facts(
+        "RSL>10M_Good stock", bdt=5000.0, kl=0.2,
+        lnd_fc_bdt=0.0, lnd_fc_kl=0.0, avg_sec_m=0.1,
+        total_closing_stock_kl=1.0, total_closing_stock_bdt=25000.0, rsl_days=350,
+    )
+    aged_missing = aged.with_columns(pl.lit(None, dtype=pl.Float64).alias("exposure_bdt"))
+    aged_issue = classification.annotate(aged).item(0, "classification_issue")
+    over_issue = classification.annotate(over_10m).item(0, "classification_issue")
+    triple_issue = classification.annotate(aged_missing).item(0, "classification_issue")
+    assert aged_issue == "Good stock requires >10M RSL (rsl_days > 300); has positive exposure or LND"
+    assert over_issue == "Good stock has positive exposure or LND"
+    assert aged_issue != over_issue
+    assert "requires >10M RSL (rsl_days > 300)" in triple_issue
+    assert "has positive exposure or LND" in triple_issue
+    assert "has missing exposure amounts" in triple_issue
+
+
+def test_blocking_input_diagnostics_separates_missing_from_invalid_and_matches_policy():
+    frame = pl.DataFrame({
+        "mitigation_status": ["RSL>10M_Good stock"] * 4,
+        "exposure_bdt": [0.0, 0.0, 0.0, 0.0],
+        "exposure_kl": [0.0, 0.0, 0.0, 0.0],
+        "lnd_fc_bdt": [0.0, 0.0, 0.0, 0.0],
+        "lnd_fc_kl": [0.0, 0.0, 0.0, 0.0],
+        "total_closing_stock_kl": [1.0, 1.0, -2.0, 1.0],
+        "total_closing_stock_bdt": [None, -50.0, 100.0, 100.0],
+        "rsl_days": [400, 400, 200, 400],
+        "avg_sec_m": [None, -1.0, None, float("nan")],
+    })
+    missing, invalid = classification.blocking_input_diagnostics(frame)
+    # Row 0: >300d absent demand is allowed; only Closing stock BDT is missing.
+    assert missing[0] == ["Closing stock BDT"]
+    assert invalid[0] == []
+    # Row 1: negative Closing stock BDT and negative demand are invalid, never reported as Missing.
+    assert missing[1] == []
+    assert invalid[1] == ["Closing stock BDT", "Sales rate (avg_sec_m)"]
+    # Row 2: <=300d absent demand is missing; negative Closing stock KL is invalid.
+    assert missing[2] == ["Sales rate (avg_sec_m)"]
+    assert invalid[2] == ["Closing stock KL"]
+    # Row 3: NaN demand on >300d still blocks as invalid.
+    assert missing[3] == []
+    assert invalid[3] == ["Sales rate (avg_sec_m)"]
+
+
+def test_good_plan_placeholders_shared_across_modules():
+    from server import plan_import
+    from src import rescue
+
+    expected = {"rsl>10m_good stock", "good stock", "good"}
+    assert classification.GOOD_PLAN_PLACEHOLDERS == expected
+    assert rescue.GOOD_PLAN_PLACEHOLDERS == expected
+    for text in ("RSL>10M_Good stock", " Good stock ", "GOOD"):
+        assert plan_import.is_good_plan_placeholder(text) is True
+    for text in ("Good stock; rotate 9 cases", "Sales push", None, ""):
+        assert plan_import.is_good_plan_placeholder(text) is False

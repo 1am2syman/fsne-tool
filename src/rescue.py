@@ -22,6 +22,7 @@ from datetime import date, timedelta
 
 import polars as pl
 
+from .classification import GOOD_PLAN_PLACEHOLDERS
 from .io import date as parse_date
 from .movement import KEY, batch_key
 from .stock_categories import category as status_category
@@ -182,7 +183,7 @@ def has_usable_plan(plan_column: str = "action_plan", status_column: str = "miti
     """
     plan = pl.col(plan_column).cast(pl.String).str.strip_chars().str.to_lowercase().fill_null("")
     status = status_category(pl.col(status_column))
-    return (~plan.is_in(["", NO_ACTION, "good stock", "good"])
+    return (~plan.is_in(["", *sorted(GOOD_PLAN_PLACEHOLDERS)])
             & status.is_in(["Actionable", "Non actionable", "Incorrect stock"]))
 
 
