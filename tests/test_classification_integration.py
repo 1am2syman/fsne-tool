@@ -453,3 +453,34 @@ def test_real_rebuild_and_settlement_preserve_long_int64_ids_in_excel_and_parque
     assert pl.read_excel(settled_xlsx, infer_schema_length=0).select('batch_index', 'action_plan').rows() == [
         ('123456789012345678', 'Route A'), ('123456789012345679', 'Route B'),
     ]
+
+
+def test_in_app_resolution_defers_evolution_and_excludes_evolution_cache_from_revisions(completed):
+    import gzip
+
+    from src import evolution
+
+    store, ident, folder = completed
+    # Pre-existing evolution cache from initial build should not be duplicated into revisions/.
+    assert (folder / 'output/evolution/cached').is_dir()
+    old_sigs = {p.name for p in (folder / 'output/evolution/cached').iterdir() if p.is_dir()}
+    assert old_sigs
+
+    conflicts = store.cycle.conflicts_check(ident)
+    decisions = {row['batch_index']: {'status': 'Actionable', 'reason': 'Verified'} for row in conflicts['rows']}
+    store.cycle.resolve_conflicts(ident, conflicts['revision'], decisions, 'Reviewer')
+
+    audit = json.loads((folder / 'plan-audit.json').read_text())
+    prev_rev_dir = folder / 'revisions' / audit['previous_revision']
+    assert (prev_rev_dir / 'manifest.json').is_file()
+    assert not (prev_rev_dir / 'output/evolution').exists()
+    # Evolution was deferred during modal apply, so no new signature directory was eagerly built yet.
+    after_sigs = {p.name for p in (folder / 'output/evolution/cached').iterdir() if p.is_dir()}
+    assert after_sigs == old_sigs
+
+    # First on-demand evolution request builds against the newly resolved snapshot cleanly.
+    with evolution.cached_artifact(folder / 'history', folder / 'input', folder / 'output/evolution', 'exposure', 'bdt') as path:
+        payload = json.loads(gzip.decompress(path.read_bytes()))
+        assert path.parent.name not in old_sigs
+        assert len(payload['months']) == 2
+        assert payload['months'][-1]['date'] == '2026-09-30'

@@ -275,3 +275,46 @@ def test_revision_bundle_and_decision_history_remain_reviewable(cycle):
     assert (prior / 'accepted-plan.xlsx').exists()
     assert json.loads((prior / 'plan-audit.json').read_text()) == first
     assert len(list((run / 'decision-history').glob('*.json'))) == 2
+
+
+def test_windows_fsync_requires_writable_descriptor_in_publish_sync_tree_and_recover(cycle, tmp_path):
+    """Windows CRT _commit/FlushFileBuffers rejects read-only fds with EBADF."""
+    import errno
+    import os
+    import stat
+
+    from server import plan_publication
+
+    real_fsync = os.fsync
+    fsync_calls = 0
+
+    def windows_like_fsync(fd: int) -> None:
+        nonlocal fsync_calls
+        fsync_calls += 1
+        if os.name != 'nt':
+            import fcntl
+
+            access_mode = fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE
+            if access_mode == os.O_RDONLY:
+                raise OSError(errno.EBADF, 'Bad file descriptor')
+        real_fsync(fd)
+
+    ident, run, checked = candidate(cycle)
+    with patch.object(plan_publication, '_IS_WINDOWS', True), patch.object(plan_publication.os, 'fsync', windows_like_fsync):
+        accept(cycle, ident, checked)
+        assert_published(cycle, ident, run)
+        assert fsync_calls > 0
+
+        # Also cover read-only files inside sync_tree (e.g. copied stage files with READONLY attribute).
+        readonly_dir = tmp_path / 'readonly-stage'
+        readonly_dir.mkdir()
+        ro_file = readonly_dir / 'data.bin'
+        ro_file.write_bytes(b'frozen')
+        ro_file.chmod(stat.S_IREAD)
+        try:
+            before_calls = fsync_calls
+            plan_publication.sync_tree(readonly_dir)
+            assert fsync_calls == before_calls + 1
+            assert not (ro_file.stat().st_mode & stat.S_IWRITE)
+        finally:
+            ro_file.chmod(stat.S_IREAD | stat.S_IWRITE)

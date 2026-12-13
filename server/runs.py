@@ -1707,33 +1707,24 @@ def write_snapshot_excel(frame, target: Path) -> None:
     of Float IDs in Excel while keeping native identities untouched in caller
     DataFrames, Parquet files and audits.
     """
-    import io
-
     import polars as pl
-    from openpyxl import load_workbook
 
     excel_frame = (
         frame.with_columns(pl.col("batch_index").cast(pl.String))
         if "batch_index" in frame.columns and frame.schema["batch_index"] != pl.String
         else frame
     )
-    if "batch_index" in excel_frame.columns and excel_frame.height > 0:
-        buffer = io.BytesIO()
-        excel_frame.write_excel(buffer, worksheet="Sheet1", float_precision=15)
-        buffer.seek(0)
-        workbook = load_workbook(buffer)
-        try:
-            sheet = workbook.active
-            assert sheet is not None
-            id_index = excel_frame.columns.index("batch_index") + 1
-            for row in sheet.iter_rows(min_row=2, min_col=id_index, max_col=id_index):
-                row[0].number_format = "@"
-            with target.open("wb") as handle:
-                workbook.save(handle)
-        finally:
-            workbook.close()
-    else:
-        excel_frame.write_excel(target, worksheet="Sheet1", float_precision=15)
+    column_formats = (
+        {"batch_index": "@"}
+        if "batch_index" in excel_frame.columns and excel_frame.height > 0
+        else None
+    )
+    excel_frame.write_excel(
+        target,
+        worksheet="Sheet1",
+        float_precision=15,
+        column_formats=column_formats,
+    )
 
 
 def write_action_plan(

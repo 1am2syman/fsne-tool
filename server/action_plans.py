@@ -296,7 +296,12 @@ class ActionPlanCycle:
                 if not valid:
                     raise RunError(stale_error)
                 shutil.copytree(run / "history", stage / "history")
-                shutil.copytree(run / "output", stage / "output")
+                # Evolution caches are content-addressed by snapshot signature and built on demand.
+                shutil.copytree(
+                    run / "output",
+                    stage / "output",
+                    ignore=shutil.ignore_patterns("evolution"),
+                )
                 shutil.copyfile(run / "data.json", stage / "data.json")
                 if copy_pending_to_accepted:
                     shutil.copyfile(run / "pending-plan.xlsx", stage / "accepted-plan.xlsx")
@@ -355,9 +360,12 @@ class ActionPlanCycle:
                 plan_publication.atomic_json(stage / "meta.json", self._persisted_meta(persisted))
                 # A stale export is always removed in the same journal.
                 (stage / "output/action_plan.xlsx").unlink(missing_ok=True)
-                outputs = sorted({str(path.relative_to(root))
-                                  for root in (run, stage) for path in (root / "output").rglob("*")
-                                  if path.is_file()})
+                outputs = sorted({
+                    path.relative_to(root).as_posix()
+                    for root in (run, stage)
+                    for path in (root / "output").rglob("*")
+                    if path.is_file() and path.relative_to(root).parts[:2] != ("output", "evolution")
+                })
                 names = ["history/snapshot.xlsx", "history/snapshot.parquet", *outputs,
                          "data.json", "plan-audit.json",
                          "decision-history/" + revision + ".json",
@@ -643,7 +651,8 @@ class ActionPlanCycle:
         commands = [["-m", "src", name, "--history-dir", str(hist), "--output", str(out / f"{name}.parquet")]
                     for name in ("movement_series", "movement_parents")]
         commands.append(["ui/build.py", "--data-dir", str(run / "input"), "--history-dir", str(hist),
-                         "--output-dir", str(out), "--payload", str(stage / "data.json"), "--frozen"])
+                         "--output-dir", str(out), "--payload", str(stage / "data.json"), "--frozen",
+                         "--skip-evolution", "--skip-wire-cache"])
         for command in commands:
             result = self.store.child_owner.run(
                 ChildSpec([sys.executable, *command], ROOT, dict(os.environ), stdout="capture", stderr="capture"),

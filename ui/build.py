@@ -37,6 +37,8 @@ _ap.add_argument('--html', type=pathlib.Path, default=d / 'index.html')
 _ap.add_argument('--frozen', action='store_true', help='reuse this run’s frozen report, rates and DOH data')
 _ap.add_argument('--finalize-snapshot', action='store_true', help='new unpublished runs only: finalize current snapshot from final inference')
 _ap.add_argument('--payload', type=pathlib.Path, default=None, help='write run data instead of a full HTML page')
+_ap.add_argument('--skip-evolution', action='store_true', help='defer evolution cache build to on-demand requests')
+_ap.add_argument('--skip-wire-cache', action='store_true', help='skip writing sibling wire/ slices next to --payload')
 _args = _ap.parse_args()
 if _args.frozen and _args.finalize_snapshot:
     _ap.error('--frozen and --finalize-snapshot are mutually exclusive')
@@ -98,16 +100,18 @@ else:
 payload['NOTACTIONABLES'] = not_actionables_payload(raw_history)
 payload = enrich_payload(payload, raw_history, pl.read_parquet(OUT / 'inferred_report.parquet'), DATA)
 # Inventory evolution graphs for every lens and unit; the server builds any missing one on first request.
-try:
-    evo = evolution.build_all(HIST, DATA, OUT / 'evolution')
-    print(f'evolution: {"reused" if evo["cached"] else "built in " + str(evo["build_s"]) + "s"}')
-except (OSError, ValueError, pl.exceptions.PolarsError) as exc:
-    print(f'evolution: skipped ({exc.__class__.__name__}: {exc})')
+if not _args.skip_evolution:
+    try:
+        evo = evolution.build_all(HIST, DATA, OUT / 'evolution')
+        print(f'evolution: {"reused" if evo["cached"] else "built in " + str(evo["build_s"]) + "s"}')
+    except (OSError, ValueError, pl.exceptions.PolarsError) as exc:
+        print(f'evolution: skipped ({exc.__class__.__name__}: {exc})')
 if _args.payload:
     _args.payload.write_text(json.dumps(payload, separators=(',', ':'), allow_nan=False, default=str))
-    from ui.wire_cache import write_wire_cache
+    if not _args.skip_wire_cache:
+        from ui.wire_cache import write_wire_cache
 
-    write_wire_cache(payload, _args.payload, _args.payload.parent / 'wire')
+        write_wire_cache(payload, _args.payload, _args.payload.parent / 'wire')
 else:
     HTML.write_text(render(payload))
 print(f'built: {len(series["brands"])} brands x {len(months)} months ({series["labels"][0]}-{series["labels"][-1]})')

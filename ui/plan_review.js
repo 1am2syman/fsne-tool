@@ -924,7 +924,7 @@ function conflictPendingText(resolver) {
   if (!decided) return `0 of ${count(total)} conflicts decided. Resolve all ${count(total)} to unblock settlement.`;
   const remaining = total - decided;
   if (remaining) return `${count(decided)} of ${count(total)} conflicts decided (${count(remaining)} will remain blocked until resolved).`;
-  return `All ${count(total)} conflicts decided. Applying updates this run without replacing sales’ workbook.`;
+  return `All ${count(total)} conflicts decided. Click Apply resolutions below to save without replacing sales’ workbook.`;
 }
 
 function conflictBulkButtonLabel(resolver, bulkStatus) {

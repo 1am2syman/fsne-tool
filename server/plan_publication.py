@@ -10,12 +10,14 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import uuid
 from pathlib import Path
 
 from .errors import RunError
 
 JOURNAL = "plan-publication.json"
+_IS_WINDOWS = os.name == "nt"
 
 
 def digest(path: Path) -> str:
@@ -26,7 +28,7 @@ def digest(path: Path) -> str:
 def sync_dir(path: Path) -> None:
     # Windows does not expose directory fsync through the Python CRT. File
     # flushes and same-volume replace are retained there; POSIX syncs entries.
-    if os.name != "nt":
+    if not _IS_WINDOWS:
         fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
         try:
             os.fsync(fd)
@@ -34,11 +36,38 @@ def sync_dir(path: Path) -> None:
             os.close(fd)
 
 
+def sync_file(path: Path) -> None:
+    """Flush a file's contents to disk on both POSIX and Windows.
+
+    Windows ``FlushFileBuffers`` (behind CRT ``_commit`` / ``os.fsync``)
+    requires ``GENERIC_WRITE``, so opening ``rb`` fails with ``EBADF``.
+    Opening ``r+b`` uses the same writable-handle path across platforms without
+    modifying file contents.
+    """
+    try:
+        with path.open("r+b") as handle:
+            os.fsync(handle.fileno())
+        return
+    except PermissionError:
+        if not _IS_WINDOWS:
+            with path.open("rb") as handle:
+                os.fsync(handle.fileno())
+            return
+        mode = path.stat().st_mode
+        if mode & stat.S_IWRITE:
+            raise
+        os.chmod(path, mode | stat.S_IWRITE)
+        try:
+            with path.open("r+b") as handle:
+                os.fsync(handle.fileno())
+        finally:
+            os.chmod(path, mode)
+
+
 def sync_tree(root: Path) -> None:
     for path in root.rglob("*"):
         if path.is_file():
-            with path.open("rb") as handle:
-                os.fsync(handle.fileno())
+            sync_file(path)
     for path in sorted((p for p in root.rglob("*") if p.is_dir()), key=lambda p: len(p.parts), reverse=True):
         sync_dir(path)
     sync_dir(root)
@@ -109,9 +138,10 @@ def recover(run: Path) -> None:
                 continue
             target.parent.mkdir(parents=True, exist_ok=True)
             temporary = target.with_name(target.name + ".publishing")
-            shutil.copyfile(source, temporary)
-            with temporary.open("rb") as handle:
-                os.fsync(handle.fileno())
+            with source.open("rb") as src, temporary.open("wb") as dst:
+                shutil.copyfileobj(src, dst)
+                dst.flush()
+                os.fsync(dst.fileno())
             temporary.replace(target)
             sync_dir(target.parent)
         sync_dir(run)

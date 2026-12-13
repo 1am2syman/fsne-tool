@@ -506,12 +506,30 @@
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape' && $('#planDialog').open) {e.preventDefault(); requestDialogClose();}
   }, true);
-  function cycleDialog(title, content, label, action, {ready = () => true, runId = null, review = false, closeWarning = () => ''} = {}) {
+  function closePlanDialog() {
+    const dialog = $('#planDialog');
+    dialogGeneration++;
+    dialog.setAttribute('aria-busy', 'false');
+    if ($('#planDialogBusy')) {
+      $('#planDialogBusy').hidden = true;
+      $('#planDialogBusy').textContent = '';
+    }
+    if (dialog.open) dialog.close();
+  }
+  function cycleDialog(title, content, label, action, {ready = () => true, runId = null, review = false, closeWarning = () => '', busyLabel = '', busyText = ''} = {}) {
     const dialog = $('#planDialog'), generation = ++dialogGeneration;
     const sync = () => {
       if (generation !== dialogGeneration) return;
-      $('#planConfirm').disabled = writingGeneration === generation || !ready();
-      $('#planCancel').disabled = writingGeneration === generation;
+      const writing = writingGeneration === generation;
+      dialog.setAttribute('aria-busy', writing ? 'true' : 'false');
+      $('#planConfirm').disabled = writing || !ready();
+      $('#planConfirm').textContent = writing ? (busyLabel || label + '…') : label;
+      $('#planCancel').disabled = writing;
+      if ($('#planClose')) $('#planClose').disabled = writing;
+      if ($('#planDialogBusy')) {
+        $('#planDialogBusy').hidden = !writing;
+        $('#planDialogBusy').textContent = writing ? (busyText || 'Saving changes…') : '';
+      }
     };
     dialog.classList.toggle('is-review', review);
     $('#planTitle').textContent = title;
@@ -520,13 +538,23 @@
     $('#planConfirm').textContent = label;
     const mayClose = () => writingGeneration !== generation && (!closeWarning() || confirm(closeWarning()));
     const requestClose = () => {
-      if (generation === dialogGeneration && mayClose()) {
-        dialogGeneration++;
-        dialog.close();
-      }
+      if (generation === dialogGeneration && mayClose()) closePlanDialog();
     };
     requestDialogClose = requestClose;
     $('#planCancel').onclick = requestClose;
+    if ($('#planClose')) $('#planClose').onclick = requestClose;
+    const outsideDialog = e => {
+      if (e.target !== dialog) return false;
+      const rect = dialog.getBoundingClientRect();
+      return e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom;
+    };
+    let backdropDown = false;
+    dialog.onmousedown = e => {backdropDown = outsideDialog(e);};
+    dialog.onclick = e => {
+      const wasBackdrop = backdropDown;
+      backdropDown = false;
+      if (wasBackdrop && outsideDialog(e)) requestClose();
+    };
     dialog.oncancel = e => {e.preventDefault(); requestClose();};
     $('#planConfirm').onclick = async () => {
       if (generation !== dialogGeneration || writingGeneration === generation || !ready()) return;
@@ -565,12 +593,13 @@
     location.reload();
   }
   $('#planDialog').addEventListener('close', () => {
+    $('#planDialog').setAttribute('aria-busy', 'false');
+    if ($('#planDialogBusy')) $('#planDialogBusy').hidden = true;
     if (reloadAfterDialog) {reloadAfterDialog = false; reloadReport();}
   });
   async function cycleDone(meta, message) {
     reloadAfterDialog = false;
-    dialogGeneration++;
-    $('#planDialog').close();
+    closePlanDialog();
     $('#appNotice').textContent = message + (meta.plan_state === 'settled' && !meta.settlement.commit.ok ? ' · settled, not committed' : '');
     const tab = runTab(meta);
     selectedRun[tab] = meta.id;
@@ -587,7 +616,7 @@
       const file = $('#returnedPlan').files[0];
       const check = await api('runs/' + id + '/action-plan/check', {method:'PUT', headers:{'X-Filename':encodeURIComponent(file.name)}, body:file});
       reviewPlan(id, file.name, check);
-    }, {ready: () => !!$('#returnedPlan')?.files.length, runId: id});
+    }, {ready: () => !!$('#returnedPlan')?.files.length, runId: id, busyLabel: 'Checking file…', busyText: 'Checking the returned action plan…'});
     $('#returnedPlan').onchange = sync;
   }
   /** Review one check token. Decisions live only with this token; a new check starts empty. */
@@ -607,7 +636,7 @@
         else controller.summary();
         throw e;
       }
-    }, {ready: () => review.ready(), runId: id, review: true,
+    }, {ready: () => review.ready(), runId: id, review: true, busyLabel: 'Accepting plan…', busyText: 'Applying reviewed plan and rebuilding reports…',
       closeWarning: () => review.decisions.size && !review.expired ? 'Close this review? Your classification decisions for this check will be discarded.' : ''});
     controller = FSNEPlanReview.mountReview($('#planBody'), review, {filename, onChange: sync, announce: text => {$('#appNotice').textContent = text;}});
     sync();
@@ -618,10 +647,7 @@
       const data = await api('runs/' + id + '/conflicts');
       if (dialogGeneration !== startGen) return;
       if (!Number(data.conflicts || 0)) {
-        if ($('#planDialog').open) {
-          dialogGeneration++;
-          $('#planDialog').close();
-        }
+        if ($('#planDialog').open) closePlanDialog();
         await refresh();
         $('#appNotice').textContent = id + ' · No classification conflicts remain.';
         return;
@@ -643,7 +669,7 @@
           else controller.summary();
           throw e;
         }
-      }, {ready: () => resolver.ready(), runId: id, review: true,
+      }, {ready: () => resolver.ready(), runId: id, review: true, busyLabel: 'Applying resolutions…', busyText: 'Applying resolutions and rebuilding reports…',
         closeWarning: () => resolver.decisions.size && !resolver.expired ? 'Close this conflict resolver? Your unsaved resolutions will be discarded.' : ''});
       controller = FSNEPlanReview.mountConflictResolver($('#planBody'), resolver, {
         onChange: sync, announce: text => {$('#appNotice').textContent = text;},
@@ -658,7 +684,7 @@
       const sync = cycleDialog('Settle month', FSNEPlanReview.settlementMarkup(check) + (check.without_plan && !blocked ? '<p class="plan-warning"><b>No action plan has been uploaded.</b> The final file will contain the run’s current calculated and reviewed statuses.</p><label class="plan-confirmation"><input id="settleWithoutPlan" type="checkbox">I confirm settlement without a returned plan, using the current statuses.</label>' : ''), check.without_plan ? 'Settle without a plan' : 'Confirm settlement', async () => {
         const meta = await post('runs/' + id + '/settle', {confirm:true, snapshot:check.snapshot, confirm_without_plan:check.without_plan});
         await cycleDone(meta, id + ' · Final view');
-      }, {ready: () => !blocked && (!check.without_plan || !!$('#settleWithoutPlan')?.checked), runId: id});
+      }, {ready: () => !blocked && (!check.without_plan || !!$('#settleWithoutPlan')?.checked), runId: id, busyLabel: 'Settling month…', busyText: 'Publishing settled snapshot to history…'});
       if (check.without_plan && !blocked) $('#settleWithoutPlan').onchange = sync;
       const openResolver = $('#planBody [data-resolve-conflicts]');
       if (openResolver) openResolver.onclick = () => resolveConflicts(id);
@@ -668,7 +694,7 @@
     cycleDialog('Reopen month', '<p>Remove this month’s settled history in a new local commit and return to the earlier view. Later runs that used this month will be marked out of date.</p>', 'Confirm reopen', async () => {
       const meta = await post('runs/' + id + '/reopen', {confirm:true});
       await cycleDone(meta, id + ' reopened' + (!meta.reopened.commit.ok ? ' · history removal not committed' : ''));
-    });
+    }, {busyLabel: 'Reopening month…', busyText: 'Reopening settled month…'});
   }
   /** Log drawer steps, read from the pipeline's own step markers. A failure is attached to the step it stopped at. */
   function logSteps(raw, run) {

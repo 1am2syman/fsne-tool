@@ -73,7 +73,7 @@ const conflictsFixture = {
 
 /** In-page run API. Tests change __stub fields to script server answers and inspect __stub.requests. */
 const STUB = `<script>window.__stub={run:${JSON.stringify(run)},check:${JSON.stringify(fixture())},settlement:${JSON.stringify(settlement)},
-conflicts:${JSON.stringify(conflictsFixture)},requests:[],acceptDelay:0,conflictsDelay:0,acceptError:null,resolveError:null};
+conflicts:${JSON.stringify(conflictsFixture)},requests:[],acceptDelay:0,conflictsDelay:0,resolveDelay:0,acceptError:null,resolveError:null};
 (()=>{const realFetch=window.fetch.bind(window);const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{'Content-Type':'application/json'}});
 window.fetch=async(input,options={})=>{const url=String(input instanceof Request?input.url:input),s=window.__stub,method=(options.method||'GET').toUpperCase();
  if(!url.includes('/api/'))return realFetch(input,options);
@@ -83,7 +83,7 @@ window.fetch=async(input,options={})=>{const url=String(input instanceof Request
  if(route==='runs/${RUN}/action-plan/check')return json(s.check);
  if(route==='runs/${RUN}/action-plan/accept'){await new Promise(r=>setTimeout(r,s.acceptDelay));if(s.acceptError)return json({error:s.acceptError},400);return json({...s.run,plan_state:'plan_uploaded',plan_upload:{time:'2026-09-03T09:00:00+00:00',revision:'x',uploader:'tester',filename:'plan.xlsx',checks:{}}});}
  if(route==='runs/${RUN}/conflicts'){if(s.conflictsDelay)await new Promise(r=>setTimeout(r,s.conflictsDelay));return json(s.conflicts);}
- if(route==='runs/${RUN}/conflicts/resolve'){if(s.resolveError)return json({error:s.resolveError},400);s.run={...s.run,accepted_revision:'rev-1',classification:{...s.run.classification,conflicts:0,conflict_bdt:null,conflict_kl:null}};s.settlement={...s.settlement,conflicts:0,conflict_rows:[]};s.conflicts={...s.conflicts,revision:'rev-1',conflicts:0,rows:[]};return json(s.run);}
+ if(route==='runs/${RUN}/conflicts/resolve'){if(s.resolveDelay)await new Promise(r=>setTimeout(r,s.resolveDelay));if(s.resolveError)return json({error:s.resolveError},400);s.run={...s.run,accepted_revision:'rev-1',classification:{...s.run.classification,conflicts:0,conflict_bdt:null,conflict_kl:null}};s.settlement={...s.settlement,conflicts:0,conflict_rows:[]};s.conflicts={...s.conflicts,revision:'rev-1',conflicts:0,rows:[]};return json(s.run);}
  if(route==='runs/${RUN}/settlement-check')return json(s.settlement);
  return json({error:'Not stubbed: '+route},404);};})();</script>`;
 
@@ -361,14 +361,26 @@ async function launch() {
     assert.match(await evaluate(`$('#crRows').textContent`), /\(clears on resolve\)/, 'placeholder Good-stock plan clear hint visible');
     assert.match(await evaluate(`$('#crRows').textContent`), /LND:.*Unavailable BDT/, 'missing BDT LND visible on zero-exposure conflict');
     await shot('conflict-resolver-initial');
-    // Also verify reopening after a 1-row resolver onto a 2-row resolver disposes old listeners cleanly.
-    await evaluate(`$('#planCancel').click()`);
-    await waitFor(`!$('#planDialog').open`, 'close initial 2-row conflict resolver');
+    // Also verify reopening after a 1-row resolver onto a 2-row resolver disposes old listeners cleanly,
+    // and verify top-right exit button (#planClose) and backdrop click outside dismiss cleanly.
+    const clickPoint = async (x, y) => {
+      await cdp.send('Input.dispatchMouseEvent', {type: 'mousePressed', x, y, button: 'left', clickCount: 1});
+      await cdp.send('Input.dispatchMouseEvent', {type: 'mouseReleased', x, y, button: 'left', clickCount: 1});
+    };
+    assert.equal(await evaluate(`!!$('#planClose') && !$('#planClose').disabled`), true, 'top-right close button is present and enabled');
+    assert.equal(await evaluate(`getComputedStyle($('#planDialogBusy')).display`), 'none', 'busy spinner is visually hidden while idle');
+    await evaluate(`$('#planClose').click()`);
+    await waitFor(`!$('#planDialog').open`, 'top-right close button closes resolver');
     await evaluate(`(() => {window.__savedConflicts = __stub.conflicts; __stub.conflicts = {...__stub.conflicts, conflicts: 1, rows: [__stub.conflicts.rows[0]]};})()`);
     await evaluate(`$('[data-resolve="${RUN}"]').click()`);
     await waitFor(`$('#planDialog').open && $$('#crRows tr').length === 1`, '1-row conflict resolver');
-    await evaluate(`$('#planCancel').click()`);
-    await waitFor(`!$('#planDialog').open`, 'close 1-row conflict resolver');
+    // Clicking inside dialog padding must NOT close; clicking on the backdrop outside MUST close.
+    const insidePt = await evaluate(`(() => {const r = $('#planDialog').getBoundingClientRect(); return {x: Math.round(r.left + 8), y: Math.round(r.top + r.height / 2)};})()`);
+    await clickPoint(insidePt.x, insidePt.y);
+    await new Promise(r => setTimeout(r, 80));
+    assert.equal((await state()).open, true, 'clicking inside dialog padding keeps dialog open');
+    await clickPoint(5, 5);
+    await waitFor(`!$('#planDialog').open`, 'backdrop click closes undecided conflict resolver');
     await evaluate(`__stub.conflicts = window.__savedConflicts`);
     await evaluate(`$('[data-resolve="${RUN}"]').click()`);
     await waitFor(`$('#planDialog').open && $$('#crRows tr').length === 2`, 'reopened 2-row conflict resolver');
@@ -395,12 +407,26 @@ async function launch() {
     assert.match(await evaluate(`$('#crPending').textContent`), /All 2 conflicts decided/);
     assert.equal((await state()).confirm, false);
     await shot('conflict-resolver-decided');
-    // Stale revision error offers Refresh conflicts and disables submit.
+    // Backdrop click and #planClose with unsaved decisions ask before discarding; declining keeps the dialog.
+    dialogAnswer = false;
+    await clickPoint(5, 5);
+    await new Promise(r => setTimeout(r, 80));
+    assert.equal((await state()).open, true, 'declining backdrop close preserves unsaved resolutions');
+    assert.match(dialogs.at(-1), /unsaved resolutions will be discarded/);
+    await evaluate(`$('#planClose').click()`);
+    await new Promise(r => setTimeout(r, 80));
+    assert.equal((await state()).open, true, 'declining top-right close preserves unsaved resolutions');
+    // Stale revision error offers Refresh conflicts, disables submit, and stays visible inside the sticky footer on 1280x760.
+    await cdp.send('Emulation.setDeviceMetricsOverride', {width: 1280, height: 760, deviceScaleFactor: 1, mobile: false});
     await evaluate(`__stub.resolveError = 'This run changed while you were reviewing. Refresh conflicts and try again.'`);
     await evaluate(`$('#planConfirm').click()`);
     await waitFor(`!$('#planDialogError').hidden`, 'the stale-revision error');
     assert.equal((await state()).confirm, true);
     assert.equal(await evaluate(`!!$('#planDialogError [data-refresh-conflicts]')`), true);
+    const errInView = await evaluate(`(() => {const r = $('#planDialogError').getBoundingClientRect(); return r.height > 0 && r.top >= 0 && r.bottom <= window.innerHeight;})()`);
+    assert.equal(errInView, true, 'dialog error stays visible inside sticky footer on 1280x760 viewport');
+    await shot('conflict-resolver-error-1280');
+    await cdp.send('Emulation.setDeviceMetricsOverride', {width: 1524, height: 980, deviceScaleFactor: 1, mobile: false});
     // Refreshing when another reviewer already cleared all conflicts must close the stale dialog cleanly.
     await evaluate(`(() => {window.__savedConflicts2 = __stub.conflicts; __stub.conflicts = {...__stub.conflicts, revision: 'rev-other', conflicts: 0, rows: []};})()`);
     await evaluate(`$('#planDialogError [data-refresh-conflicts]').click()`);
@@ -424,8 +450,8 @@ async function launch() {
     await evaluate(`$('[data-resolve="${RUN}"]').click()`);
     await waitFor(`/\\(0\\.25 KL\\)/.test($('#runsT').textContent)`, 'unavailable BDT omits BDT rather than showing 0 BDT');
     await evaluate(`(() => {__stub.run = {...__stub.run, classification: window.__origCls};})()`);
-    // Restore conflicts and verify full refresh -> resolve -> Ready to settle flow.
-    await evaluate(`(() => {__stub.conflicts = window.__savedConflicts2; __stub.resolveError = null;})()`);
+    // Restore conflicts and verify full refresh -> resolve (with visible busy state) -> Ready to settle flow.
+    await evaluate(`(() => {__stub.conflicts = window.__savedConflicts2; __stub.resolveError = null; __stub.resolveDelay = 500;})()`);
     await evaluate(`$('[data-resolve="${RUN}"]').click()`);
     await waitFor(`$('#planDialog').open && $('#crRows')`, 'reopened conflict resolver for apply');
     await evaluate(`(() => {const r = $('#crBulkReason'); r.value = 'Resolved in app'; r.dispatchEvent(new Event('input', {bubbles: true}));})()`);
@@ -433,7 +459,29 @@ async function launch() {
     await evaluate(`(() => {const s = $('#crBulkStatus'); s.value = '__unclassified'; s.dispatchEvent(new Event('change', {bubbles: true}));})()`);
     await evaluate(`$('#crApplyBulk').click()`);
     await evaluate(`$('#planConfirm').click()`);
+    await waitFor(`$('#planDialog').getAttribute('aria-busy') === 'true'`, 'busy state while applying resolutions');
+    const busySnap = await evaluate(`({
+      confirmDisabled: $('#planConfirm').disabled,
+      confirmText: $('#planConfirm').textContent,
+      cancelDisabled: $('#planCancel').disabled,
+      closeDisabled: $('#planClose').disabled,
+      busyHidden: $('#planDialogBusy').hidden,
+      busyText: $('#planDialogBusy').textContent,
+    })`);
+    assert.deepEqual(busySnap, {
+      confirmDisabled: true,
+      confirmText: 'Applying resolutions…',
+      cancelDisabled: true,
+      closeDisabled: true,
+      busyHidden: false,
+      busyText: 'Applying resolutions and rebuilding reports…',
+    });
+    await shot('conflict-resolver-applying');
+    await clickPoint(5, 5);
+    assert.equal((await state()).open, true, 'backdrop click cannot close while applying resolutions');
     await waitFor(`!$('#planDialog').open`, 'conflict resolution submit to close');
+    assert.equal(await evaluate(`$('#planDialog').getAttribute('aria-busy')`), 'false');
+    await evaluate(`__stub.resolveDelay = 0`);
     await waitFor(`/Ready to settle/.test($('#runsT').textContent)`, 'run card to update to Ready to settle');
     await shot('run-card-resolved');
     const resolves = await evaluate(`__stub.requests.filter(r => r.route.endsWith('/conflicts/resolve')).map(r => JSON.parse(r.body))`);
