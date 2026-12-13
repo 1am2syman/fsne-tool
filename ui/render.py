@@ -141,7 +141,7 @@ def render(
 
     flag = decorate(dict(run)) if run else {"plan_state": "provisional", "view_flag": "Sample report · Pre-action plan view"}
     if global_filters and flag["plan_state"] == "provisional":
-        flag["view_flag"] = "Pre-action plan view: carried statuses and new unlabelled batches within the global scope"
+        flag["view_flag"] = "Pre-action plan view: current statuses within the global scope"
     if run and run.get("out_of_date"):
         flag["view_flag"] += " · Out of date: a history month was reopened. Calculate a new run."
     if run and run.get("settlement") and run["plan_state"] == "settled" and not run["settlement"]["commit"].get("ok"):

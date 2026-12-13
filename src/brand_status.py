@@ -12,7 +12,11 @@ from .io import date as parse_date
 ORDER = ['< 3M', '3M - 6M', '6M - 10M', '> 10M']
 METRICS = ['stock', 'exposure', 'lnd']
 KEYS = ['month', 'town', 'brand', 'parent', 'description', 'rsl', 'category']
-COVERAGE = ['rows', 'conflict_rows', 'unclassified_rows', 'unknown_status_rows', 'incomplete_input_rows', 'missing_rows', 'conflict_known_total', 'unclassified_known_total']
+COVERAGE = [
+    'rows', 'conflict_rows', 'unclassified_rows', 'unknown_status_rows', 'incomplete_input_rows',
+    'missing_rows', 'conflict_known_total', 'unclassified_known_total',
+    'unclassified_known_rows', 'unclassified_missing_rows',
+]
 _MEASURES = {
     'bdt': (
         ('stock', ('total_closing_stock_bdt', 'DB Landing value'), True),
@@ -61,6 +65,8 @@ def normalise(frame: pl.DataFrame, unit: str = "bdt") -> pl.DataFrame:
         pl.col(f'exposure_{unit}_missing').cast(pl.Int64).alias('missing_rows'),
         pl.when(pl.col('classification_conflict')).then(pl.col('exposure')).otherwise(0).alias('conflict_known_total'),
         pl.when(pl.col('category') == 'Unclassified').then(pl.col('exposure')).otherwise(0).alias('unclassified_known_total'),
+        ((pl.col('category') == 'Unclassified') & ~pl.col(f'exposure_{unit}_missing')).cast(pl.Int64).alias('unclassified_known_rows'),
+        ((pl.col('category') == 'Unclassified') & pl.col(f'exposure_{unit}_missing')).cast(pl.Int64).alias('unclassified_missing_rows'),
     )
 
 

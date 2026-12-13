@@ -346,7 +346,7 @@
     const calculated = runStep('done', 'Calculated', [esc(shortDate(r.started || r.created)) + (r.seconds == null ? '' : ' · took ' + duration(r.seconds))]);
     let returned;
     if (plan) returned = runStep('done', 'Action plan returned', [`${esc(shortDate(plan.time))} · ${esc(plan.uploader || 'local')}`, `<span class="run-file" title="${esc(plan.filename)}">${esc(plan.filename)}</span>`], inputFile + upload);
-    else if (settled) returned = runStep('skipped', 'Action plan returned', ['Skipped: settled with carried-over statuses'], inputFile);
+    else if (settled) returned = runStep('skipped', 'Action plan returned', ['Skipped: settled without a returned plan (using current statuses)'], inputFile);
     else if (locked) returned = runStep('locked', 'Action plan returned', [r.out_of_date ? 'Locked while this run is out of date' : 'Restore this run to upload an action plan.'], inputFile);
     else returned = runStep('current', 'Action plan returned', ['Send the input file to sales, then upload the file they return.'], inputFile + upload);
     let close;
@@ -395,6 +395,7 @@
       statuses = `<dd>${f(c.classified)} classified<span>${parts.join(' · ')}</span></dd>`;
     } else if (r.classification_pending) statuses = '<dd>Checking statuses…<span>Updating snapshot classification</span></dd>';
     else if (checks) statuses = `<dd>${f(checks.batches_matched - checks.blank_statuses)} filled<span>${f(checks.blank_statuses)} blank · ${f(checks.unrecognised_statuses)} unrecognised</span></dd>`;
+    else if (s.mitigation_classified_batches != null) statuses = `<dd>${f(s.mitigation_classified_batches)} classified<span>${f(s.mitigation_unclassified_batches)} unclassified${s.mitigation_reviewed_batches != null ? ` · ${f(s.mitigation_reviewed_batches)} reviewed` : ''}</span></dd>`;
     else if (s.mitigation_calculated_batches != null) statuses = `<dd>${f(s.mitigation_calculated_batches)} calculated<span>${f(s.mitigation_unclassified_batches)} unclassified</span></dd>`;
     else if (s.mitigation_carried_batches != null) statuses = `<dd>${f(s.mitigation_carried_batches)} carried<span>${f(s.mitigation_unlabelled_batches)} new, unlabelled</span></dd>`;
     let gaps = null;

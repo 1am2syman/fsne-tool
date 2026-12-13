@@ -16,6 +16,7 @@ from .stock_categories import category, status_column
 STATUS_VALUES = (
     "Actionable", "Not actionable", "Incorrect Stock", "RSL>10M_Good stock",
 )
+GOOD_PLAN_PLACEHOLDERS = frozenset({"rsl>10m_good stock", "good stock", "good"})
 _STATUS_ALIASES = {
     "actionable": STATUS_VALUES[0],
     "not actionable": STATUS_VALUES[1],
@@ -31,11 +32,12 @@ _RSL_GOOD_DAYS = 300
 _DEMAND_INPUT = ("avg_sec_m", "avg_sec")
 # These inputs are retained by reports/history. Absent fields permit thin fact
 # frames; present but invalid fields must not certify a calculated zero as safe.
-_REQUIRED_INPUTS = (
-    ("total_closing_stock_kl", "Closing Stock"),
-    ("total_closing_stock_bdt", "DB Landing value"),
-    ("rsl_days",),
+_INPUT_SPECS = (
+    ("Closing stock KL", ("total_closing_stock_kl", "Closing Stock"), True),
+    ("Closing stock BDT", ("total_closing_stock_bdt", "DB Landing value"), True),
+    ("RSL days", ("rsl_days",), False),
 )
+_DEMAND_LABEL = "Sales rate (avg_sec_m)"
 
 
 def canonical_status(value: object) -> str | None:
@@ -87,53 +89,87 @@ def _corrupt_number(frame: pl.DataFrame, names: tuple[str, ...]) -> pl.Expr:
     return nonfinite | unparseable
 
 
-def _incomplete_inputs(frame: pl.DataFrame) -> tuple[pl.Expr, pl.Expr]:
-    """Return (any_incomplete, blocking_incomplete) over source inputs.
+def _input_specs(frame: pl.DataFrame) -> list[tuple[str, pl.Expr, pl.Expr, pl.Expr]]:
+    """Shared per-input completeness rules for Good-stock validation and UI diagnostics.
 
-    On full reports (frames carrying `rsl_days`), both closing-stock inputs and
+    Each item is ``(label, any_incomplete, blocking_missing, blocking_invalid)``.
+    On full reports (frames carrying ``rsl_days``), both closing-stock inputs and
     the demand column are expected through their supported aliases: absent stock
     columns block Good stock, and an absent demand column is counted in
-    incomplete-input coverage. Thin exposure-only frames lacking `rsl_days`
+    incomplete-input coverage. Thin exposure-only frames lacking ``rsl_days``
     retain compatibility by checking only present input columns.
 
-    Fresh >10M stock (rsl_days > 300) without prior secondary-sales history has
-    a genuinely absent avg_sec_m and zero FSNE risk by rule; keep it visible in
-    incomplete-input diagnostics without turning Good stock into a conflict.
-    Corrupt, negative, or non-finite demand rates still block Good stock.
+    Fresh >10M stock (``rsl_days > 300``) without prior secondary-sales history
+    has a genuinely absent ``avg_sec_m`` and zero FSNE risk by rule; it stays in
+    ``any_incomplete`` coverage without blocking Good stock. Corrupt, negative,
+    or non-finite demand rates still block Good stock.
     """
     has_rsl = "rsl_days" in frame.columns
+    rsl_num = _number(frame, ("rsl_days",))
+    always_true = pl.repeat(True, pl.len(), dtype=pl.Boolean)
+    always_false = pl.repeat(False, pl.len(), dtype=pl.Boolean)
     rsl_over_10m = (
-        _known(_number(frame, ("rsl_days",)))
-        & (_number(frame, ("rsl_days",)) > _RSL_GOOD_DAYS).fill_null(False)
+        _known(rsl_num) & (rsl_num > _RSL_GOOD_DAYS).fill_null(False)
         if has_rsl
-        else pl.repeat(False, pl.len(), dtype=pl.Boolean)
+        else always_false
     )
-    all_checks, blocking_checks = [], []
-    for names in _REQUIRED_INPUTS:
-        if _has_any(frame, names):
-            value = _number(frame, names)
-            valid = _known(value)
-            if names != ("rsl_days",):
-                valid = valid & (value >= 0).fill_null(False)
-            missing_or_invalid = ~valid
-            all_checks.append(missing_or_invalid)
-            blocking_checks.append(missing_or_invalid)
-        elif has_rsl:
-            all_checks.append(pl.repeat(True, pl.len(), dtype=pl.Boolean))
-            blocking_checks.append(pl.repeat(True, pl.len(), dtype=pl.Boolean))
+    specs: list[tuple[str, pl.Expr, pl.Expr, pl.Expr]] = []
+    for label, names, non_negative in _INPUT_SPECS:
+        col = next((name for name in names if name in frame.columns), None)
+        if col is None:
+            if has_rsl:
+                specs.append((label, always_true, always_true, always_false))
+            continue
+        absent = _absent(frame, col)
+        num = pl.col(col).cast(pl.Float64, strict=False)
+        valid = _known(num) & ((num >= 0).fill_null(False) if non_negative else pl.lit(True))
+        specs.append((label, ~valid, absent, (~absent) & (~valid)))
+
     demand_col = next((name for name in _DEMAND_INPUT if name in frame.columns), None)
-    if demand_col is not None:
-        value = pl.col(demand_col).cast(pl.Float64, strict=False)
-        valid = _known(value) & (value >= 0).fill_null(False)
-        all_checks.append(~valid)
-        blocking_checks.append(~valid & ~(_absent(frame, demand_col) & rsl_over_10m))
-    elif has_rsl:
-        all_checks.append(pl.repeat(True, pl.len(), dtype=pl.Boolean))
-        blocking_checks.append(~rsl_over_10m)
+    if demand_col is None:
+        if has_rsl:
+            specs.append((_DEMAND_LABEL, always_true, ~rsl_over_10m, always_false))
+    else:
+        absent = _absent(frame, demand_col)
+        num = pl.col(demand_col).cast(pl.Float64, strict=False)
+        valid = _known(num) & (num >= 0).fill_null(False)
+        specs.append((_DEMAND_LABEL, ~valid, absent & (~rsl_over_10m), (~absent) & (~valid)))
+    return specs
+
+
+def _incomplete_inputs(frame: pl.DataFrame) -> tuple[pl.Expr, pl.Expr]:
+    """Return (any_incomplete, blocking_incomplete) over source inputs."""
+    specs = _input_specs(frame)
+    always_false = pl.repeat(False, pl.len(), dtype=pl.Boolean)
+    all_checks = [any_inc for _, any_inc, _, _ in specs]
+    blocking_checks = [missing | invalid for _, _, missing, invalid in specs]
     return (
-        pl.any_horizontal(all_checks) if all_checks else pl.repeat(False, pl.len(), dtype=pl.Boolean),
-        pl.any_horizontal(blocking_checks) if blocking_checks else pl.repeat(False, pl.len(), dtype=pl.Boolean),
+        pl.any_horizontal(all_checks) if all_checks else always_false,
+        pl.any_horizontal(blocking_checks) if blocking_checks else always_false,
     )
+
+
+def blocking_input_diagnostics(frame: pl.DataFrame) -> tuple[list[list[str]], list[list[str]]]:
+    """Return per-row (missing_inputs, invalid_inputs) using the shared Good-stock policy.
+
+    Separates absent/blank source fields from present negative, non-finite, or
+    unparseable values so staff are never sent looking for empty cells when an
+    input is corrupt or negative.
+    """
+    if frame.is_empty():
+        return [], []
+    specs = _input_specs(frame)
+    select_exprs = [
+        *[missing.alias(f"m_{i}") for i, (_, _, missing, _) in enumerate(specs)],
+        *[invalid.alias(f"v_{i}") for i, (_, _, _, invalid) in enumerate(specs)],
+    ]
+    flags = frame.select(select_exprs) if select_exprs else pl.DataFrame()
+    missing_rows: list[list[str]] = []
+    invalid_rows: list[list[str]] = []
+    for row_idx in range(frame.height):
+        missing_rows.append([label for i, (label, _, _, _) in enumerate(specs) if flags.item(row_idx, f"m_{i}")])
+        invalid_rows.append([label for i, (label, _, _, _) in enumerate(specs) if flags.item(row_idx, f"v_{i}")])
+    return missing_rows, invalid_rows
 
 
 @dataclass(frozen=True)
@@ -179,13 +215,24 @@ def _policy(frame: pl.DataFrame) -> _Policy:
     # rsl_days retain zero-risk validation only.
     good_valid = ~(positive | missing | invalid_lnd | negative | blocking_incomplete | rsl_not_over_10m)
     conflict = good & ~good_valid
-    issue = (pl.when(unknown).then(pl.lit("Unknown classification"))
-             .when(good & positive).then(pl.lit("Good stock has positive exposure or LND"))
-             .when(good & missing).then(pl.lit("Good stock has missing exposure amounts"))
-             .when(good & (invalid_lnd | negative)).then(pl.lit("Good stock has invalid risk amounts"))
-             .when(good & blocking_incomplete).then(pl.lit("Good stock has incomplete source inputs"))
-             .when(good & rsl_not_over_10m).then(pl.lit("Good stock requires >10M RSL (rsl_days > 300)"))
-             .otherwise(pl.lit(None, dtype=pl.String)))
+    # Report every active Good-stock violation rather than letting positive
+    # exposure mask rsl_days <= 300 (which always forces exposure_kl > 0).
+    conflict_clauses = pl.concat_str(
+        [
+            pl.when(rsl_not_over_10m).then(pl.lit("requires >10M RSL (rsl_days > 300)")),
+            pl.when(positive).then(pl.lit("has positive exposure or LND")),
+            pl.when(missing).then(pl.lit("has missing exposure amounts")),
+            pl.when(invalid_lnd | negative).then(pl.lit("has invalid risk amounts")),
+            pl.when(blocking_incomplete).then(pl.lit("has incomplete source inputs")),
+        ],
+        separator="; ",
+        ignore_nulls=True,
+    )
+    issue = (
+        pl.when(unknown).then(pl.lit("Unknown classification"))
+        .when(conflict).then(pl.lit("Good stock ") + conflict_clauses)
+        .otherwise(pl.lit(None, dtype=pl.String))
+    )
     risk_suggest_ok = positive & ~negative & ~corrupt_risk & rsl_known
     suggested = (
         pl.when(good_valid & rsl_over_10m).then(pl.lit(STATUS_VALUES[3]))
@@ -261,6 +308,7 @@ def coverage(frame: pl.DataFrame) -> dict:
         policy.incomplete.sum().alias("incomplete_input_rows"),
     ).row(0, named=True)
     units = {}
+    unclassified = policy.category == "Unclassified"
     for unit, names in _EXPOSURE.items():
         amount = _number(frame, names)
         known = _known(amount)
@@ -269,6 +317,8 @@ def coverage(frame: pl.DataFrame) -> dict:
             (~known).sum().alias("missing_rows"),
             amount.filter(known).sum().alias("known_total"),
             amount.filter(known & policy.conflict).sum().alias("conflict_known_total"),
-            amount.filter(known & (policy.category == "Unclassified")).sum().alias("unclassified_known_total"),
+            amount.filter(known & unclassified).sum().alias("unclassified_known_total"),
+            (known & unclassified).sum().alias("unclassified_known_rows"),
+            ((~known) & unclassified).sum().alias("unclassified_missing_rows"),
         ).row(0, named=True)
     return {**counts, "units": units}

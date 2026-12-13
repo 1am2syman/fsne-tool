@@ -42,7 +42,35 @@ def decorate(meta: dict) -> dict:
     summary = meta.get("summary", {})
     flag = LABELS[state]
     if state == "provisional":
-        if summary.get("mitigation_calculated_batches") is not None:
+        live_cls = meta.get("classification") if isinstance(meta.get("classification"), dict) else None
+        summary_cls = summary.get("classification") if isinstance(summary.get("classification"), dict) else None
+        cls = live_cls or summary_cls
+        reviewed = live_cls.get("reviewed") if live_cls is not None else None
+        if reviewed is None and summary_cls is not None:
+            reviewed = summary_cls.get("reviewed")
+        if reviewed is None:
+            reviewed = summary.get("mitigation_reviewed_batches")
+        is_reviewed = bool(
+            meta.get("accepted_revision")
+            or meta.get("last_conflict_resolution")
+            or (reviewed is not None and int(reviewed) > 0)
+        )
+        if is_reviewed:
+            if cls is not None and cls.get("classified") is not None and cls.get("unclassified") is not None:
+                classified = int(cls["classified"])
+                unclassified = int(cls["unclassified"])
+            elif summary.get("mitigation_classified_batches") is not None:
+                classified = int(summary.get("mitigation_classified_batches", 0))
+                unclassified = int(summary.get("mitigation_unclassified_batches", 0))
+            elif summary.get("mitigation_calculated_batches") is not None:
+                classified = int(summary.get("mitigation_calculated_batches", 0))
+                unclassified = int(summary.get("mitigation_unclassified_batches", 0))
+            else:
+                classified = int(summary.get("mitigation_carried_batches", 0))
+                unclassified = int(summary.get("mitigation_unlabelled_batches", 0))
+            reviewed_part = f", {int(reviewed):,} reviewed" if reviewed is not None else ""
+            flag += f": current statuses ({classified:,} classified, {unclassified:,} unclassified{reviewed_part})"
+        elif summary.get("mitigation_calculated_batches") is not None:
             flag += (
                 f": calculated from current report "
                 f"({summary.get('mitigation_calculated_batches', 0):,} classified, "

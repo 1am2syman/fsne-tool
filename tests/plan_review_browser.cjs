@@ -19,13 +19,15 @@ const RUN = 'RUN-0001';
 /** Server-shaped review rows: 130 required changes plus conflicts, unknowns, notes and plan-only edits. */
 function fixture() {
   const base = {before_plan: 'Push sales', proposed_plan: 'Push sales', source: 'returned', issue: null, exposure_bdt: 15000, exposure_kl: 0.42,
+    lnd_fc_bdt: 1200, lnd_fc_kl: 0.04, rsl_days: 232, lm_mitigation_status: 'Actionable', lm_action_plan: 'Sales Push',
+    suggested_status: 'Actionable', good_valid: false,
     requires_resolution: true, classification_conflict: false, change_kind: 'classification', note_proposed_status: null, note_proposed_plan: null};
   const review = [
-    {...base, batch_index: 'DHK|4410021|B771', before_status: GOOD, proposed_status: GOOD, change_kind: 'conflict', classification_conflict: true, issue: 'Good stock has positive exposure or LND'},
-    {...base, batch_index: 'CTG|4410055|C102', before_status: 'Actionable', proposed_status: GOOD, classification_conflict: true, issue: 'Good stock has missing exposure amounts', exposure_bdt: null, exposure_kl: 0.003},
-    {...base, batch_index: 'SYL|4410090|A008', before_status: 'Actionable', proposed_status: 'Pending TM', issue: 'Unknown classification', exposure_bdt: 0.4},
-    {...base, batch_index: 'KHL|4410120|D310', before_status: 'Not actionable', proposed_status: null, change_kind: 'cleared'},
-    {...base, batch_index: 'DHK|4410022|B772', before_status: GOOD, proposed_status: 'Actionable', classification_conflict: true, issue: 'Good stock has positive exposure or LND'},
+    {...base, batch_index: 'DHK|4410021|B771', before_status: GOOD, proposed_status: GOOD, change_kind: 'conflict', classification_conflict: true, rsl_days: 340, issue: 'Good stock has positive exposure or LND'},
+    {...base, batch_index: 'CTG|4410055|C102', before_status: 'Actionable', proposed_status: GOOD, classification_conflict: true, rsl_days: 232, issue: 'Good stock requires >10M RSL (rsl_days > 300); has positive exposure or LND; has missing exposure amounts', exposure_bdt: null, exposure_kl: 0.003, lnd_fc_bdt: null, lnd_fc_kl: 0},
+    {...base, batch_index: 'SYL|4410090|A008', before_status: 'Actionable', proposed_status: 'Pending TM', issue: 'Unknown classification', exposure_bdt: 0.4, rsl_days: 80, suggested_status: 'Not actionable'},
+    {...base, batch_index: 'KHL|4410120|D310', before_status: 'Not actionable', proposed_status: null, change_kind: 'cleared', rsl_days: 75, suggested_status: 'Not actionable'},
+    {...base, batch_index: 'DHK|4410022|B772', before_status: GOOD, proposed_status: 'Actionable', classification_conflict: true, rsl_days: 360, issue: 'Good stock has positive exposure or LND'},
     {...base, batch_index: 'RAJ|4410150|E555', before_status: 'Actionable', proposed_status: 'Actionable', proposed_plan: 'Transfer to Bogura', requires_resolution: false, change_kind: 'plan'},
     {...base, batch_index: 'BAR|4410180|F020', before_status: 'Actionable', proposed_status: 'Actionable', requires_resolution: false, change_kind: 'plan', source: 'previous_exact+notes', issue: 'Draft note differs from baseline', note_proposed_status: 'Not actionable'},
   ];
@@ -44,21 +46,27 @@ const settlement = {month: '2026-08', batches: 4210, without_status: 3, without_
   conflict_rows: [{batch_index: 'DHK|4410021|B771', mitigation_status: GOOD, classification_issue: 'Good stock has positive exposure or LND'},
     {batch_index: 'CTG|4410055|C102', mitigation_status: GOOD, classification_issue: 'Good stock has missing exposure amounts'}],
   coverage: {rows: 4210, conflict_rows: 2, unclassified_rows: 3, unknown_status_rows: 1, incomplete_input_rows: 0,
-    units: {bdt: {known_rows: 4208, missing_rows: 2, known_total: 6400000, conflict_known_total: 1500000, unclassified_known_total: 350000},
-      kl: {known_rows: 4210, missing_rows: 0, known_total: 4.5, conflict_known_total: 1.25, unclassified_known_total: 0.42}}}};
+    units: {bdt: {known_rows: 4208, missing_rows: 2, known_total: 6400000, conflict_known_total: 1500000, unclassified_known_total: 350000, unclassified_known_rows: 3, unclassified_missing_rows: 0},
+      kl: {known_rows: 4210, missing_rows: 0, known_total: 4.5, conflict_known_total: 1.25, unclassified_known_total: 0.42, unclassified_known_rows: 3, unclassified_missing_rows: 0}}},
+  unclassified_exposure: {bdt: 350000, kl: 0.42, bdt_known_rows: 3, bdt_missing_rows: 0, kl_known_rows: 3, kl_missing_rows: 0}};
 const conflictsFixture = {
   run_id: RUN, month: '2026-08', revision: 'rev-0', snapshot: 'd'.repeat(64), plan_state: 'plan_uploaded',
-  batches: 4210, conflicts: 2, coverage: settlement.coverage,
+  plan_filename: 'returned.xlsx',
+  batches: 4210, conflicts: 2,
+  conflict_exposure: {bdt: 1500000, kl: 1.25, bdt_known_rows: 2, bdt_missing_rows: 0, kl_known_rows: 2, kl_missing_rows: 0},
+  coverage: settlement.coverage,
   rows: [
-    {batch_index: 'DHK|4410021|B771', town: 'Dhaka', brand: 'Brand A', material_desc: 'Pack 250ml', rsl_days: 340, rsl_group: '> 10M',
-      exposure_bdt: 1500000, exposure_kl: 1.25, lnd_fc_bdt: 120000, lnd_fc_kl: 0.1, lm_mitigation_status: GOOD,
+    {batch_index: 'DHK|4410021|B771', town: 'Dhaka', brand: 'Brand A', material_desc: 'Pack 250ml', rsl_days: 232, rsl_group: '6M - 10M',
+      exposure_bdt: 1500000, exposure_kl: 1.25, lnd_fc_bdt: 120000, lnd_fc_kl: 0.1, lm_mitigation_status: 'Actionable',
       lm_action_plan: 'Prior month monitor',
-      current_status: GOOD, action_plan: 'NPD_ will be liquidated', issue: 'Good stock has positive exposure or LND',
+      current_status: GOOD, action_plan: GOOD, action_plan_placeholder: true, source: 'returned', missing_inputs: [],
+      issue: 'Good stock requires >10M RSL (rsl_days > 300); has positive exposure or LND',
       suggested_status: 'Actionable', good_valid: false},
     {batch_index: 'CTG|4410055|C102', town: 'Chittagong', brand: 'Brand B', material_desc: 'Pack 500ml', rsl_days: 410, rsl_group: '> 10M',
-      exposure_bdt: 0, exposure_kl: 0, lnd_fc_bdt: null, lnd_fc_kl: 0, lm_mitigation_status: GOOD,
+      exposure_bdt: 0, exposure_kl: 0, lnd_fc_bdt: null, lnd_fc_kl: 0, lm_mitigation_status: null,
       lm_action_plan: null,
-      current_status: GOOD, action_plan: null, issue: 'Good stock has invalid risk amounts',
+      current_status: GOOD, action_plan: null, action_plan_placeholder: false, source: 'accepted', missing_inputs: [],
+      issue: 'Good stock has invalid risk amounts',
       suggested_status: null, good_valid: false},
   ],
 };
@@ -204,6 +212,10 @@ async function launch() {
     assert.equal(await evaluate(`$('#prRows tr[data-i="1"] input[value="use"]').disabled`), true, 'contradicted Good proposal cannot be used');
     assert.equal(await evaluate(`$('#prRows tr[data-i="2"] input[value="use"]').disabled`), true, 'unrecognised proposal cannot be used');
     assert.match(await evaluate(`$('#prRows tr[data-i="1"] .pr-amounts').textContent`), /Unavailable BDT0.003 KL/);
+    assert.match(await evaluate(`$('#prRows tr[data-i="1"] .pr-amounts').textContent`), /LND:.*Unavailable BDT/);
+    assert.match(await evaluate(`$('#prRows tr[data-i="1"]').textContent`), /232d RSL/);
+    assert.match(await evaluate(`$('#prRows tr[data-i="1"]').textContent`), /Rule A: Actionable/);
+    assert.match(await evaluate(`$('#prRows tr[data-i="1"]').textContent`), /Last month: Actionable/);
     await shot('review-initial');
 
     // Keyboard: arrow keys move within a row's radio group and record the choice.
@@ -228,7 +240,7 @@ async function launch() {
     await evaluate(`$('#prRows tr[data-i="2"] input[value="keep"]').click()`);
 
     // Grouped use decides only eligible routine rows; valid conflict resolutions have their own explicit button.
-    assert.match(await evaluate(`$('#prGroupUse').textContent`), /Use proposed for 126 eligible rows/);
+    assert.match(await evaluate(`$('#prGroupUse').textContent`), /Use proposed for all 126 eligible rows across pages/);
     assert.match(await evaluate(`$('#prGroupResolve').textContent`), /Use proposed for 1 resolved conflict/);
     await evaluate(`$('#prGroupUse').click()`);
     s = await state();
@@ -342,7 +354,11 @@ async function launch() {
     await evaluate(`$('#planBody [data-resolve-conflicts]').click()`);
     await waitFor(`$('#planTitle').textContent === 'Resolve classification conflicts' && $('#crRows')`, 'the conflict resolver');
     assert.equal((await state()).confirm, true, 'Apply resolutions stays disabled while 0 rows are decided');
-    assert.match(await evaluate(`$('#crRows').textContent`), /Prior month monitor/, 'lm_action_plan visible in Last month column');
+    assert.match(await evaluate(`$('.conflict-table thead').textContent`), /Current & source.*Frozen risk.*Calculated \(Rule A\).*Conflict issue/);
+    assert.match(await evaluate(`$('#crRows').textContent`), /Prior month monitor/, 'lm_action_plan visible as Last month reference');
+    assert.match(await evaluate(`$('#crRows').textContent`), /Last month: —/, 'missing last month renders em-dash rather than Unclassified');
+    assert.match(await evaluate(`$('#crRows').textContent`), /Source: Returned workbook/, 'source provenance visible');
+    assert.match(await evaluate(`$('#crRows').textContent`), /\(clears on resolve\)/, 'placeholder Good-stock plan clear hint visible');
     assert.match(await evaluate(`$('#crRows').textContent`), /LND:.*Unavailable BDT/, 'missing BDT LND visible on zero-exposure conflict');
     await shot('conflict-resolver-initial');
     // Also verify reopening after a 1-row resolver onto a 2-row resolver disposes old listeners cleanly.
@@ -430,14 +446,60 @@ async function launch() {
       },
     });
     // Without a plan and without conflicts, confirmation still requires the checkbox, then submits once.
-    await evaluate(`__stub.settlement = {...__stub.settlement, conflicts: 0, conflict_rows: [], without_plan: true}`);
+    // Also verify B1: all-unpriced Unclassified BDT renders "Unavailable BDT · 0.433 KL", NEVER "0 BDT".
+    await evaluate(`__stub.settlement = {...__stub.settlement, conflicts: 0, conflict_rows: [], without_plan: true, without_status: 1,
+      unclassified_exposure: {bdt: null, kl: 0.433333, bdt_known_rows: 0, bdt_missing_rows: 1, kl_known_rows: 1, kl_missing_rows: 0},
+      coverage: {...__stub.settlement.coverage, unclassified_rows: 1,
+        units: {bdt: {known_rows: 4209, missing_rows: 1, known_total: 6400000, unclassified_known_total: 0, unclassified_known_rows: 0, unclassified_missing_rows: 1},
+          kl: {known_rows: 4210, missing_rows: 0, known_total: 4.5, unclassified_known_total: 0.433333, unclassified_known_rows: 1, unclassified_missing_rows: 0}}}}`);
     await evaluate(`$('[data-settle="${RUN}"]').click()`);
     await waitFor(`$('#planDialog').open && $('#settleWithoutPlan')`, 'the settle-without-plan dialog');
+    assert.match(await evaluate(`$('.plan-coverage').textContent`), /Unavailable BDT · 0\.433 KL/);
+    assert.doesNotMatch(await evaluate(`$('.plan-coverage').textContent`), /Unclassified exposure0 BDT/);
+    await shot('settle-unpriced-unclassified');
     assert.equal((await state()).confirm, true);
     await evaluate(`$('#settleWithoutPlan').click()`);
     assert.equal((await state()).confirm, false);
     await evaluate(`$('#settleWithoutPlan').click()`);
     assert.equal((await state()).confirm, true);
+    await evaluate(`$('#planCancel').click()`);
+
+    // S5 + S6 browser check at 1440x900: 58 conflicts filtered to 56 across 2 pages shows honest "across pages" label,
+    // preserves partial manual choice on bulk Apply Rule A, and shows exact tooltip + Invalid input label.
+    await cdp.send('Emulation.setDeviceMetricsOverride', {width: 1440, height: 900, deviceScaleFactor: 1, mobile: false});
+    await evaluate(`(() => {
+      const rows = Array.from({length: 58}, (_, i) => ({
+        batch_index: 'MP|' + String(i).padStart(3, '0'), town: i < 56 ? 'Dhaka' : 'Sylhet',
+        brand: 'Brand A', material_desc: 'Pack', rsl_days: 232, rsl_group: '6M - 10M',
+        exposure_bdt: i === 0 ? 0.45678 : 1000 - i, exposure_kl: i === 0 ? 0.000045678 : 0.1,
+        lnd_fc_bdt: 0, lnd_fc_kl: 0, lm_mitigation_status: null, lm_action_plan: null, lm_fallback: false,
+        current_status: '${GOOD}', action_plan: null, action_plan_placeholder: false,
+        source: i === 0 ? 'legacy_provisional' : 'returned',
+        missing_inputs: [], invalid_inputs: i === 0 ? ['Closing stock BDT'] : [],
+        issue: 'Good stock has positive exposure or LND', suggested_status: 'Actionable', good_valid: false,
+      }));
+      __stub.conflicts = {...window.__savedConflicts2, revision: 'rev-mp', conflicts: 58, rows};
+      __stub.settlement = {...__stub.settlement, conflicts: 58, conflict_rows: [{batch_index: 'MP|000', mitigation_status: '${GOOD}', classification_issue: 'Good stock has positive exposure or LND'}]};
+    })()`);
+    await evaluate(`$('[data-settle="${RUN}"]').click()`);
+    await waitFor(`$('#planDialog').open && $('#planBody [data-resolve-conflicts]')`, 'blocker resolve button for multi-page check');
+    await evaluate(`$('#planBody [data-resolve-conflicts]').click()`);
+    await waitFor(`$('#planDialog').open && $$('#crRows tr').length === 50`, '50 rows on page 1 of multi-page resolver');
+    assert.equal(await evaluate(`$('#crRows tr[data-i="0"] .pr-exp .pr-amount:nth-child(2)').getAttribute('title')`), '0.000045678 KL');
+    assert.match(await evaluate(`$('#crRows tr[data-i="0"]').textContent`), /Invalid: Closing stock BDT/);
+    assert.match(await evaluate(`$('#crRows tr[data-i="0"]').textContent`), /Source: Legacy provisional/);
+    await evaluate(`(() => {const q = $('#crSearch'); q.value = 'Dhaka'; q.dispatchEvent(new Event('input', {bubbles: true}));})()`);
+    assert.match(await evaluate(`$('#crApplySuggested').textContent`), /Apply Rule A to all 56 matching conflicts across pages/);
+    // Start a partial manual edit on row 0 (status only, no reason), then apply Rule A in bulk.
+    await evaluate(`(() => {const sel = $('select[data-cr-role="status"][data-i="0"]'); sel.value = 'Incorrect Stock'; sel.dispatchEvent(new Event('change', {bubbles: true}));})()`);
+    assert.match(await evaluate(`$('#crApplySuggested').textContent`), /Apply Rule A to all 55 matching conflicts across pages/);
+    await evaluate(`(() => {const r = $('#crBulkReason'); r.value = 'Bulk check'; r.dispatchEvent(new Event('input', {bubbles: true}));})()`);
+    await evaluate(`$('#crApplySuggested').click()`);
+    assert.equal(await evaluate(`$('select[data-cr-role="status"][data-i="0"]').value`), 'Incorrect Stock', 'partial manual choice preserved');
+    assert.equal(await evaluate(`$('select[data-cr-role="status"][data-i="1"]').value`), 'Actionable', 'untouched row received Rule A');
+    assert.equal(await evaluate(`document.documentElement.scrollWidth <= window.innerWidth`), true, 'no overflow at 1440px');
+    await shot('conflict-resolver-multipage-1440');
+    dialogAnswer = true;
     await evaluate(`$('#planCancel').click()`);
 
     assert.deepEqual(errors, [], 'no page errors');

@@ -327,3 +327,167 @@ def test_accepted_saved_lm_preserved_when_previous_is_absent():
     assert result["lm_action_plan"].to_list() == ["Old claim", "Last push"]
     assert result["lm_mitigation_status"].to_list() == ["Not actionable", "Actionable"]
     assert result["action_plan"].to_list() == [None, "Keep push"]
+
+
+def test_clear_lm_exclude_fallback_lm_and_honest_legacy_default_source():
+    saved = entries((A, "Actionable", "Keep"), (B, "Not actionable", "Carried")).with_columns(
+        pl.Series("lm_action_plan", ["Other batch plan", "Exact prior plan"], dtype=pl.String),
+        pl.Series("lm_mitigation_status", ["Actionable", "Not actionable"], dtype=pl.String),
+        pl.Series("planning_source", ["previous_fallback", "previous_exact"], dtype=pl.String),
+    )
+    cleared = build_baseline(facts(A, B), previous=None, accepted=saved, clear_lm=True)
+    assert cleared["lm_action_plan"].to_list() == [None, None]
+    assert cleared["lm_mitigation_status"].to_list() == [None, None]
+
+    excluded = build_baseline(facts(A, B), previous=None, accepted=saved, exclude_fallback_lm=True)
+    assert excluded["lm_action_plan"].to_list() == [None, "Exact prior plan"]
+    assert excluded["lm_mitigation_status"].to_list() == [None, "Not actionable"]
+
+    # Legacy defaults without planning_source must not claim exact prior provenance.
+    legacy_defaults = entries((A, "Actionable", "Old remark"), (B, None, None))
+    result = build_baseline(facts(A, B), previous=None, defaults=legacy_defaults)
+    assert result["planning_source"].to_list() == ["legacy_provisional", "blank"]
+
+
+def test_lm_source_persists_independently_and_diagnostic_drop_preserves_thin_schema():
+    # Accepted rows retain explicit lm_source="fallback" even after planning_source becomes "accepted".
+    accepted = entries((A, "Actionable", "Keep A"), (B, "Not actionable", "Keep B")).with_columns(
+        pl.Series("lm_action_plan", ["Fallback A", "Exact B"], dtype=pl.String),
+        pl.Series("lm_mitigation_status", ["Actionable", "Not actionable"], dtype=pl.String),
+        pl.Series("lm_source", ["fallback", "exact"], dtype=pl.String),
+        pl.Series("planning_source", ["accepted", "accepted"], dtype=pl.String),
+    )
+    kept = build_baseline(facts(A, B), previous=None, accepted=accepted)
+    assert kept["lm_source"].to_list() == ["fallback", "exact"]
+    excluded = build_baseline(facts(A, B), previous=None, accepted=accepted, exclude_fallback_lm=True)
+    assert excluded["lm_action_plan"].to_list() == [None, "Exact B"]
+    assert excluded["lm_mitigation_status"].to_list() == [None, "Not actionable"]
+    assert excluded["lm_source"].to_list() == [None, "exact"]
+
+    # Thin-snapshot export keeps blank rsl_days/lnd columns while evaluating diagnostics on thin schema.
+    thin_like = facts(A, exposure=0.0, exposure_kl=0.0, rsl_days=None).with_columns(
+        pl.lit(None, dtype=pl.Float64).alias("lnd_fc_bdt"),
+        pl.lit(None, dtype=pl.Float64).alias("lnd_fc_kl"),
+        pl.lit(None, dtype=pl.Float64).alias("total_closing_stock_bdt"),
+        pl.lit(None, dtype=pl.Float64).alias("total_closing_stock_kl"),
+        pl.lit(None, dtype=pl.Float64).alias("avg_sec_m"),
+    )
+    acc_good = entries((A, "RSL>10M_Good stock", None))
+    full_diag = build_baseline(thin_like, accepted=acc_good)
+    assert full_diag["classification_conflict"][0] is True
+    thin_diag = build_baseline(
+        thin_like,
+        accepted=acc_good,
+        diagnostic_drop_columns={
+            "rsl_days", "lnd_fc_bdt", "lnd_fc_kl",
+            "total_closing_stock_bdt", "total_closing_stock_kl", "avg_sec_m",
+        },
+    )
+    assert thin_diag["rsl_days"][0] is None
+    assert thin_diag["classification_conflict"][0] is False
+    assert thin_diag["classification_issue"][0] is None
+
+
+def test_shared_lm_provenance_helpers_and_independent_saved_lm_and_diagnostic_facts():
+    from server.plan_baseline import lm_source_expr, lm_source_value
+
+    # Shared scalar and vectorized LM provenance helpers agree on whitespace and precedence.
+    cases = [
+        (" fallback ", "previous_exact", True, "fallback"),
+        ("exact", " previous_fallback+notes ", True, "fallback"),
+        (" exact ", "accepted", True, "exact"),
+        (None, " previous_exact ", True, "exact"),
+        (" ", "accepted", True, None),
+        ("fallback", "previous_fallback", False, None),
+    ]
+    for explicit, ps, has_lm, expected in cases:
+        assert lm_source_value(explicit, ps, has_lm=has_lm) == expected
+    frame = pl.DataFrame({
+        "lm_source": [c[0] for c in cases[:5]],
+        "planning_source": [c[1] for c in cases[:5]],
+    })
+    assert frame.select(lm_source_expr(frame).alias("s"))["s"].to_list() == [c[3] for c in cases[:5]]
+
+    # Independent saved_lm carries exact LM onto unaccepted provisional rows while suppressing fallback.
+    ref = entries((A, "Actionable", "A"), (B, "Not actionable", "B")).with_columns(
+        pl.Series("lm_action_plan", ["Exact A", "Fallback B"], dtype=pl.String),
+        pl.Series("lm_mitigation_status", ["Actionable", "Not actionable"], dtype=pl.String),
+        pl.Series("lm_source", ["exact", "fallback"], dtype=pl.String),
+    )
+    out = build_baseline(facts(A, B), previous=None, saved_lm=ref, exclude_fallback_lm=True)
+    assert out["planning_source"].to_list() == ["calculated", "calculated"]
+    assert out["action_plan"].to_list() == [None, None]
+    assert out["lm_action_plan"].to_list() == ["Exact A", None]
+    assert out["lm_source"].to_list() == ["exact", None]
+    cleared = build_baseline(facts(A, B), previous=None, saved_lm=ref, clear_lm=True)
+    assert cleared["lm_action_plan"].to_list() == [None, None]
+    assert cleared["lm_source"].to_list() == [None, None]
+
+    # diagnostic_facts evaluates classification on unaltered authoritative snapshot + effective plan.
+    auth = facts(A, exposure=0.0, exposure_kl=0.0, rsl_days=230)
+    thinner = auth.drop("rsl_days")
+    acc_good = entries((A, "RSL>10M_Good stock", None))
+    diagnosed = build_baseline(thinner, accepted=acc_good, diagnostic_facts=auth)
+    assert diagnosed["classification_conflict"][0] is True
+    assert "rsl_days > 300" in diagnosed["classification_issue"][0]
+
+
+def test_r3_1_atomic_lm_tuple_prevents_mixing_report_and_snapshot_lm():
+    # Contradictory report (fallback + Wrong A/Not B) vs authoritative snapshot (exact + A/B).
+    report_with_stale = facts(A, B).with_columns(
+        pl.Series("lm_action_plan", ["Wrong A", "Not B"], dtype=pl.String),
+        pl.Series("lm_mitigation_status", ["Incorrect Stock", "Incorrect Stock"], dtype=pl.String),
+        pl.Series("lm_source", ["fallback", "fallback"], dtype=pl.String),
+    )
+    snap_exact = entries((A, "RSL>10M_Good stock", "A"), (B, "RSL>10M_Good stock", "B")).with_columns(
+        pl.Series("lm_action_plan", ["A", "B"], dtype=pl.String),
+        pl.Series("lm_mitigation_status", ["RSL>10M_Good stock", "RSL>10M_Good stock"], dtype=pl.String),
+        pl.Series("lm_source", ["exact", "exact"], dtype=pl.String),
+    )
+    out = build_baseline(report_with_stale, previous=None, saved_lm=snap_exact, exclude_fallback_lm=True)
+    assert out["lm_action_plan"].to_list() == ["A", "B"]
+    assert out["lm_mitigation_status"].to_list() == ["RSL>10M_Good stock", "RSL>10M_Good stock"]
+    assert out["lm_source"].to_list() == ["exact", "exact"]
+
+    # Reverse contradiction: report claims exact while snapshot marks row A fallback -> row A suppressed, B keeps snap.
+    report_exact = report_with_stale.with_columns(pl.lit("exact").alias("lm_source"))
+    snap_mixed = snap_exact.with_columns(pl.Series("lm_source", [" fallback ", " exact "], dtype=pl.String))
+    out_mixed = build_baseline(report_exact, previous=None, saved_lm=snap_mixed, exclude_fallback_lm=True)
+    assert out_mixed["lm_action_plan"].to_list() == [None, "B"]
+    assert out_mixed["lm_mitigation_status"].to_list() == [None, "RSL>10M_Good stock"]
+    assert out_mixed["lm_source"].to_list() == [None, "exact"]
+
+    # Explicitly blank snapshot or snapshot without LM columns must never backfill from report LM.
+    snap_blank = snap_exact.with_columns(
+        pl.lit(None, dtype=pl.String).alias("lm_action_plan"),
+        pl.lit(None, dtype=pl.String).alias("lm_mitigation_status"),
+    )
+    out_blank = build_baseline(report_exact, previous=None, saved_lm=snap_blank, exclude_fallback_lm=True)
+    assert out_blank["lm_action_plan"].to_list() == [None, None]
+    assert out_blank["lm_mitigation_status"].to_list() == [None, None]
+    assert out_blank["lm_source"].to_list() == [None, None]
+
+    snap_no_lm = entries((A, "Actionable", "Plan A"), (B, "Actionable", "Plan B"))
+    out_no_lm = build_baseline(report_exact, previous=None, saved_lm=snap_no_lm, exclude_fallback_lm=True)
+    assert out_no_lm["lm_action_plan"].to_list() == [None, None]
+    assert out_no_lm["lm_source"].to_list() == [None, None]
+
+    # True prior lookup and explicit clear_lm still override saved_lm.
+    prior = entries((A, "Not actionable", "True prior A"), (B, None, None))
+    out_prior = build_baseline(report_with_stale, previous=prior, saved_lm=snap_mixed, exclude_fallback_lm=True)
+    assert out_prior["lm_action_plan"].to_list() == ["True prior A", None]
+    assert out_prior["lm_source"].to_list() == ["exact", None]
+    out_clear = build_baseline(report_with_stale, previous=prior, saved_lm=snap_exact, clear_lm=True)
+    assert out_clear["lm_action_plan"].to_list() == [None, None]
+    assert out_clear["lm_source"].to_list() == [None, None]
+
+
+def test_r3_4_canonical_keys_project_float32_and_scientific_float64_consistently():
+    from server.plan_baseline import canonical_keys
+
+    f32 = pl.DataFrame({"batch_index": pl.Series([42.1, 43.2], dtype=pl.Float32)})
+    tiny = pl.DataFrame({"batch_index": pl.Series([1e-7, 1e-8], dtype=pl.Float64)})
+    large = pl.DataFrame({"batch_index": pl.Series([123456789012345678, 123456789012345679], dtype=pl.Int64)})
+    assert canonical_keys(f32) == ["42.1", "43.2"]
+    assert canonical_keys(tiny) == ["1e-7", "1e-8"]
+    assert canonical_keys(large) == ["123456789012345678", "123456789012345679"]
