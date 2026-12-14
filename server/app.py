@@ -52,6 +52,7 @@ from uuid import uuid4
 
 from desktop.contracts import ContractError
 from server.boot import BootState, parse_boot_wait
+from server.upload_validation import developer_guidance, make_guidance
 from ui.render import render, ui_asset
 from ui.wire_cache import (
     VALID_SLICE_ENDPOINTS,
@@ -1039,13 +1040,16 @@ def make_handler(store: Store, *, diagnostics: Diagnostics | None = None,
         def _json(self, payload: object, status: int = 200) -> None:
             self._send(status, json.dumps(payload).encode(), "application/json")
 
-        def _error(self, status: int, message: str) -> None:
+        def _error(self, status: int, message: str, *, guidance: dict | None = None) -> None:
             diagnostics.record("http_error", method=self.command, path=urlsplit(self.path).path,
                                status=status, message=message, request_id=getattr(self, "_diagnostic_id", None))
             # A rejected upload may leave an unread request body. Do not parse
             # those bytes as another HTTP request on this connection.
             self.close_connection = True
-            self._json({"error": message}, status)
+            body: dict[str, object] = {"error": message}
+            if guidance:
+                body["guidance"] = guidance
+            self._json(body, status)
 
         def _file(self, path: Path, ctype: str, name: str | None = None) -> None:
             if not path.is_file():
@@ -1196,7 +1200,7 @@ def make_handler(store: Store, *, diagnostics: Diagnostics | None = None,
             except ContractError as exc:
                 return self._error(503, str(exc))
             except RunError as exc:
-                return self._error(400, str(exc))
+                return self._error(400, str(exc), guidance=exc.guidance)
 
         def _boot(self, method: str, path: str) -> None:
             # Same contract as the boot server, so the loading page keeps working after handoff.
@@ -1371,9 +1375,18 @@ def make_handler(store: Store, *, diagnostics: Diagnostics | None = None,
                 return self._error(503, str(exc))
             except RunError as exc:
                 status = 404 if str(exc) == "Unknown run" else 400
-                return self._error(status, str(exc))
+                return self._error(status, str(exc), guidance=exc.guidance)
             except _WirePrepError as exc:
-                return self._error(500, str(exc))
+                return self._error(
+                    500,
+                    str(exc),
+                    guidance=developer_guidance(
+                        "Could not prepare report data",
+                        str(exc),
+                        request_id=getattr(self, "_diagnostic_id", None),
+                        code="wire_prep_error",
+                    ),
+                )
             except PermissionError as exc:
                 raw_target = exc.filename2 or exc.filename
                 target_name = Path(str(raw_target)).name if raw_target else ""
@@ -1390,13 +1403,24 @@ def make_handler(store: Store, *, diagnostics: Diagnostics | None = None,
                     winerror=winerror,
                 )
                 if target_name:
-                    return self._error(
-                        500,
-                        f"File access was denied for {target_name}. Close Excel, other FSNE windows, or sync apps holding this file and retry; if it persists, check folder permissions and the FSNE log.",
-                    )
+                    msg = f"File access was denied for {target_name}. Close Excel, other FSNE windows, or sync apps holding this file and retry; if it persists, check folder permissions and the FSNE log."
+                else:
+                    msg = "File access was denied. Close Excel, other FSNE windows, or sync apps holding run files and retry; if it persists, check folder permissions and the FSNE log."
                 return self._error(
                     500,
-                    "File access was denied. Close Excel, other FSNE windows, or sync apps holding run files and retry; if it persists, check folder permissions and the FSNE log.",
+                    msg,
+                    guidance=make_guidance(
+                        None,
+                        "file_locked",
+                        f"File is locked ({target_name})" if target_name else "File access was denied",
+                        msg,
+                        [
+                            "Close Microsoft Excel, other FSNE windows, or sync apps holding FSNE files open.",
+                            "Retry the action once the file is free.",
+                            "If it keeps happening, check folder permissions under Settings.",
+                        ],
+                        audience="user",
+                    ),
                 )
             except Exception as exc:  # noqa: BLE001 - never leak a traceback to the page
                 return self._unexpected_error(method, url, exc)
@@ -1443,7 +1467,16 @@ def make_handler(store: Store, *, diagnostics: Diagnostics | None = None,
                 request_id=getattr(self, "_diagnostic_id", None),
             )
             logging.getLogger(__name__).exception("Server error during %s %s", method, url)
-            return self._error(500, f"Server error: {exc.__class__.__name__}")
+            return self._error(
+                500,
+                f"Server error: {exc.__class__.__name__}",
+                guidance=developer_guidance(
+                    "Unexpected server error",
+                    f"{exc.__class__.__name__}: {exc}",
+                    request_id=getattr(self, "_diagnostic_id", None),
+                    code="unexpected_server_error",
+                ),
+            )
 
         def _history_inspection(self, action: str, query: str) -> None:
             from . import history_inspector

@@ -183,6 +183,53 @@ class TransferTest(unittest.TestCase):
         self.assertEqual(out["dest_town"].to_list(), ["B"])
         self.assertEqual(out["rejection_reason"].to_list(), ["expired_source"])
 
+    def test_null_or_blank_town_in_demand_never_crashes_candidate_sort(self):
+        rows = [
+            ("A", 1, "b1", 120, 4.0, 4.0, 500.0, 0.0),
+            ("C", 1, "b2", 120, 1.0, 0.0, 0.0, 0.0),
+        ]
+        demand = pl.DataFrame(
+            {
+                "town": ["A", "C", None, "   "],
+                "material_code": [1, 1, 1, 1],
+                "rate_kl_month": [0.0, 0.0, None, 0.0],
+            },
+            schema={"town": pl.String, "material_code": pl.Int64, "rate_kl_month": pl.Float64},
+        )
+        out = transform(frame(rows), demand)
+        self.assertEqual(out["dest_town"].to_list(), ["C"])
+        self.assertEqual(out["rejection_reason"].to_list(), ["no_demand_evidence"])
+
+    def test_null_only_other_town_reports_no_other_town(self):
+        rows = [("A", 1, "b1", 120, 4.0, 4.0, 500.0, 0.0)]
+        demand = pl.DataFrame(
+            {"town": ["A", None], "material_code": [1, 1], "rate_kl_month": [0.0, None]},
+            schema={"town": pl.String, "material_code": pl.Int64, "rate_kl_month": pl.Float64},
+        )
+        out = transform(frame(rows), demand)
+        self.assertEqual(out.height, 1)
+        self.assertIsNone(out.item(0, "dest_town"))
+        self.assertEqual(out.item(0, "rejection_reason"), "no_other_town")
+
+    def test_child_shares_ignores_blank_towns_and_ui_payload_sorts_null_source_town(self):
+        from src.inventory_projection import child_shares
+
+        source = pl.DataFrame({
+            "area_name (city)": [None, "   ", "Dhaka"],
+            "parent_material_code": ["10", "10", "10"],
+            "material_code": ["1", "1", "1"],
+            "sec_vol_kl_mth (billwise)": ["2.0", "1.0", "3.0"],
+        })
+        shares = child_shares(source)
+        self.assertEqual(shares["town"].to_list(), ["Dhaka"])
+
+        rep = frame([
+            (None, 1, "b0", 120, 4.0, 4.0, 500.0, 0.0),
+            ("A", 1, "b1", 120, 4.0, 4.0, 500.0, 0.0),
+        ]).with_columns(pl.lit(46000).alias("report_date"))
+        payload = build_payload(rep)
+        self.assertEqual(len(payload["src"]), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

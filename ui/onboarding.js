@@ -2,12 +2,14 @@
 (() => {
   const {$, $$, esc, f, HAS_REPORT, SAMPLES, STATUS} = window.__FSNE_UI__;
   const selected = new Map();
+  const slotIssues = new Map();
   const slots = [
     ['config', 'Run configuration', '.xlsx,.xlsm'],
     ['secondary', 'Secondary sales', '.xlsb,.xlsx,.xlsm'],
     ['hierarchy', 'Product hierarchy', '.xlsx'],
     ['shelflife', 'Shelf-life report', '.csv'],
   ];
+  const slotLabel = slot => slots.find(s => s[0] === slot)?.[1] || 'Source file';
   const requiredSlots = slots.filter(([slot]) => slot !== 'config');
   const descriptions = {
     config: 'Fill the FSNE month from a workbook.',
@@ -23,7 +25,7 @@
   };
   const formats = {config: ['XLSX', '#1E7A4C'], secondary: ['XLSB', '#1E7A4C'], hierarchy: ['XLSX', '#1E7A4C'], shelflife: ['CSV', '#3D5A99']};
   const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
-  let online = false, busy = false, runs = [], polling = false, reloadingReport = false, loadedRun = null, draft = null, invalidSlot = null, trackedRun = null;
+  let online = false, busy = false, runs = [], polling = false, reloadingReport = false, loadedRun = null, draft = null, checkingSlot = null, configIssue = null, trackedRun = null;
   // The ticket stamp spells the month out so 08/09 can never be read the wrong way round.
   const stampText = value => value ? value.slice(8, 10) + ' ' + MONTHS[Number(value.slice(5, 7)) - 1] + ' ' + value.slice(0, 4) : 'DD MMM YYYY';
   const monthStampText = value => value ? MONTHS[Number(value.slice(5, 7)) - 1] + ' ' + value.slice(0, 4) : 'MMM YYYY';
@@ -31,15 +33,74 @@
   const dateText = value => value ? new Date(value.slice(0,10) + 'T00:00:00Z').toLocaleDateString('en-GB', {day:'numeric',month:'short',year:'numeric',timeZone:'UTC'}) : '—';
   const basePath = location.pathname.replace(/\/index\.html$/, '').replace(/\/?$/, '/');
   const apiUrl = path => location.origin + basePath + 'api/' + path;
-  const error = message => {
-    $('#onboardingError').textContent = message || '';
-    $('#onboardingError').hidden = !message;
+  const isDeveloperGuidance = guidance => guidance?.audience === 'developer';
+  function bindGuidanceActions(root) {
+    if (!root?.querySelectorAll) return;
+    root.querySelectorAll('[data-open-app-log]').forEach(btn => {
+      btn.onclick = () => {
+        if ($('#runLogPanel')?.open) $('#runLogPanel').close();
+        if ($('#planDialog')?.open) closePlanDialog();
+        $('#appLog')?.click();
+      };
+    });
+  }
+  function technicalBox(guidance) {
+    const tech = guidance?.technical;
+    if (!tech) return '';
+    const meta = [tech.step, tech.request_id ? 'Request ' + tech.request_id.slice(0, 8) : ''].filter(Boolean).join(' · ');
+    const err = tech.error || '';
+    if (!meta && !err) return '';
+    return `<div class="issue-tech">${meta ? `<span>${esc(meta)}</span>` : ''}${esc(err)}</div>`;
+  }
+  function guidanceBody(guidance, fallbackMessage, {keepSlot = '', keepFile = '', stepsLabel = ''} = {}) {
+    const isDev = isDeveloperGuidance(guidance);
+    const title = guidance?.title || fallbackMessage || (isDev ? 'Unexpected application error' : 'Check this file');
+    const summary = guidance?.summary && guidance.summary !== title ? guidance.summary : '';
+    const loc = guidance?.location || {};
+    const chips = [loc.sheet, loc.column, loc.rows].filter(Boolean).map(v => `<span class="issue-chip">${esc(v)}</span>`).join('');
+    const detail = loc.detail ? `<span class="issue-detail">${esc(loc.detail)}</span>` : '';
+    const locBar = chips || detail ? `<div class="issue-loc">${chips}${detail}</div>` : '';
+    const tag = `<span class="issue-tag">${isDev ? 'Developer reference' : 'Action needed'}</span>`;
+    const headingLabel = stepsLabel || (isDev ? 'Report to developer' : 'How to fix');
+    const steps = Array.isArray(guidance?.steps) && guidance.steps.length
+      ? `<p class="issue-steps-h">${esc(headingLabel)}</p><ol class="issue-steps">${guidance.steps.map(step => `<li><span>${esc(step)}</span></li>`).join('')}</ol>`
+      : '';
+    const devAction = isDev
+      ? `<div class="issue-actions"><button type="button" class="btn sm run-btn" data-open-app-log>${ICON.log}Open FSNE log</button></div>`
+      : '';
+    const keepAction = keepSlot ? `<button type="button" class="issue-keep" data-keep-slot="${esc(keepSlot)}">Keep previous file</button>` : '';
+    const keepNote = keepFile ? `<p class="issue-note">Previous valid upload kept: <b>${esc(keepFile)}</b>. Fix and re-upload to replace it, or keep the previous file.</p>` : '';
+    return `${tag}<div class="issue-head"><b class="issue-title">${esc(title)}</b>${keepAction}</div>`
+      + locBar
+      + (summary ? `<p class="issue-summary">${esc(summary)}</p>` : '')
+      + technicalBox(guidance)
+      + steps
+      + devAction
+      + keepNote;
+  }
+  const error = (message, guidance = null) => {
+    const box = $('#onboardingError');
+    if (!message && !guidance) {
+      box.classList.remove('is-dev');
+      box.html = '';
+      box.hidden = true;
+      return;
+    }
+    box.classList.toggle('is-dev', isDeveloperGuidance(guidance));
+    if (guidance) {
+      box.html = guidanceBody(guidance, message);
+      bindGuidanceActions(box);
+    } else {
+      box.html = `<b class="issue-title">${esc(message)}</b>`;
+    }
+    box.hidden = false;
   };
   async function api(path, options = {}) {
     const response = await fetch(apiUrl(path), {cache: 'no-store', signal: AbortSignal.timeout(300000), ...options});
     const data = await response.json().catch(() => ({error: 'The run service returned an unreadable response'}));
     if (!response.ok) {
       const failure = new Error(data.error || 'The request failed');
+      failure.guidance = data.guidance || null;
       failure.previousUnsettled = response.status === 400 && failure.message.startsWith('Previous month ');
       throw failure;
     }
@@ -56,9 +117,14 @@
   }
   function startMessage(missing, hasDate) {
     if (!online) return 'Open the live app to start a run.';
-    if (busy) return 'Saving and checking your files…';
-    if (invalidSlot === 'config') return 'Check the FSNE month or configuration workbook.';
-    if (invalidSlot) return 'Fix the ' + slots.find(s => s[0] === invalidSlot)[1].toLowerCase() + ' file.';
+    if (busy) return checkingSlot ? 'Checking ' + slotLabel(checkingSlot).toLowerCase() + '…' : 'Saving and checking your files…';
+    if (slotIssues.size === 1) {
+      const [[slot, issue]] = [...slotIssues];
+      const short = issue.guidance?.short ? ' (' + issue.guidance.short.toLowerCase() + ')' : '';
+      return 'Fix ' + slotLabel(slot).toLowerCase() + short + ' to continue.';
+    }
+    if (slotIssues.size > 1) return 'Fix ' + slotIssues.size + ' source files to continue.';
+    if (configIssue) return 'Check the FSNE month or configuration workbook.';
     if (!hasDate) return 'Upload secondary sales to detect the FSNE month, or choose it.';
     if (missing === 1) return 'Add the ' + requiredSlots.find(([slot]) => !selected.has(slot))[1].toLowerCase() + ' to continue.';
     if (missing) return 'Add ' + missing + ' more files to continue.';
@@ -72,20 +138,23 @@
   }
   /** Ticket checklist entry for one required file: [row class, short note]. */
   function checklistEntry(slot) {
-    if (invalidSlot === slot) return busy ? ['', 'Checking…'] : ['bad', 'Check file'];
+    if (checkingSlot === slot) return ['', 'Checking…'];
+    const issue = slotIssues.get(slot);
+    if (issue) return ['bad', issue.guidance?.short || 'Check file'];
     const file = selected.get(slot);
     return file ? ['ok', sizeText(file.size)] : ['', 'Missing'];
   }
   function showChecklist() {
     $('#fileChecklist').html = requiredSlots.map(([slot, label]) => {
       const [state, note] = checklistEntry(slot);
-      return `<li class="${state}"><span class="ob-tick" aria-hidden="true"></span>${label}<em>${note}</em></li>`;
+      return `<li class="${state}"><span class="ob-tick" aria-hidden="true"></span>${label}<em>${esc(note)}</em></li>`;
     }).join('');
   }
   function controls() {
     const missing = requiredSlots.filter(([slot]) => !selected.has(slot)).length;
     const hasDate = !!$('#sDate').value && $('#sDate').validity.valid;
-    $('#runBtn').disabled = !online || busy || missing > 0 || !hasDate || !!invalidSlot;
+    const hasIssues = slotIssues.size > 0 || !!configIssue;
+    $('#runBtn').disabled = !online || busy || missing > 0 || !hasDate || hasIssues;
     let dateHint = 'Detected from secondary sales + 1 month.';
     if (hasDate) dateHint = draft?.configuration_source === 'secondary' ? 'Detected from secondary sales · uses month-end.' : 'Calculations use this month’s last day.';
     $('#dateHint').textContent = dateHint;
@@ -98,9 +167,9 @@
     $('#datePick').textContent = hasDate ? 'Change' : 'Choose month';
     $('#ticketRun').textContent = draft ? draft.id + ' · Draft' : 'New run';
     $$('#ob-setup input[type="file"]').forEach(input => input.disabled = busy || !online);
-    const count = requiredSlots.length - missing;
-    $('#fileProg').textContent = count + ' of ' + requiredSlots.length + ' selected';
-    $$('#ob-setup .ob-segs i').forEach((segment, i) => segment.classList.toggle('on', i < count));
+    const readyCount = requiredSlots.filter(([slot]) => selected.has(slot) && !slotIssues.has(slot)).length;
+    $('#fileProg').textContent = readyCount + ' of ' + requiredSlots.length + ' ready';
+    $$('#ob-setup .ob-segs i').forEach((segment, i) => segment.classList.toggle('on', i < readyCount));
     showStamp();
     showChecklist();
   }
@@ -123,6 +192,7 @@
         <a class="btn sm ghost file-sample" href="${esc(SAMPLES[slot].href)}" download="${esc(SAMPLES[slot].name)}" aria-label="Download ${label.toLowerCase()} sample" title="Download sample · synthetic example"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m-4.5-4.5L12 15l4.5-4.5M5 19h14"/></svg></a>
         <label class="btn sm"><span class="file-choose">Choose file</span><input type="file" aria-label="${label}" aria-describedby="${slot}-description" accept="${ext}"></label>
       </div>
+      <div class="file-issue" role="alert" hidden></div>
     </div>`;
   $('#files').html = requiredSlots.map(fileRow).join('');
   $('#configFile').html = fileRow(slots[0]);
@@ -138,20 +208,71 @@
   $('#datePick').onclick = () => {$('#sDate').focus(); openDatePicker();};
   $('#sDate').addEventListener('click', openDatePicker);
   $('#sDate').addEventListener('input', showStamp);
+  function renderFileRow(el) {
+    const slot = el.dataset.slot;
+    const file = selected.get(slot);
+    const issue = slotIssues.get(slot);
+    const hasUploaded = !!file && !file.generated;
+    el.classList.toggle('done', hasUploaded && !issue);
+    el.classList.toggle('bad', !!issue);
+    const metadata = el.querySelector('.file-meta');
+    metadata.hidden = !file && !issue;
+    if (issue) {
+      const isDev = isDeveloperGuidance(issue.guidance);
+      el.querySelector('.file-name').textContent = issue.fileName || (hasUploaded ? file.name : slotLabel(slot));
+      el.querySelector('.file-upload-status').textContent = isDev ? 'Unexpected application error' : 'Needs fix before upload can be accepted';
+      el.querySelector('.file-choose').textContent = isDev ? 'Retry upload' : 'Choose fixed file';
+    } else {
+      el.querySelector('.file-name').textContent = file?.generated ? 'Using the FSNE month above.' : file?.name || '';
+      el.querySelector('.file-upload-status').textContent = hasUploaded ? sizeText(file.size) + ' · Uploaded' : '';
+      el.querySelector('.file-choose').textContent = hasUploaded ? 'Replace' : 'Choose file';
+    }
+    metadata.tabIndex = file || issue ? 0 : -1;
+    const issueBox = el.querySelector('.file-issue');
+    if (issue) {
+      issueBox.classList.toggle('is-dev', isDeveloperGuidance(issue.guidance));
+      issueBox.html = guidanceBody(issue.guidance, issue.message, {
+        keepSlot: hasUploaded ? slot : '',
+        keepFile: hasUploaded ? file.name : '',
+      });
+      issueBox.hidden = false;
+      bindGuidanceActions(issueBox);
+      const keepBtn = issueBox.querySelector('[data-keep-slot]');
+      if (keepBtn) keepBtn.onclick = () => {
+        slotIssues.delete(slot);
+        renderFileRow(el);
+        $('#appNotice').textContent = 'Kept previous ' + slotLabel(slot).toLowerCase() + ' upload.';
+        controls();
+      };
+    } else {
+      issueBox.classList.remove('is-dev');
+      issueBox.html = '';
+      issueBox.hidden = true;
+    }
+  }
+  function renderAllFileRows() {
+    $$('#ob-setup .file').forEach(renderFileRow);
+  }
+  function setSlotIssue(slot, message, guidance, fileName = '') {
+    const normalized = guidance || {
+      slot,
+      code: 'upload_error',
+      title: message,
+      summary: '',
+      steps: ['Check the file against the downloadable sample and upload it again.'],
+      short: 'Check file',
+    };
+    slotIssues.set(slot, {fileName, message, guidance: normalized});
+    error('');
+    renderAllFileRows();
+    $('#appNotice').textContent = slotLabel(slot) + ' rejected: ' + (normalized.title || message);
+    controls();
+  }
   function showDraft(run, keepFields = false) {
     draft = run;
     selected.clear();
     for (const [slot, file] of Object.entries(run?.files || {})) selected.set(slot, file);
-    $$('#ob-setup .file').forEach(el => {
-      const file = selected.get(el.dataset.slot);
-      el.classList.toggle('done', !!file && !file.generated);
-      const metadata = el.querySelector('.file-meta');
-      metadata.hidden = !file;
-      el.querySelector('.file-name').textContent = file?.generated ? 'Using the FSNE month above.' : file?.name || '';
-      el.querySelector('.file-upload-status').textContent = file && !file.generated ? sizeText(file.size) + ' · Uploaded' : '';
-      metadata.tabIndex = file ? 0 : -1;
-      el.querySelector('.file-choose').textContent = file && !file.generated ? 'Replace' : 'Choose file';
-    });
+    renderAllFileRows();
     if (!keepFields) {
       $('#sDate').value = run?.report_date?.slice(0, 7) || '';
       $('#sLabel').value = run && run.label !== 'Untitled run' ? run.label : '';
@@ -172,16 +293,22 @@
     if (!online || busy || !$('#sDate').value || !$('#sDate').validity.valid) return;
     pendingSettings = pendingSettings.then(async () => {
       await persistSettings();
-      if (invalidSlot === 'config') invalidSlot = null;
+      configIssue = null;
+      if (slotIssues.get('secondary')?.guidance?.code === 'sales_month_mismatch') slotIssues.delete('secondary');
+      if (slotIssues.get('config')?.guidance?.code === 'sales_month_mismatch') slotIssues.delete('config');
       showDraft(draft, true); error('');
       $('#appNotice').textContent = 'FSNE month saved: ' + monthText(draft.report_date.slice(0, 7)) + '.';
       await refresh();
-    }).catch(e => {invalidSlot = 'config'; error(e.message); controls();});
+    }).catch(e => {
+      configIssue = {message: e.message, guidance: e.guidance || null};
+      error(e.message, e.guidance);
+      controls();
+    });
   }
   window.FSNESaves?.register('monthly upload', async () => {
     await pendingSettings;
     if (busy) throw new Error('An upload or file check is still in progress. Wait for it to finish.');
-    if (invalidSlot) throw new Error('Correct the rejected file or settings before quitting or updating.');
+    if (slotIssues.size || configIssue) throw new Error('Correct the rejected file or settings before quitting or updating.');
     const month = $('#sDate').value, label = $('#sLabel').value.trim() || 'Untitled run';
     const changed = month !== (draft?.report_date?.slice(0, 7) || '') || label !== (draft?.label || 'Untitled run');
     if (!changed) return;
@@ -190,7 +317,7 @@
       await persistSettings();
       showDraft(draft, true);
     } catch (failure) {
-      error(failure.message);
+      error(failure.message, failure.guidance);
       throw new Error('Draft settings were not saved: ' + failure.message);
     }
   });
@@ -202,31 +329,43 @@
       await pendingSettings;
       if (!file || busy || !online) return;
       const allowed = slots.find(s => s[0] === slot)[2].split(',');
-      const suffix = '.' + file.name.split('.').at(-1).toLowerCase();
+      const suffix = file.name.includes('.') ? '.' + file.name.split('.').at(-1).toLowerCase() : '';
       if (!allowed.includes(suffix) || !file.size || file.size > 1024 ** 3) {
-        invalidSlot = slot;
-        error('Choose a nonempty ' + allowed.join(' / ') + ' file, up to 1 GB.');
-        $('#appNotice').textContent = 'Upload rejected. Choose a valid file to continue.';
-        controls();
+        const wrongType = !allowed.includes(suffix);
+        const guidance = {
+          slot,
+          code: wrongType ? 'wrong_extension' : 'invalid_size',
+          title: wrongType ? `Unsupported file type (${suffix || 'no extension'})` : !file.size ? 'File is empty' : 'File is larger than 1 GB',
+          short: wrongType ? 'Wrong file type' : !file.size ? 'Empty file' : 'Too large',
+          summary: 'Choose a nonempty ' + allowed.join(' / ') + ' file, up to 1 GB.',
+          steps: ['Export or save ' + slotLabel(slot) + ' as ' + allowed.join(' or ') + ' and upload it onto this row again.'],
+        };
+        setSlotIssue(slot, guidance.summary, guidance, file.name);
         el.querySelector('input').value = '';
         return;
       }
-      busy = true; invalidSlot = slot; error(''); controls();
+      busy = true; checkingSlot = slot; error(''); controls();
       try {
         if (slot === 'config') {
           if (!draft) draft = await post('runs', {label: $('#sLabel').value});
         } else {
           await persistSettings();
         }
-        $('#appNotice').textContent = 'Uploading and checking ' + slots.find(s => s[0] === slot)[1] + '…';
+        $('#appNotice').textContent = 'Uploading and checking ' + slotLabel(slot) + '…';
         let meta = await api('runs/' + draft.id + '/files/' + slot, {method:'PUT',headers:{'X-Filename':encodeURIComponent(file.name)},body:file});
         if (slot === 'config') meta = await post('runs/' + draft.id + '/config', {fsne_month: meta.report_date.slice(0, 7), label: $('#sLabel').value});
         $('#sDate').value = meta.report_date?.slice(0, 7) || '';
-        invalidSlot = null; showDraft(meta, true);
+        slotIssues.delete(slot);
+        if (slot === 'secondary' && configIssue?.guidance?.code === 'sales_month_mismatch') configIssue = null;
+        if (slot === 'config') configIssue = null;
+        showDraft(meta, true);
         $('#appNotice').textContent = meta.configuration_source === 'secondary' ? 'Draft ' + draft.id + ' saved. FSNE month detected: ' + monthText(meta.report_date.slice(0, 7)) + '.' : 'Draft ' + draft.id + ' saved. You can return to it later.';
         await refresh();
-      } catch (e) {error(e.message); $('#appNotice').textContent = 'Upload rejected. Check the file and try again.';}
-      finally {busy = false; el.querySelector('input').value = ''; controls();}
+      } catch (e) {
+        setSlotIssue(slot, e.message, e.guidance, file.name);
+      } finally {
+        busy = false; checkingSlot = null; el.querySelector('input').value = ''; controls();
+      }
     }
     el.querySelector('input').onchange = e => choose(e.target.files[0]);
     el.ondragover = e => {e.preventDefault(); if (online && !busy) el.classList.add('over');};
@@ -429,10 +568,39 @@
     if (r.history_override) notes.push(['info', 'Started without last month’s settled history: last-month columns are empty and no statuses carried over.']);
     return notes.map(([kind, text]) => `<p class="run-notice is-${kind}">${ICON.alert}<span>${esc(text)}</span></p>`).join('');
   }
+  function runFailureCard(r) {
+    const g = r.error_guidance;
+    const isDev = isDeveloperGuidance(g);
+    const title = g?.title || (isDev ? 'Unexpected application error' : 'Run failed');
+    const summary = g?.summary || r.error || 'The run stopped without an error message. Open View log for technical details.';
+    const loc = g?.location || {};
+    const chips = [loc.sheet, loc.column, loc.rows].filter(Boolean).map(v => `<span class="issue-chip">${esc(v)}</span>`).join('');
+    const detail = loc.detail ? `<span class="issue-detail">${esc(loc.detail)}</span>` : '';
+    const locBar = chips || detail ? `<div class="issue-loc">${chips}${detail}</div>` : '';
+    const steps = Array.isArray(g?.steps) && g.steps.length
+      ? g.steps
+      : isDev
+        ? ['Open the FSNE log and share it with the developer.']
+        : ['Open View log to inspect the step that stopped.', 'Fix the highlighted input file in Setup and start a new run.'];
+    const tag = `<span class="issue-tag">${isDev ? 'Developer reference' : 'Action needed'}</span>`;
+    const stepsHeading = isDev ? 'Report to developer' : 'What to do next';
+    const cta = isDev
+      ? `<div class="run-failure-actions"><button type="button" class="btn run-btn" data-open-app-log>${ICON.log}Open FSNE log</button></div>`
+      : online
+        ? `<div class="run-failure-actions"><button type="button" class="btn run-btn soft" data-goto-setup>Fix files in Setup${ICON.open}</button></div>`
+        : '';
+    return `<div class="run-failure${isDev ? ' is-dev' : ''}">${tag}<div class="run-failure-head">${ICON.alert}<b>${esc(title)}</b></div>`
+      + locBar
+      + `<p class="issue-summary">${esc(summary)}</p>`
+      + technicalBox(g)
+      + `<p class="issue-steps-h">${esc(stepsHeading)}</p><ol class="issue-steps">${steps.map(step => `<li><span>${esc(step)}</span></li>`).join('')}</ol>`
+      + cta
+      + '</div>';
+  }
   function runBody(r) {
     switch (r.status) {
       case 'ok': return runSteps(r) + runFacts(r);
-      case 'bad': return `<div class="run-failure">${ICON.alert}<div><b>Run failed</b><p>${esc(r.error || 'The run stopped without an error message. Its log has the details.')}</p></div></div>`;
+      case 'bad': return runFailureCard(r);
       case 'cancelled': return '<p class="run-quiet">Cancelled before it finished.</p>';
       case 'draft': return runDraft(r);
       default: return runProgress(r);
@@ -562,7 +730,7 @@
       sync();
       $('#planDialogError').hidden = true;
       try {await action();}
-      catch (e) {if (generation === dialogGeneration) dialogError(e.message, runId);}
+      catch (e) {if (generation === dialogGeneration) dialogError(e.message, runId, e.guidance);}
       finally {
         if (writingGeneration === generation) writingGeneration = 0;
         sync();
@@ -572,8 +740,15 @@
     if (!dialog.open) dialog.showModal();
     return sync;
   }
-  /** Plain server message, with a fresh-download, check-again, or refresh-conflicts prompt when stale. */
-  function dialogError(message, runId) {
+  /** Plain server message, with a fresh-download, check-again, refresh-conflicts, or developer-log prompt. */
+  function dialogError(message, runId, guidance = null) {
+    if (isDeveloperGuidance(guidance)) {
+      const ref = guidance?.technical?.error ? ` (${guidance.technical.error})` : '';
+      $('#planDialogError').html = `<b>Developer reference:</b> ${esc(message)}${esc(ref)} <span>Share the FSNE log with the developer.</span> <button type="button" class="btn sm" data-open-app-log>Open FSNE log</button>`;
+      $('#planDialogError').hidden = false;
+      bindGuidanceActions($('#planDialogError'));
+      return;
+    }
     const {kind, advice} = FSNEPlanReview.failureAdvice(message);
     const link = kind === 'export' && runId ? ` <a href="${esc(apiUrl('runs/' + runId + '/report.xlsx'))}" download>Download a fresh input file</a>` : '';
     const again = kind === 'recheck' && runId ? ' <button type="button" class="btn sm" data-recheck>Check a file again</button>' : '';
@@ -697,14 +872,22 @@
     }, {busyLabel: 'Reopening month…', busyText: 'Reopening settled month…'});
   }
   /** Log drawer steps, read from the pipeline's own step markers. A failure is attached to the step it stopped at. */
+  function logFailureMarkup(run) {
+    if (!run) return '';
+    if (run.error_guidance) {
+      const isDev = isDeveloperGuidance(run.error_guidance);
+      return `<div class="run-log-guide${isDev ? ' is-dev' : ''}">${guidanceBody(run.error_guidance, run.error, {stepsLabel: isDev ? 'Report to developer' : 'What to do next'})}</div>`;
+    }
+    return run.error ? `<p>${esc(run.error)}</p>` : '';
+  }
   function logSteps(raw, run) {
     const steps = [...raw.matchAll(/^=== Step (\d+) of (\d+): (.*?) ===$/gm)];
     const failed = run?.status === 'bad', items = steps.map((m, i) => {
       const last = i === steps.length - 1;
       const state = !last || run?.status === 'ok' ? 'done' : failed ? 'bad' : run?.status === 'running' ? 'current' : 'skipped';
-      return `<li class="is-${state}"><span class="run-node" aria-hidden="true"></span><div><b>Step ${m[1]} of ${m[2]}</b><p>${esc(sentence(m[3]))}</p>${last && failed && run.error ? `<p>${esc(run.error)}</p>` : ''}</div></li>`;
+      return `<li class="is-${state}"><span class="run-node" aria-hidden="true"></span><div><b>Step ${m[1]} of ${m[2]}</b><p>${esc(sentence(m[3]))}</p>${last && failed ? logFailureMarkup(run) : ''}</div></li>`;
     });
-    if (!steps.length && run?.error) items.push(`<li class="is-bad"><span class="run-node" aria-hidden="true"></span><div><b>Error</b><p>${esc(run.error)}</p></div></li>`);
+    if (!steps.length && (run?.error || run?.error_guidance)) items.push(`<li class="is-bad"><span class="run-node" aria-hidden="true"></span><div><b>Error</b>${logFailureMarkup(run)}</div></li>`);
     return items.join('') || '<li class="run-log-empty">No pipeline steps have run yet.</li>';
   }
   async function openLog(button) {
@@ -716,9 +899,10 @@
       const run = runs.find(r => r.id === id);
       $('#runLogRun').textContent = id + (run ? ' · ' + run.label : '');
       $('#runLogSummary').html = logSteps(raw, run);
+      bindGuidanceActions($('#runLogSummary'));
       $('#runLog').textContent = raw || 'No technical details yet.';
       if (!$('#runLogPanel').open) $('#runLogPanel').showModal();
-    } catch (e) {error(e.message);}
+    } catch (e) {error(e.message, e.guidance);}
   }
   $('#closeRunLog').onclick = () => $('#runLogPanel').close();
   $('#runLogPanel').addEventListener('click', e => {if (e.target === e.currentTarget) e.currentTarget.close();});
@@ -811,6 +995,7 @@
     });
     $$('[data-log]').forEach(b => b.onclick = () => openLog(b));
     $$('[data-goto-setup], [data-resume]').forEach(b => b.onclick = () => $('#obTabs [data-t="setup"]').click());
+    $$('[data-open-app-log]').forEach(b => b.onclick = () => $('#appLog')?.click());
   }
   // Up and down arrows move the selection through a ledger's runs.
   for (const list of Object.values(RUN_LISTS)) {
@@ -882,13 +1067,13 @@
     await pendingSettings;
     if (!draft || busy || !confirm('Discard this draft and its uploaded files?')) return;
     busy = true; controls();
-    try {await post('runs/' + draft.id + '/discard'); invalidSlot = null; showDraft(null); $('#sLabel').value = ''; error(''); $('#appNotice').textContent = 'Draft discarded. Upload files to start a new run.'; await refresh();}
-    catch (e) {error(e.message);}
+    try {await post('runs/' + draft.id + '/discard'); slotIssues.clear(); configIssue = null; showDraft(null); $('#sLabel').value = ''; error(''); $('#appNotice').textContent = 'Draft discarded. Upload files to start a new run.'; await refresh();}
+    catch (e) {error(e.message, e.guidance);}
     finally {busy = false; controls();}
   };
   $('#runBtn').onclick = async () => {
     await pendingSettings;
-    if (busy || !online || !draft || invalidSlot || !$('#sDate').value || requiredSlots.some(([slot]) => !selected.has(slot))) return;
+    if (busy || !online || !draft || slotIssues.size || configIssue || !$('#sDate').value || requiredSlots.some(([slot]) => !selected.has(slot))) return;
     const previous = runs.find(r => r.status === 'ok' && r.report_date?.slice(0, 7) === $('#sDate').value);
     if (previous && !confirm('A completed run already exists for this FSNE month (' + previous.id + '). Start another run? History changes only when you settle it.')) return;
     busy = true; error(''); controls();
@@ -903,11 +1088,12 @@
         await post('runs/' + id + '/start', {label: $('#sLabel').value, override_unsettled:true});
       }
       trackedRun = id;
+      slotIssues.clear(); configIssue = null;
       showDraft(null); $('#sLabel').value = '';
       $('#appNotice').textContent = id + ' accepted. Follow its progress in Runs.';
       $$('#obTabs .tab')[1].click();
       await refresh();
-    } catch (e) {error(e.message);}
+    } catch (e) {error(e.message, e.guidance);}
     finally {busy = false; controls(); refresh().catch(() => {});}
   };
   async function init() {
@@ -934,7 +1120,7 @@
   }
   window.addEventListener('fsne:storage-changed', async () => {
     if (!online) return;
-    selected.clear(); invalidSlot = null; showDraft(null);
+    selected.clear(); slotIssues.clear(); configIssue = null; showDraft(null); error('');
     await refresh();
     showDraft(runs.find(r => r.status === 'draft' && !r.archived) || null);
   });

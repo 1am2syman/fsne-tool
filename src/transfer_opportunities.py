@@ -129,7 +129,8 @@ def transform(rep: pl.DataFrame, demand: pl.DataFrame | None = None) -> pl.DataF
     working = {p: list(b) for p, b in original.items()}
     towns = {}
     for town, code in rates:
-        towns.setdefault(code, set()).add(town)
+        if town is not None and str(town).strip() != "":
+            towns.setdefault(code, set()).add(town)
     rows = []
     for s in src.rows(named=True):
         town, code, batch = s['source_town'], s['Material Code'], s['source_batch']
@@ -140,8 +141,10 @@ def transform(rep: pl.DataFrame, demand: pl.DataFrame | None = None) -> pl.DataF
         source_rate = rates.get(poolkey)
         baseline = None if source_rate is None else remaining(original[poolkey], source_rate, horizon).get(key, 0.0)
         budget = min(s['source_exposure_kl'], s['source_stock_kl'])
-        candidates = sorted(towns.get(code, set()) - {town},
-                            key=lambda t: (-(rates.get((t, code)) or 0), t))
+        candidates = sorted(
+            (t for t in towns.get(code, set()) if t != town and t is not None),
+            key=lambda t: (-(rates.get((t, code)) or 0), str(t)),
+        )
         for dest in candidates or [None]:
             dp = (dest, code)
             dr = rates.get(dp)
@@ -229,8 +232,15 @@ def demand_for(data_dir: Path, current: pl.DataFrame) -> pl.DataFrame:
     source = source_through(load(data_dir), as_of)
     shares = child_shares(source)
     rates = rate_transform(source)
-    stock_pairs = current.select(pl.col('Town').alias('town'),
-        pl.col('Material Code').alias('material_code'), 'parent_material_code').unique()
+    stock_pairs = (
+        current.select(
+            pl.col('Town').cast(pl.String).alias('town'),
+            pl.col('Material Code').alias('material_code'),
+            'parent_material_code',
+        )
+        .filter(pl.col('town').is_not_null() & (pl.col('town').str.strip_chars() != ''))
+        .unique()
+    )
     universe = pl.concat([shares.select(stock_pairs.columns), stock_pairs]).unique()
     return (universe.join(shares, on=stock_pairs.columns, how='left', validate='1:1')
         .join(rates, on=['town', 'parent_material_code'], how='left', validate='m:1')

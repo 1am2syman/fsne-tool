@@ -40,7 +40,7 @@ def build_payload(current: pl.DataFrame, data_dir: Path | None = None,
             r['assessment_kind'], r['sell_window_days'], r['source_remaining_before_kl'],
             r['source_remaining_after_kl'], g['dest_town'].drop_nulls().n_unique(),
         ])
-    rows.sort(key=lambda r: (-(r[8] or 0), r[0], r[4]))
+    rows.sort(key=lambda r: (-(r[8] or 0), r[0] or '', r[4] or ''))
     return {
         'snapshot': str(report.EXCEL_EPOCH + timedelta(days=current.item(0, 'report_date'))), 'policy': POLICY_VERSION,
         'status': STATUS, 'basis': BASIS, 'reasons': DEST_REASONS,

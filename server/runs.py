@@ -27,7 +27,7 @@ import time
 import traceback
 import uuid
 from contextlib import contextmanager
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -40,6 +40,13 @@ from .meta import (
     decorate,
     previous_month,
     run_revision,
+)
+from .upload_validation import (
+    make_guidance,
+    pipeline_failure,
+    pipeline_message,  # noqa: F401 - re-exported for callers and tests
+    validate_sales_month,
+    validate_upload,
 )
 
 if TYPE_CHECKING:
@@ -242,7 +249,18 @@ class Store:
     def _recover_interrupted(self) -> None:
         for meta in self.list(include_classification=False):
             if meta["status"] in {"queued", "running"}:
-                meta.update(status="bad", error="Interrupted: the server restarted during this run")
+                meta.update(
+                    status="bad",
+                    error="Interrupted: the server restarted during this run",
+                    error_guidance=make_guidance(
+                        None,
+                        "interrupted",
+                        "Run interrupted when FSNE restarted",
+                        "The app restarted before this run finished.",
+                        ["Open Setup and start a new run with your files."],
+                        audience="user",
+                    ),
+                )
                 self._write(meta)
 
     def is_busy(self) -> bool:
@@ -753,9 +771,29 @@ class Store:
             label, stem, allowed = SLOTS[slot]
             ext = Path(filename).suffix.lower()
             if ext not in allowed:
-                raise RunError(f"{label}: expected {' / '.join(allowed)}, got {ext or 'no extension'}")
+                raise RunError(
+                    f"{label}: expected {' / '.join(allowed)}, got {ext or 'no extension'}",
+                    guidance=make_guidance(
+                        slot,
+                        "wrong_extension",
+                        f"Unsupported file type ({ext or 'no extension'})",
+                        f"{label} accepts {' or '.join(allowed)} files.",
+                        [f"Export or save {label} as {' or '.join(allowed)} and upload it again."],
+                        short="Wrong file type",
+                    ),
+                )
             if not 0 < length <= MAX_UPLOAD:
-                raise RunError(f"{label}: file is empty or larger than {MAX_UPLOAD >> 20} MB")
+                raise RunError(
+                    f"{label}: file is empty or larger than {MAX_UPLOAD >> 20} MB",
+                    guidance=make_guidance(
+                        slot,
+                        "invalid_size",
+                        "File is empty" if not length else f"File exceeds {MAX_UPLOAD >> 20} MB",
+                        f"{label} must be nonempty and at most {MAX_UPLOAD >> 20} MB.",
+                        ["Check that the exported file contains data and upload it again."],
+                        short="Empty file" if not length else "Too large",
+                    ),
+                )
             run = self.path(run_id)
             original = json.dumps(meta, sort_keys=True)
         op = getattr(self._request, "operation", None)
@@ -768,7 +806,17 @@ class Store:
                         raise RunError("Upload cancelled")
                     chunk = stream.read(min(1 << 20, remaining))
                     if not chunk:
-                        raise RunError(f"{label}: upload was cut short")
+                        raise RunError(
+                            f"{label}: upload was cut short",
+                            guidance=make_guidance(
+                                slot,
+                                "upload_cut_short",
+                                "Upload was interrupted",
+                                f"{label} did not finish uploading.",
+                                ["Drop or choose the file again to retry the upload."],
+                                short="Upload cut short",
+                            ),
+                        )
                     out.write(chunk)
                     remaining -= len(chunk)
             report_date = validate_upload(slot, Path(staging))
@@ -784,7 +832,10 @@ class Store:
                     config_date = report_date if slot == "config" or automatic else meta.get("report_date")
                     secondary_dir = Path(staging) if slot == "secondary" else folder
                     if config_date and (slot == "secondary" or "secondary" in meta["files"]):
-                        validate_sales_month(secondary_dir, config_date)
+                        if slot == "secondary":
+                            validate_sales_month(secondary_dir, config_date)
+                        else:
+                            validate_sales_month(secondary_dir, config_date, slot="config")
                 if slot == "config" and report_date:
                     write_configuration(tmp, report_date)
                 if automatic and report_date:
@@ -830,10 +881,20 @@ class Store:
                     raise ValueError("Expected an ISO date")
                 date.fromisoformat(report_date)
             except (ValueError, TypeError):
-                raise RunError("Report date: choose a valid calendar date.") from None
+                raise RunError(
+                    "Report date: choose a valid calendar date.",
+                    guidance=make_guidance(
+                        "config",
+                        "invalid_date",
+                        "Choose a valid FSNE month",
+                        "Select a valid month and year in the run ticket.",
+                        ["Click Choose month in the run ticket and select the target FSNE month."],
+                        short="Invalid month",
+                    ),
+                ) from None
             folder = self.path(run_id) / "input"
             if "secondary" in meta["files"]:
-                validate_sales_month(folder, report_date)
+                validate_sales_month(folder, report_date, slot="config")
             with tempfile.TemporaryDirectory(dir=self.path(run_id)) as staging:
                 target = Path(staging) / "config.xlsx"
                 size = write_configuration(target, report_date)
@@ -949,7 +1010,15 @@ class Store:
                 # file. Keep the run visible so the user can close it and retry.
                 self._write(meta)
                 raise RunError(
-                    f"Could not delete {run_id}: {exc.strerror}. Close any files from this run in Excel and try again."
+                    f"Could not delete {run_id}: {exc.strerror}. Close any files from this run in Excel and try again.",
+                    guidance=make_guidance(
+                        None,
+                        "file_locked",
+                        f"Could not delete {run_id}",
+                        f"A file in {run_id} is open or locked ({exc.strerror}).",
+                        ["Close any workbooks from this run in Excel and try deleting again."],
+                        audience="user",
+                    ),
                 ) from exc
 
     def _detach_history(self, run_id: str) -> None:
@@ -1135,18 +1204,22 @@ class Store:
                 rows = self._execute(run_id)
                 with self.lock:
                     self._check_cancel(run_id)
-                    self.update(run_id, status="ok", step=None, rows=rows, seconds=round(time.monotonic() - began))
+                    self.update(run_id, status="ok", step=None, error=None, error_guidance=None, rows=rows, seconds=round(time.monotonic() - began))
             except Exception as exc:  # noqa: BLE001 - persist any pipeline failure and keep the worker alive
                 with self.lock:
                     meta = self.get(run_id)
                     operation = self._job_operations.get(run_id)
                     if meta.get("cancel_requested") or (operation is not None and operation.cancel_event.is_set()):
-                        self.update(run_id, status="cancelled", step=None, error="Cancelled during shutdown" if self.lifecycle.cancel_event.is_set() else None, seconds=round(time.monotonic() - began))
+                        self.update(run_id, status="cancelled", step=None, error="Cancelled during shutdown" if self.lifecycle.cancel_event.is_set() else None, error_guidance=None, seconds=round(time.monotonic() - began))
                         continue
-                    msg = (str(exc) or exc.__class__.__name__) if isinstance(exc, RunError) else pipeline_message(str(exc), meta.get("step"))
+                    if isinstance(exc, RunError):
+                        msg = str(exc) or exc.__class__.__name__
+                        guidance = exc.guidance
+                    else:
+                        msg, guidance = pipeline_failure(str(exc), meta.get("step"))
                     with (self.path(run_id) / "log.txt").open("a") as log:
                         traceback.print_exc(file=log)
-                    self.update(run_id, status="bad", step=None, error=msg, seconds=round(time.monotonic() - began))
+                    self.update(run_id, status="bad", step=None, error=msg, error_guidance=guidance, seconds=round(time.monotonic() - began))
             finally:
                 op = self._job_operations.pop(run_id, None)
                 if op is not None:
@@ -1202,7 +1275,8 @@ class Store:
             lines = [ln for ln in self.log(run_id).strip().splitlines() if ln.strip()]
             exceptions = [ln for ln in lines if re.match(r"^[\w.]+(?:Error|Exception):", ln)]
             detail = exceptions[-1] if exceptions else lines[-1] if lines else "see log"
-            raise RunError(pipeline_message(detail, self.get(run_id).get("step")))
+            msg, guidance = pipeline_failure(detail, self.get(run_id).get("step"))
+            raise RunError(msg, guidance=guidance)
 
     def _execute(self, run_id: str) -> int:
         run = self.path(run_id)
@@ -1219,14 +1293,27 @@ class Store:
 
         self._step(run_id, 3, total, "saving this report as a snapshot")
         label_counts: dict[str, int] = {}
-        # Snapshot construction and lifecycle changes share the lock; the
-        # sources themselves were frozen when Start run was accepted.
+        # Build snapshot and action plan workbook off-lock in a private staging
+        # folder so GET /api/runs and Cancel stay responsive; only the brief
+        # directory/file swap touches Store.lock.
         with self.lock:
+            self._check_cancel(run_id)
+            carry_labels = not self.get(run_id, include_classification=False).get("history_override", False)
+            history_sources = sorted((run / "history-source").glob("*.xlsx"))
+        with tempfile.TemporaryDirectory(prefix=".snapshot-", dir=run, ignore_cleanup_errors=True) as staging:
+            stage = Path(staging)
+            staged_hist = stage / "history"
+            staged_plan = stage / "action_plan.xlsx"
             rows = snapshot(
-                out / "inferred_report.parquet", report_date, hist, out / "action_plan.xlsx",
-                sorted((run / "history-source").glob("*.xlsx")),
-                label_counts=label_counts, carry_labels=not self.get(run_id).get("history_override", False),
+                out / "inferred_report.parquet", report_date, staged_hist, staged_plan,
+                history_sources, label_counts=label_counts, carry_labels=carry_labels,
             )
+            with self.lock:
+                self._check_cancel(run_id)
+                plan_publication.replace_path(staged_plan, out / "action_plan.xlsx")
+                if hist.exists():
+                    plan_publication.replace_path(hist, stage / "history-old")
+                plan_publication.replace_path(staged_hist, hist)
         self.update(run_id, action_plan_format=0, baseline_policy=POLICY_VERSION,
                     summary={**self.get(run_id, include_classification=False).get("summary", {}), **label_counts})
 
@@ -1310,24 +1397,6 @@ def link_history(link: Path, target: Path) -> None:
             shutil.copy2(target, link)
 
 
-def pipeline_message(detail: str, step: str | None = None) -> str:
-    """Translate recognized pipeline failures; the full traceback stays in the log."""
-    known = (
-        ("Latest run-rate source month", "Secondary sales: choose a file ending in the month before the FSNE month."),
-        ("Current source report date", "Run configuration: check the report date and choose files for that month."),
-        ("Current hierarchy differs", "Product hierarchy: choose the hierarchy that matches the shelf-life report."),
-        ("Current inputs do not reproduce", "Shelf-life report: choose the stock report for the configured month."),
-        ("Current inputs differ from saved stock", "Shelf-life report or stock on hand: check the files match the configured month."),
-        ("Secondary sales need", "Secondary sales: check that the file contains valid sales months."),
-        ("Need at least two reports with an Actionable status", "Saved history: at least two months need mitigation statuses marked Actionable."),
-    )
-    for marker, message in known:
-        if marker in detail:
-            return message
-    where = f" during {step.lower()}" if step else ""
-    return f"The calculation could not be completed{where}. Check the uploaded files and see the run log for technical details."
-
-
 def fsne_month_end(month: str) -> str:
     """Resolve the sole month selection to a calendar month-end calculation date."""
     try:
@@ -1354,60 +1423,6 @@ def write_configuration(target: Path, report_date: str) -> int:
     workbook.save(target)
     workbook.close()
     return target.stat().st_size
-
-
-def validate_sales_month(data_dir: Path, report_date: str) -> None:
-    from src.io import date as parse_date
-    from src.secondary import load
-
-    try:
-        months = load(data_dir).select(parse_date("Month-Year").dt.truncate("1mo"))
-        latest = months["Month-Year"].max()
-        expected = previous_month(report_date)
-        if latest is None or str(latest)[:7] != expected:
-            found = str(latest)[:7] if latest is not None else "no valid month"
-            raise RunError(
-                f"Secondary sales: latest month is {found}. FSNE month {report_date[:7]} "
-                f"requires sales through {expected}, the previous month."
-            )
-    except RunError:
-        raise
-    except Exception as exc:
-        raise RunError("Secondary sales: check that Month-Year contains valid dates.") from exc
-
-
-def validate_upload(slot: str, data_dir: Path) -> str | None:
-    from src import ph, run_rate_parent, sec_history, secondary, soh_db
-    from src.io import promote_headers, raw_csvs
-
-    label = SLOTS[slot][0]
-    try:
-        if slot == "config":
-            return read_report_date(data_dir)
-        if slot == "hierarchy":
-            frame = ph.build(data_dir)
-        elif slot == "secondary":
-            frame = secondary.load(data_dir)
-            sec_history.transform(frame)
-            latest = run_rate_parent.monthly_sales(frame)["month"].max()
-            if not isinstance(latest, date):
-                raise RunError("Secondary sales: no valid sales month was found.")
-            following = (latest.replace(day=28) + timedelta(days=4)).replace(day=1)
-            return fsne_month_end(following.isoformat()[:7])
-        else:
-            frame = promote_headers(raw_csvs(list(data_dir.glob("*.csv")), 34))
-            missing = [column for column in soh_db.COLUMNS if column not in frame.columns]
-            if missing:
-                raise RunError(f"{label}: missing columns: {', '.join(missing)}. Choose a complete shelf-life report.")
-        if frame.is_empty():
-            raise RunError(f"{label}: the file contains no data rows. Choose a complete file.")
-    except RunError:
-        raise
-    except Exception as exc:
-        if slot == "config":
-            raise RunError(f"{label}: check that config_table contains a valid starting_date.") from exc
-        raise RunError(f"{label}: could not read the expected data or columns. Check the file and choose it again.") from exc
-    return None
 
 
 def read_report_date(data_dir: Path) -> str:

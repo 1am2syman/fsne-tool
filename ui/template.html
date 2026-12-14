@@ -201,7 +201,8 @@ input[type=checkbox]:disabled{opacity:.45;cursor:not-allowed}
 [data-theme=dark] #obTabs .tab[aria-selected=true]{border-color:rgba(255,255,255,.08)}
 #obTabs .count{margin-left:7px}#obTabs .count:empty{display:none}
 #appNotice{margin:0 0 14px;color:var(--ink2);font-size:12.5px}
-#onboardingError{margin:-4px 0 14px;padding:9px 14px;border-radius:10px;background:var(--bad-bg);font-size:12.5px}
+#onboardingError{margin:-4px 0 16px;padding:12px 15px;border:1px solid #f0c4c8;border-left:3px solid var(--bad);border-radius:12px;background:#fff6f7;color:var(--ink);font-size:12.5px;line-height:1.5}
+#onboardingError.is-dev{border-color:#cdd5e7;border-left-color:#495784;background:#f4f6fb}
 #onboardingError[hidden]{display:none}
 #ob-setup{display:grid;grid-template-columns:minmax(0,1fr) 368px;gap:24px;align-items:stretch}
 #ob-setup[hidden]{display:none}
@@ -214,7 +215,9 @@ input[type=checkbox]:disabled{opacity:.45;cursor:not-allowed}
 .ob-segs{display:flex;gap:4px}.ob-segs i{width:26px;height:5px;border-radius:3px;background:var(--line)}.ob-segs i.on{background:var(--ok)}
 #ob-setup #fileProg{font:500 12px var(--mono);color:var(--ink2)}
 #files{flex:1;display:grid;grid-auto-rows:1fr;padding:4px 26px}
-#v-onboarding .file{position:relative;display:grid;grid-template-columns:44px minmax(0,1fr) auto;gap:18px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line);transition:background .12s,box-shadow .12s}
+#files:has(.file.bad){grid-auto-rows:auto;align-content:start}
+#v-onboarding .file{position:relative;display:grid;grid-template-columns:44px minmax(0,1fr) auto;gap:0 18px;align-items:center;padding:12px 0;border-bottom:1px solid var(--line);transition:background .12s,box-shadow .12s}
+#v-onboarding .file.bad{align-items:start;padding:14px 0}
 #files .file:last-child{border-bottom:0}
 #v-onboarding .file.over{background:var(--accent-soft);box-shadow:0 0 0 8px var(--accent-soft);outline:1.5px dashed var(--accent);outline-offset:8px;border-radius:6px}
 #v-onboarding .file:has(input:focus-visible){outline:2px solid var(--accent);outline-offset:8px;border-radius:6px}
@@ -226,16 +229,42 @@ input[type=checkbox]:disabled{opacity:.45;cursor:not-allowed}
 #v-onboarding .fg-grid{fill:none;stroke:var(--line);stroke-width:1.2}
 #v-onboarding .fg-tag text{fill:#fff;font:600 7.6px var(--mono)}
 #v-onboarding .file.done .st::after{content:"";position:absolute;right:-6px;bottom:-4px;width:18px;height:18px;border-radius:50%;background:var(--ok) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='m5 12.5 4.5 4.5L19 7.5' fill='none' stroke='%23fff' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/11px no-repeat;box-shadow:0 0 0 2px var(--surface)}
+#v-onboarding .file.bad .st::after{content:"";position:absolute;right:-6px;bottom:-4px;width:18px;height:18px;border-radius:50%;background:var(--bad) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 6.5v7M12 17.5v.5' fill='none' stroke='%23fff' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E") center/12px no-repeat;box-shadow:0 0 0 2px var(--surface)}
 #v-onboarding .file-body{min-width:0}
 #v-onboarding .file-heading{display:flex;align-items:center;gap:8px}
 #v-onboarding .file-heading b{font-size:14px;font-weight:600}
 #v-onboarding .file-description{display:block;margin-top:4px;color:var(--ink2);font-size:12.5px}
 #v-onboarding .file-ext{display:block;margin-top:5px;font:500 10.5px var(--mono);letter-spacing:.06em;color:var(--ink3)}
-#v-onboarding .file.done .file-description,#v-onboarding .file.done .file-ext{display:none}
+#v-onboarding .file.done .file-description,#v-onboarding .file.done .file-ext,#v-onboarding .file.bad .file-description,#v-onboarding .file.bad .file-ext{display:none}
 #v-onboarding .file-meta{margin-top:5px}#v-onboarding .file-meta[hidden]{display:none}
 #v-onboarding .file-name{display:block;font-size:13px;font-weight:500;line-height:1.4;color:var(--ink);overflow-wrap:anywhere}
 #v-onboarding .file-upload-status{display:block;margin-top:3px;font-size:12px;color:var(--ink3)}
+#v-onboarding .file.bad .file-upload-status{color:var(--bad);font-weight:500}
 #v-onboarding .file-upload-status:empty{display:none}
+#v-onboarding .file-issue{grid-column:2 / -1;margin-top:10px;padding:12px 14px 13px;border:1px solid #f0c4c8;border-left:3px solid var(--bad);border-radius:10px;background:#fff6f7;color:var(--ink);font-size:12.5px;line-height:1.5}
+#v-onboarding .file-issue.is-dev,#v-onboarding .run-failure.is-dev,#v-onboarding .run-log-guide.is-dev{border-color:#cdd5e7;border-left-color:#495784;background:#f4f6fb}
+#v-onboarding .file-issue[hidden]{display:none}
+#v-onboarding .issue-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap}
+#v-onboarding .issue-tag{display:inline-flex;align-items:center;padding:2px 7px;border-radius:999px;font:600 9.5px/1.3 var(--mono);letter-spacing:.08em;text-transform:uppercase;background:var(--bad-bg);color:#9f1d28;margin-bottom:6px}
+#v-onboarding .is-dev .issue-tag{background:#e6ebf7;color:#39466e}
+#v-onboarding .issue-title{font-size:13px;font-weight:600;color:#9f1d28;line-height:1.35}
+#v-onboarding .is-dev .issue-title{color:#273252}
+#v-onboarding .issue-keep{padding:0;border:0;background:none;color:var(--ink2);font-size:12px;font-weight:500;text-decoration:underline;text-decoration-color:var(--line2);text-underline-offset:3px}
+#v-onboarding .issue-keep:hover{color:var(--ink)}
+#v-onboarding .issue-loc{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:7px}
+#v-onboarding .issue-chip{display:inline-flex;align-items:center;padding:2px 7px;border:1px solid #ecc4c8;border-radius:6px;background:var(--surface);color:#8f1b26;font:500 11.5px/1.35 var(--mono)}
+#v-onboarding .issue-detail{font-size:12px;color:var(--ink2)}
+#v-onboarding .issue-tech{margin-top:8px;padding:8px 10px;border:1px solid #d7deee;border-radius:8px;background:var(--surface);font:500 11.5px/1.45 var(--mono);color:#2c3655;overflow-wrap:anywhere;user-select:text}
+#v-onboarding .issue-tech span{display:block;color:var(--ink3);font-size:10.5px;margin-bottom:2px}
+#v-onboarding .issue-summary{margin-top:6px;color:var(--ink2);overflow-wrap:anywhere}
+#v-onboarding .issue-steps-h{margin-top:10px;font:600 10px/1 var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--ink3)}
+#v-onboarding .issue-steps{list-style:none;margin:6px 0 0;padding:0;display:grid;gap:5px;counter-reset:fix}
+#v-onboarding .issue-steps li{display:grid;grid-template-columns:18px minmax(0,1fr);gap:8px;align-items:start;color:var(--ink);font-size:12.5px;line-height:1.45;counter-increment:fix}
+#v-onboarding .issue-steps li::before{content:counter(fix);display:grid;place-items:center;width:18px;height:18px;margin-top:1px;border-radius:50%;background:var(--bad-bg);color:#9f1d28;font:600 10.5px/1 var(--mono)}
+#v-onboarding .is-dev .issue-steps li::before{background:#e6ebf7;color:#39466e}
+#v-onboarding .issue-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+#v-onboarding .issue-note{margin-top:9px;padding-top:7px;border-top:1px dashed #ecc4c8;font-size:11.5px;color:var(--ink2)}
+#v-onboarding .is-dev .issue-note{border-top-color:#d7deee}
 #v-onboarding .file-info{display:inline-flex}
 #v-onboarding .file-info summary{list-style:none;display:grid;place-items:center;width:16px;height:16px;border:1px solid var(--line2);border-radius:50%;font:500 10px var(--font);color:var(--ink3);cursor:pointer}
 #v-onboarding .file-info summary::-webkit-details-marker{display:none}
@@ -286,7 +315,7 @@ input[type=checkbox]:disabled{opacity:.45;cursor:not-allowed}
 #fileChecklist li{display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:10px;align-items:center;font-size:13px;color:#C9CFE2}
 .ob-tick{width:18px;height:18px;border:1.5px dashed #4A5280;border-radius:50%}
 #fileChecklist li.ok .ob-tick{border:0;background:var(--ob-gold) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='m5 12.5 4.5 4.5L19 7.5' fill='none' stroke='%23121528' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/11px no-repeat}
-#fileChecklist li.bad .ob-tick{border:1.5px solid #F0707A}
+#fileChecklist li.bad .ob-tick{border:0;background:#e05260 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 6.5v7M12 17.5v.5' fill='none' stroke='%23fff' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E") center/11px no-repeat}
 #fileChecklist em{font:500 11.5px var(--mono);font-style:normal;color:var(--ob-ticket-mute)}
 #fileChecklist li.ok em{color:#A9B1CB}
 #fileChecklist li.bad em{color:#F0707A}
@@ -306,6 +335,7 @@ input[type=checkbox]:disabled{opacity:.45;cursor:not-allowed}
 #configFile .file{grid-template-columns:32px minmax(0,1fr);gap:8px 12px;padding:12px 0 0;border:0;align-items:start}
 #configFile .st{width:32px;height:38px}
 #configFile .file-actions{grid-column:2}
+#configFile .file-issue{grid-column:1 / -1}
 #configFile .file-help{left:0;top:100%}
 @media (max-width:1000px){#ob-setup{grid-template-columns:1fr}}
 @media (max-width:700px){#v-onboarding>.head{flex-wrap:wrap}#v-onboarding .file{grid-template-columns:40px minmax(0,1fr)}#v-onboarding .file-actions{grid-column:2}#dateStamp{font-size:30px}}
@@ -423,10 +453,13 @@ input[type=checkbox]:disabled{opacity:.45;cursor:not-allowed}
 #v-onboarding .run-segs i.now{background:linear-gradient(90deg,var(--accent-soft) 0 20%,var(--accent) 50%,var(--accent-soft) 80%) 0 0/200% 100%;animation:run-flow 1.6s linear infinite}
 @keyframes run-flow{to{background-position:-200% 0}}
 #v-onboarding .run-progress p{margin-top:8px;color:var(--ink3);font-size:12px}
-#v-onboarding .run-failure{display:flex;gap:11px;margin-top:16px;padding:12px 14px;border-radius:12px;background:var(--bad-bg);font-size:12.5px;line-height:1.5}
-#v-onboarding .run-failure svg{width:15px;height:15px;margin-top:2px;color:var(--bad)}
-#v-onboarding .run-failure b{color:var(--bad);font-weight:600}
-#v-onboarding .run-failure p{color:var(--ink2);overflow-wrap:anywhere}
+#v-onboarding .run-failure{margin-top:16px;padding:13px 15px 14px;border:1px solid #f0c4c8;border-left:3px solid var(--bad);border-radius:12px;background:#fff6f7;color:var(--ink);font-size:12.5px;line-height:1.5}
+#v-onboarding .run-failure-head{display:flex;align-items:flex-start;gap:9px}
+#v-onboarding .run-failure-head svg{width:15px;height:15px;margin-top:2px;color:var(--bad)}
+#v-onboarding .run-failure.is-dev .run-failure-head svg{color:#495784}
+#v-onboarding .run-failure-head b{color:#9f1d28;font-size:13px;font-weight:600;line-height:1.35}
+#v-onboarding .run-failure.is-dev .run-failure-head b{color:#273252}
+#v-onboarding .run-failure-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
 #v-onboarding .run-notice{display:flex;align-items:flex-start;gap:8px;margin-top:14px;padding:9px 12px;border-radius:10px;font-size:12.5px;line-height:1.45}
 #v-onboarding .run-notice svg{width:15px;height:15px;margin-top:1px}
 #v-onboarding .run-notice.is-warn{background:var(--run-warn-bg);color:var(--run-warn-ink)}
@@ -450,12 +483,13 @@ input[type=checkbox]:disabled{opacity:.45;cursor:not-allowed}
 #v-onboarding .run-log-eyebrow{font:500 11px/1.4 var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--ink3)}
 #v-onboarding .run-log-head h2{margin-top:4px;font:400 28px/1.1 var(--serif);letter-spacing:-.01em}
 #v-onboarding .run-log-steps{display:grid;margin:0;padding:0;list-style:none}
-#v-onboarding .run-log-steps li{position:relative;display:grid;grid-template-columns:18px minmax(0,1fr);gap:14px;padding-bottom:18px}
-#v-onboarding .run-log-steps li:not(:last-child)::before{content:"";position:absolute;top:22px;bottom:4px;left:8px;width:2px;border-radius:2px;background:var(--line)}
-#v-onboarding .run-log-steps b{font:600 11.5px/18px var(--mono);color:var(--ink3)}
-#v-onboarding .run-log-steps p{margin-top:1px;font-size:13.5px;color:var(--ink)}
-#v-onboarding .run-log-steps .is-bad p{color:var(--bad)}
-#v-onboarding .run-log-steps .is-bad p+p{margin-top:8px;padding:9px 12px;border-radius:10px;background:var(--bad-bg);color:var(--ink2);font-size:12.5px;line-height:1.5;overflow-wrap:anywhere}
+#v-onboarding .run-log-steps>li{position:relative;display:grid;grid-template-columns:18px minmax(0,1fr);gap:14px;padding-bottom:18px}
+#v-onboarding .run-log-steps>li:not(:last-child)::before{content:"";position:absolute;top:22px;bottom:4px;left:8px;width:2px;border-radius:2px;background:var(--line)}
+#v-onboarding .run-log-steps>li>div>b{font:600 11.5px/18px var(--mono);color:var(--ink3)}
+#v-onboarding .run-log-steps>li>div>p{margin-top:1px;font-size:13.5px;color:var(--ink)}
+#v-onboarding .run-log-steps>li.is-bad>div>p{color:var(--bad)}
+#v-onboarding .run-log-steps>li.is-bad>div>p+p{margin-top:8px;padding:9px 12px;border-radius:10px;background:var(--bad-bg);color:var(--ink2);font-size:12.5px;line-height:1.5;overflow-wrap:anywhere}
+#v-onboarding .run-log-guide{margin-top:10px;padding:12px 14px 13px;border:1px solid #f0c4c8;border-left:3px solid var(--bad);border-radius:10px;background:#fff6f7;color:var(--ink);font-size:12.5px;line-height:1.5}
 #v-onboarding #closeRunLog{width:34px;height:34px;padding:0;justify-content:center;border:1px solid var(--line2);border-radius:9px;font-size:13px}
 #v-onboarding #closeRunLog:hover{border-color:var(--ink)}
 #v-onboarding .run-log-steps .run-log-empty{display:block;color:var(--ink3);font-size:13px}
@@ -1900,7 +1934,7 @@ button.doh-value:focus-visible{outline:2px solid var(--accent);outline-offset:3p
   </div>
 
   <p id="appNotice" role="status" aria-live="polite">Connecting to the run service…</p>
-  <p id="onboardingError" role="alert" class="badc" hidden></p>
+  <div id="onboardingError" role="alert" hidden></div>
   <div id="ob-setup">
     <div class="panel source-panel">
       <div class="panel-h ob-files-h"><div><h2>Source files</h2><p>Three exports for the FSNE run.</p></div><div class="ob-meter"><span class="ob-segs" aria-hidden="true"><i></i><i></i><i></i></span><p id="fileProg" role="status"></p></div></div>

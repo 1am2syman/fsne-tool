@@ -77,6 +77,10 @@ def child_shares(source: pl.DataFrame) -> pl.DataFrame:
             number("material_code", pl.Int64),
             clamped_sales().alias("kl"),
         )
+        .filter(
+            pl.col("town").is_not_null()
+            & (pl.col("town").str.strip_chars() != "")
+        )
         .group_by("town", "parent_material_code", "material_code")
         .agg(pl.col("kl").sum())
         .with_columns(
