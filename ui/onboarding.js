@@ -8,22 +8,30 @@
     ['secondary', 'Secondary sales', '.xlsb,.xlsx,.xlsm'],
     ['hierarchy', 'Product hierarchy', '.xlsx'],
     ['shelflife', 'Shelf-life report', '.csv'],
+    ['company_stock', 'MBL depot FG (ZFSNE)', '.xlsx,.xlsm'],
+    ['company_primary', 'MBL primary sales (Mode_Pri)', '.xlsx,.xlsm'],
   ];
   const slotLabel = slot => slots.find(s => s[0] === slot)?.[1] || 'Source file';
-  const requiredSlots = slots.filter(([slot]) => slot !== 'config');
+  const optionalSlots = new Set(['config', 'company_stock', 'company_primary']);
+  const requiredSlots = slots.filter(([slot]) => !optionalSlots.has(slot));
+  const companySlots = slots.filter(([slot]) => slot === 'company_stock' || slot === 'company_primary');
   const descriptions = {
     config: 'Fill the FSNE month from a workbook.',
     secondary: 'Monthly sales through the month before FSNE.',
     hierarchy: 'Material codes, products and parent mapping.',
     shelflife: 'Stock, expiry dates and DB Landing value.',
+    company_stock: 'Optional · SAP ZFSNE all-depot FG stock (Blocked excluded).',
+    company_primary: 'Optional · MCSI Mode_Pri primary sales for MBL DOH & seasonal validation.',
   };
   const help = {
     config: 'Optional import: uses the month of config_table.starting_date as the FSNE month.',
     secondary: 'Monthly sales history ending one month before FSNE, including Month-Year, town, material, batch and sales volume. The latest sales month sets the next FSNE month automatically. Example: Mode_Sec_Month on Month.xlsb',
     hierarchy: 'Excel product hierarchy with material code, description, volume and parent material code. Example: PH_FG.xlsx',
     shelflife: 'CSV stock and shelf-life report for the report month, including material, batch, town, expiry, stock and DB Landing value (the source of stock value in BDT). Example: Product Shelflife Report Multiple FSNE  (03-08-2026)  (03-09-2026).csv',
+    company_stock: 'Optional SAP ZFSNE all-depot FG workbook (.xlsx). Active scope includes Unrestricted and GIT stock only; Blocked stock is excluded.',
+    company_primary: 'Optional MCSI Mode_Pri month-on-month primary sales workbook (.xlsx) used to calculate MBL depot DOH cover and forward seasonal depletion.',
   };
-  const formats = {config: ['XLSX', '#1E7A4C'], secondary: ['XLSB', '#1E7A4C'], hierarchy: ['XLSX', '#1E7A4C'], shelflife: ['CSV', '#3D5A99']};
+  const formats = {config: ['XLSX', '#1E7A4C'], secondary: ['XLSB', '#1E7A4C'], hierarchy: ['XLSX', '#1E7A4C'], shelflife: ['CSV', '#3D5A99'], company_stock: ['XLSX', '#2243D8'], company_primary: ['XLSX', '#2243D8']};
   const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
   let online = false, busy = false, runs = [], polling = false, reloadingReport = false, loadedRun = null, draft = null, checkingSlot = null, configIssue = null, trackedRun = null;
   // The ticket stamp spells the month out so 08/09 can never be read the wrong way round.
@@ -195,6 +203,7 @@
       <div class="file-issue" role="alert" hidden></div>
     </div>`;
   $('#files').html = requiredSlots.map(fileRow).join('');
+  if ($('#companyFiles')) $('#companyFiles').html = companySlots.map(fileRow).join('');
   $('#configFile').html = fileRow(slots[0]);
   // Requirement notes and the ticket's option popovers close on an outside click or Escape.
   const popovers = '.file-info[open], .ob-pop[open]';

@@ -10,7 +10,7 @@ from server.meta import decorate, run_revision
 from ui.payload_codec import pack_payload, unpack_payload
 
 UI = Path(__file__).resolve().parent
-NAMES = ("BATCH", "SERIES", "STATUS", "MEASURES", "TRANSFER", "SALESPUSH", "ACTIONPLANS", "NOTACTIONABLES")
+NAMES = ("BATCH", "SERIES", "STATUS", "MEASURES", "TRANSFER", "SALESPUSH", "ACTIONPLANS", "NOTACTIONABLES", "COMPANYFG")
 
 UI_SCRIPTS: dict[str, str] = {
     "DIAGNOSTICS": "diagnostics.js",
@@ -29,6 +29,7 @@ UI_SCRIPTS: dict[str, str] = {
     "GLOBAL_EXPORT": "global_export.js",
     "APP_CONTROLS": "app_controls.js",
     "DOH_OVERLAY": "doh_overlay.js",
+    "COMPANY_FG": "company_fg.js",
 }
 UI_SCRIPT_FILES: frozenset[str] = frozenset(UI_SCRIPTS.values())
 
@@ -161,6 +162,7 @@ def render(
             "STATUS": overview.get("STATUS", {}),
             "SERIES": overview.get("SERIES", {}),
             "MEASURES": overview.get("MEASURES", {}),
+            "COMPANYFG": overview.get("COMPANYFG", {}),
         }
         threshold = 0
     elif payload is not None:

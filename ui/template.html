@@ -940,19 +940,19 @@ tbody td.hmc:hover .hm{filter:brightness(.95)}
 .movement-notes>.note>span::before{content:"";position:absolute;left:3px;top:.6em;width:4px;height:4px;margin:0;border-radius:50%;background:var(--ink3)}
 /* Viewport-fitted reports share one flex column shell so the global-scope banner,
    wrapping toolbars, and expanded formula bars never push content past the viewport. */
-.page:has(#v-reports.on :is(#r-overview,#r-batch,#r-move,#r-status,#r-plan,#r-not-actionables,#r-salespush):not([hidden])){display:flex;flex-direction:column;height:100%;min-height:0}
+.page:has(#v-reports.on :is(#r-overview,#r-mbl-overview,#r-mbl-ageing,#r-mbl-seasonal,#r-batch,#r-move,#r-status,#r-plan,#r-not-actionables,#r-salespush):not([hidden])){display:flex;flex-direction:column;height:100%;min-height:0}
 .page:has(#v-reports.on):has(#globalScopeBanner:not([hidden])){padding-top:6px}
-#v-reports.on:has(:is(#r-overview,#r-batch,#r-move,#r-status,#r-plan,#r-not-actionables,#r-salespush):not([hidden])){flex:1;min-height:0;display:flex;flex-direction:column}
-:is(#r-batch,#r-move,#r-status,#r-plan,#r-not-actionables,#r-salespush):not([hidden]){flex:1;min-height:0;display:flex;flex-direction:column}
-:is(#rcBody,#naBody):not([hidden]){flex:1;min-height:0;display:flex;flex-direction:column}
-:is(#r-batch,#r-move,#r-status,#rcBody,#naBody,#r-salespush)>:not(.sheet){flex:none}
+#v-reports.on:has(:is(#r-overview,#r-mbl-overview,#r-mbl-ageing,#r-mbl-seasonal,#r-batch,#r-move,#r-status,#r-plan,#r-not-actionables,#r-salespush):not([hidden])){flex:1;min-height:0;display:flex;flex-direction:column}
+:is(#r-batch,#r-mbl-ageing,#r-mbl-seasonal,#r-move,#r-status,#r-plan,#r-not-actionables,#r-salespush):not([hidden]){flex:1;min-height:0;display:flex;flex-direction:column}
+:is(#rcBody,#naBody,#mblAgeBody,#mblSeasBody):not([hidden]){flex:1;min-height:0;display:flex;flex-direction:column}
+:is(#r-batch,#r-move,#r-status,#rcBody,#naBody,#mblAgeBody,#mblSeasBody,#r-salespush)>:not(.sheet){flex:none}
 :is(#r-move,#r-status)>.sheet{flex:1;min-height:0;display:flex;flex-direction:column}
 #r-move>.sheet[hidden]{display:none}
-:is(#r-batch,#rcBody,#naBody,#r-salespush)>.sheet{flex:0 1 auto;min-height:0;display:flex;flex-direction:column}
-:is(#r-batch,#r-move,#r-status,#r-plan,#r-not-actionables,#r-salespush) .fx{flex:none}
+:is(#r-batch,#rcBody,#naBody,#mblAgeBody,#mblSeasBody,#r-salespush)>.sheet{flex:1;min-height:0;display:flex;flex-direction:column}
+:is(#r-batch,#r-mbl-ageing,#r-mbl-seasonal,#r-move,#r-status,#r-plan,#r-not-actionables,#r-salespush) .fx{flex:none}
 :is(#r-move,#r-status) .tw{flex:1;height:auto;max-height:none;min-height:220px;contain:strict}
-:is(#r-batch,#r-salespush) .tw{flex:0 1 auto;max-height:none;min-height:220px}
-:is(#r-plan,#r-not-actionables) .tw{flex:0 1 auto;max-height:none;min-height:200px}
+:is(#r-batch,#r-salespush,#r-mbl-ageing) .tw{flex:1;height:auto;max-height:none;min-height:220px}
+:is(#r-plan,#r-not-actionables,#r-mbl-seasonal) .tw{flex:1;height:auto;max-height:none;min-height:180px}
 
 /* Action plans pages (rescue, rebalance, loading-watch): brand-status sheet treatment, compact header so the sheet gets the height */
 .item.subitem small{margin-left:6px;color:var(--ink3);font:500 11px var(--mono)}
@@ -1073,17 +1073,17 @@ tbody td.hmc:hover .hm{filter:brightness(.95)}
 /* overview: national stock first, then each RSL group, then Exposure, LND FC and the change
    since the previous saved month. One viewport without scrolling from 720p to 1080p: every
    vertical size follows the viewport height; tall screens give extra room to the trends. */
-main:has(#v-reports.on #r-overview:not([hidden])){min-width:0;overflow:hidden}
-.page:has(#globalScopeBanner:not([hidden])):has(#v-reports.on #r-overview:not([hidden])){padding-bottom:12px}
-.page:has(#globalScopeBanner:not([hidden])) #r-overview .ov-hero{min-height:calc(64vh - 294px);padding-top:clamp(12px,2vh,20px);padding-bottom:calc(var(--ov-overlap) + clamp(6px,1vh,14px))}
-.page:has(#globalScopeBanner:not([hidden])) #r-overview .ov-rsl{height:clamp(112px,calc(20vh - 8px),220px)}
+main:has(#v-reports.on :is(#r-overview,#r-mbl-overview):not([hidden])){min-width:0;overflow:hidden}
+.page:has(#globalScopeBanner:not([hidden])):has(#v-reports.on :is(#r-overview,#r-mbl-overview):not([hidden])){padding-bottom:12px}
+.page:has(#globalScopeBanner:not([hidden])) :is(#r-overview,#r-mbl-overview) .ov-hero{min-height:calc(64vh - 294px);padding-top:clamp(12px,2vh,20px);padding-bottom:calc(var(--ov-overlap) + clamp(6px,1vh,14px))}
+.page:has(#globalScopeBanner:not([hidden])) :is(#r-overview,#r-mbl-overview) .ov-rsl{height:clamp(112px,calc(20vh - 8px),220px)}
 #navExportAll:disabled{opacity:.5;cursor:default}
-#v-reports:has(#r-overview:not([hidden])) :is(#exportBtn,#qfGuideBtn){display:none}
+#v-reports:has(:is(#r-overview,#r-mbl-overview):not([hidden])) :is(#exportBtn,#qfGuideBtn){display:none}
 #overviewMonths{display:none}
 #v-reports:has(#r-overview:not([hidden])) #overviewMonths:not(:empty){display:inline-flex}
-#r-overview{--ov-overlap:clamp(34px,5vh,50px);--ov-line:#1b2a4a;--ov-grid:#eef0f4;--ov-exp:#f1d49c;--ov-tick:#a3a8b4;--ov-lift:0 12px 28px -14px rgba(15,28,56,.32),0 1px 2px rgba(16,24,40,.05)}
-[data-theme=dark] #r-overview{--ov-line:#9db0dc;--ov-grid:#22252b;--ov-exp:#7d6026;--ov-tick:#5d6372;--ov-lift:0 12px 28px -16px rgba(0,0,0,.7)}
-#r-overview:not([hidden]){flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+#r-overview,#r-mbl-overview{--ov-overlap:clamp(30px,4.2vh,44px);--ov-line:#1b2a4a;--ov-grid:#eef0f4;--ov-exp:#f1d49c;--ov-tick:#a3a8b4;--ov-lift:0 12px 28px -14px rgba(15,28,56,.32),0 1px 2px rgba(16,24,40,.05)}
+[data-theme=dark] #r-overview,[data-theme=dark] #r-mbl-overview{--ov-line:#9db0dc;--ov-grid:#22252b;--ov-exp:#7d6026;--ov-tick:#5d6372;--ov-lift:0 12px 28px -16px rgba(0,0,0,.7)}
+#r-overview:not([hidden]),#r-mbl-overview:not([hidden]){flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}
 .ov-empty{margin:auto;color:var(--ink3)}
 .ov-prep{margin:auto;max-width:460px;padding:24px 28px;border:1px solid var(--line);border-radius:12px;background:var(--surface);text-align:center;box-shadow:0 1px 2px rgba(16,24,40,.04)}
 .ov-prep h2{font-size:16px;font-weight:600;color:var(--ink);margin:0 0 8px}
@@ -1227,6 +1227,108 @@ main:has(#v-reports.on #r-overview:not([hidden])){min-width:0;overflow:hidden}
 @media(max-height:800px){.ov-pl-fd{line-height:1.3}.ov-pl-foot{line-height:1.25}}
 @media(max-height:700px){:is(.ov-cards,.ov-rc) .ov-chip{height:18px}.ov-ch{flex-direction:row;align-items:center}}
 @media(max-height:640px){.ov-m{padding:2px 0}.ov-ms{padding-top:8px}.ov-card-h{margin-bottom:4px}.ov-cards .ov-chip{height:16px}.ov-pl-fd{margin-bottom:4px}}
+/* MBL Company Depot FG extensions (reuses .ov-*, .sheet, .fx, .strip, .tools) */
+.mbl-qbtn{display:inline-grid;place-items:center;flex:none;width:18px;height:18px;border-radius:50%;border:1px solid var(--line2);background:var(--surface);color:var(--ink3);font:600 11px/1 var(--mono);padding:0;transition:all .12s}
+.mbl-qbtn:hover{border-color:var(--accent);color:var(--accent);background:var(--accent-soft)}
+.ov-hero .mbl-qbtn{border-color:rgba(255,255,255,.32);background:rgba(255,255,255,.12);color:#fff}
+.ov-hero .mbl-qbtn:hover{background:#fff;color:#0f1c38}
+.mbl-k-row{display:flex;align-items:center;gap:8px}
+.mbl-v-stack{display:flex;flex-direction:column;cursor:pointer;padding:2px 8px;margin:-2px -8px;border-radius:10px;transition:background .12s}
+.mbl-v-stack:hover{background:rgba(255,255,255,.1)}
+.mbl-hero-kl{font:500 12.5px/1.2 var(--mono);color:#93c5fd;margin-top:4px;white-space:nowrap}
+.mbl-hero .ov-chip.warn{background:rgba(245,158,11,.24);color:#fde68a}
+.mbl-dep-ms .ov-m{grid-template-columns:52px 66px 56px 68px 46px;font-family:var(--mono);font-size:11.5px}
+.mbl-dep-ms .ov-m.h{font-family:var(--font);font-size:10.5px}
+.mbl-dep-row{cursor:pointer;border-radius:5px;padding-inline:4px;margin-inline:-4px;transition:background .12s}
+.mbl-dep-row:hover{background:rgba(255,255,255,.12)}
+.mbl-hero .ov-hero-r{display:flex;flex-direction:column;min-width:0;min-height:0}
+.mbl-hero-rh{display:flex;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:nowrap}
+.mbl-hero-rh b{font-size:12.5px;font-weight:600;color:rgba(255,255,255,.94);white-space:nowrap}
+.mbl-hero-sub{margin-left:auto;font:500 11px var(--mono);color:#fde68a;white-space:nowrap}
+.mbl-dark-seg{background:rgba(255,255,255,.1);border-color:rgba(255,255,255,.18);box-shadow:none;flex:none}
+.mbl-dark-seg button{height:21px;padding:0 9px;font-size:11px;color:rgba(255,255,255,.82);white-space:nowrap}
+.mbl-dark-seg button[aria-pressed=true]{background:rgba(255,255,255,.95);color:#0f1c38;box-shadow:none}
+#r-mbl-overview svg,.mbl-vg-svg,.mbl-seas-svg{stroke:none;stroke-width:0}
+#r-mbl-overview .mbl-hero .ov-plot{min-height:142px}
+#r-mbl-ageing .tools{flex-wrap:wrap;row-gap:6px;column-gap:8px;height:auto}
+#r-mbl-ageing .value-filters{flex-wrap:wrap;gap:6px}
+.mbl-bar-hit{cursor:pointer}.mbl-bar-hit:hover rect{opacity:.86}
+.mbl-fsne-deck{height:clamp(118px,17.5vh,152px)!important}
+.mbl-fsne-card{padding:10px 14px 10px!important;cursor:pointer;transition:transform .12s,border-color .12s}
+.mbl-fsne-card:hover{transform:translateY(-1px);border-color:var(--accent)}
+.mbl-fsne-card .ov-rc-h{gap:6px}.mbl-fsne-card .ov-chip{margin-left:auto}
+.mbl-big-val{font:600 clamp(20px,2.9vh,26px)/1.05 var(--font);letter-spacing:-.025em;color:var(--ink);margin-top:6px;white-space:nowrap}
+.mbl-big-val span{font:500 11.5px var(--mono);color:var(--ink3);margin-left:4px}
+.mbl-sub-kl{font:600 12px/1.2 var(--mono);color:var(--accent);margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mbl-sub-kl small{font:450 10.5px var(--font);color:var(--ink3)}
+.mbl-mini-bar{margin-top:auto;height:5px;border-radius:999px;background:var(--sunken);overflow:hidden}
+.mbl-mini-bar i{display:block;height:100%;border-radius:999px}
+.mbl-ov-cards{grid-template-columns:minmax(0,1.42fr) minmax(0,1.34fr) minmax(0,1.02fr)!important}
+.mbl-bd-r{grid-template-columns:92px minmax(64px,1fr) 52px 46px 46px!important;cursor:pointer;margin:0 -6px;padding:0 6px;border-radius:5px}
+.mbl-bd-r:not(.h):hover{background:#f3f6fb}
+.mbl-bd-track{background:#eef0f5!important}.mbl-bd-track .mbl-act{position:absolute;left:0;top:0;bottom:0;border-radius:999px;background:#93c5fd}.mbl-bd-track .mbl-act.hi{background:#efb0b8}.mbl-bd-track .mbl-urg{position:absolute;left:0;top:0;bottom:0;border-radius:999px;background:#b01f2c}
+.mbl-bd-sn{text-align:right;font:500 11px var(--mono);color:var(--warn)}
+.mbl-bd-doh{text-align:right;font:650 11.5px var(--mono)}
+.mbl-doh-r{grid-template-columns:108px 54px minmax(60px,1fr) 36px 36px!important;cursor:pointer;margin:0 -6px;padding:0 6px;border-radius:5px}
+.mbl-doh-r:not(.h):hover{background:#f3f6fb}
+.mbl-trends{grid-template-rows:minmax(0,.9fr) minmax(0,1.1fr)!important}
+.mbl-audit-card,.mbl-seas-card{padding:10px 14px!important}
+.mbl-seas-card{cursor:pointer;transition:border-color .12s}.mbl-seas-card:hover{border-color:var(--accent)}
+.mbl-myth-wrap{display:flex;flex-direction:column;gap:8px;margin:auto 0}
+.mbl-myth-h{display:flex;justify-content:space-between;font-size:11px;font-weight:600;margin-bottom:3px}
+.mbl-myth-bar{display:flex;height:12px;border-radius:5px;overflow:hidden;border:1px solid var(--line)}
+.mbl-myth-bar i{display:block;height:100%}
+.mbl-seas-mini{display:flex;flex-direction:column;gap:5px;margin:auto 0}
+.mbl-seas-mini-r{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:4px 6px;border-radius:6px;background:var(--canvas);font-size:11.5px}
+.mbl-seas-mini-r b{font-family:var(--mono);font-size:11px}
+#r-mbl-overview .classification-note{flex:none;margin:8px 18px 0;padding:5px 10px;color:#765b2d;background:#faf7ef;border:1px solid #e7dfcc;border-radius:6px;font-size:11px;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.stat.mbl-stat{flex-direction:column;align-items:stretch;gap:3px;padding:9px 14px}
+.stat.mbl-stat .v{font:600 21px/1.05 var(--font);letter-spacing:-.02em}
+.stat.mbl-stat .v i{font:500 11px var(--mono);color:var(--ink3);margin-left:4px}
+.mbl-stat-h{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.mbl-stat-h small{max-width:none;font-weight:500}
+.mbl-stat-kl{color:var(--accent)!important;font-family:var(--mono);font-weight:500}.mbl-stat-kl span{color:var(--ink3);font-family:var(--font);font-weight:400}
+.mbl-tag{display:inline-flex;align-items:center;padding:1px 6px;border-radius:5px;font:600 10.5px/1.4 var(--font);white-space:nowrap}
+.mbl-tag.is-info{background:var(--accent-soft);color:var(--accent)}.mbl-tag.is-slate{background:var(--sunken);color:var(--ink2)}
+.mbl-elbar{display:inline-block;width:44px;height:7px;background:var(--sunken);border-radius:999px;overflow:hidden;vertical-align:middle;margin-right:6px}.mbl-elbar i{display:block;height:100%;border-radius:999px}
+.mbl-seas-cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-bottom:12px}
+.mbl-seas-pick{display:flex;flex-direction:column;text-align:left;padding:11px 14px;border:1px solid var(--line);border-radius:12px;background:var(--surface);box-shadow:var(--shadow);transition:border-color .12s}
+.mbl-seas-pick:hover,.mbl-seas-pick.on{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-soft)}
+.mbl-seas-pick-h{display:flex;align-items:center;justify-content:space-between;width:100%;font-size:13px}
+.mbl-seas-viz{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);gap:12px;margin-bottom:12px}
+.mbl-seas-left,.mbl-seas-right{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:12px 14px;box-shadow:var(--shadow)}
+.mbl-seas-svg{width:100%;height:190px;display:block}
+.mbl-cmp-list{display:flex;flex-direction:column;gap:9px;margin-top:6px}
+.mbl-cmp-row{display:grid;grid-template-columns:1fr auto;gap:4px 8px;font-size:12px;color:var(--ink2)}
+.mbl-cmp-row.is-rec{color:var(--ink);font-weight:600}
+.mbl-cmp-row b{font-family:var(--mono);font-size:12.5px}
+.mbl-cmp-bar{grid-column:1/-1;height:8px;border-radius:999px;background:var(--sunken);overflow:hidden}
+.mbl-cmp-bar i{display:block;height:100%;border-radius:999px}
+.mbl-data-ask{margin-top:12px;padding:8px 10px;border-radius:8px;background:#faf7ef;border:1px solid #e7dfcc;color:#765b2d;font-size:11.5px;line-height:1.45}
+.mbl-upload-opt{margin-top:10px;padding-top:10px;border-top:1px dashed var(--line)}
+.mbl-upload-opt summary{cursor:pointer;font:600 12.5px var(--font);color:var(--accent);padding:4px 2px;user-select:none}
+.mbl-upload-opt .file{margin-top:8px}
+#mblHelpDialog{margin:auto;width:min(640px,92vw);padding:0;border:1px solid var(--line2);border-radius:14px;background:var(--surface);color:var(--ink);box-shadow:0 24px 60px -16px rgba(15,23,42,.45);overflow:hidden}
+#mblHelpDialog::backdrop{background:rgba(15,23,42,.38);backdrop-filter:blur(2px)}
+.mbl-help-head{padding:12px 16px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;background:var(--canvas)}
+.mbl-help-head h2{font:600 14.5px var(--font);margin:0}
+.mbl-help-body{padding:16px;display:flex;flex-direction:column;gap:12px}
+.mbl-vg-box{border:1px solid var(--line);border-radius:10px;padding:12px 14px;background:var(--canvas)}
+.mbl-vg-k{font:600 10.5px/1 var(--mono);text-transform:uppercase;letter-spacing:.06em;color:var(--ink3);margin-bottom:8px}
+.mbl-vg-flow{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.mbl-vg-op{font:700 14px var(--mono);color:var(--ink3)}
+.mbl-vg-node{padding:6px 10px;border-radius:7px;border:1px solid var(--line2);background:var(--surface);font:600 12px var(--mono);color:var(--ink);text-align:center}
+.mbl-vg-node small{display:block;font:500 10px var(--font);color:var(--ink3);margin-top:2px}
+.mbl-vg-node.is-ok{border-color:#bbf7d0;background:#ecfdf5;color:#15803d}
+.mbl-vg-node.is-info{border-color:#bae6fd;background:#f0f9ff;color:#1d4ed8}
+.mbl-vg-node.is-warn{border-color:#fde68a;background:#fffbeb;color:#b4690e}
+.mbl-vg-node.is-bad{border-color:#fecdd3;background:#fff1f2;color:#be123c}
+.mbl-vg-node.is-dark{border-color:#121528;background:#0f1c38;color:#fff}.mbl-vg-node.is-dark small{color:#93c5fd}
+.mbl-vg-node.is-out{border-style:dashed;color:var(--ink3);text-decoration:line-through}
+.mbl-vg-swatches{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.mbl-vg-sw{padding:8px;border-radius:7px;background:var(--surface);border:1px solid var(--line);display:flex;flex-direction:column;gap:3px}
+.mbl-vg-sw i{height:6px;border-radius:3px;display:block}.mbl-vg-sw b{font-size:11.5px}.mbl-vg-sw span{font:500 10px var(--mono);color:var(--ink3)}
+.mbl-vg-svg{width:100%;height:auto;display:block}
 .overview-nav{display:none}
 @media(max-width:700px){
   .app:has(#v-reports.on #r-overview:not([hidden])){height:100dvh;display:flex;flex-direction:column}
@@ -1872,7 +1974,7 @@ button.doh-value:focus-visible{outline:2px solid var(--accent);outline-offset:3p
 </dialog>
 <div class="app" id="app">
 <aside>
-  <select class="overview-nav" aria-label="Navigate reports"><option value="overview">Overview</option><option value="batch">total-batch-wise</option><option value="move">total-stock-movement</option><option value="town">town-status</option><option value="status">brand-status</option><option value="transfer">transfer-candidates</option><option value="salespush">sales-push</option><option value="evolution">inventory-evolution</option><option value="not-actionables">not-actionables</option><option value="rescue">rescue · 3M–6M</option><option value="rebalance">rebalance · 6M–10M</option><option value="loading-watch">loading-watch · &gt;10M</option><option value="onboarding">Monthly upload</option><option value="storage">Settings</option></select>
+  <select class="overview-nav" aria-label="Navigate reports"><option value="overview">Overview</option><option value="batch">total-batch-wise</option><option value="move">total-stock-movement</option><option value="town">town-status</option><option value="status">brand-status</option><option value="transfer">transfer-candidates</option><option value="salespush">sales-push</option><option value="evolution">inventory-evolution</option><option value="not-actionables">not-actionables</option><option value="rescue">rescue · 3M–6M</option><option value="rebalance">rebalance · 6M–10M</option><option value="loading-watch">loading-watch · &gt;10M</option><option value="mbl-overview">MBL Overview</option><option value="mbl-ageing">mbl-ageing-doh</option><option value="mbl-seasonal">mbl-seasonal-doh</option><option value="onboarding">Monthly upload</option><option value="storage">Settings</option></select>
   <div class="brand">
     <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
       <defs><linearGradient id="fsneLogoBg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#1b2342"/><stop offset="100%" stop-color="#0f1324"/></linearGradient></defs>
@@ -1904,6 +2006,11 @@ button.doh-value:focus-visible{outline:2px solid var(--accent);outline-offset:3p
   <button class="item subitem" data-view="reports" data-r="rescue">rescue<small>3M–6M</small></button>
   <button class="item subitem" data-view="reports" data-r="rebalance">rebalance<small>6M–10M</small></button>
   <button class="item subitem" data-view="reports" data-r="loading-watch">loading-watch<small>&gt;10M</small></button>
+  <button class="item" data-view="reports" data-group="mbl" title="Company (MBL FG)">
+    <svg viewBox="0 0 24 24"><path d="M3 20h18M5 20V8l7-4 7 4v12M9 12h2m2 0h2M9 16h2m2 0h2"/></svg><span>Company (MBL FG)</span></button>
+  <button class="item subitem" data-view="reports" data-r="mbl-overview">MBL Overview</button>
+  <button class="item subitem" data-view="reports" data-r="mbl-ageing">mbl-ageing-doh</button>
+  <button class="item subitem" data-view="reports" data-r="mbl-seasonal">mbl-seasonal-doh</button>
   <div class="grow"></div>
   <div class="foot">
     <button class="item" id="navExportAll" type="button" data-global-export title="Download the reports workbook (.xlsx)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5M8 13h8M8 17h8M12 13v4"/></svg><span>Export all (.xlsx)</span></button>
@@ -1939,6 +2046,10 @@ button.doh-value:focus-visible{outline:2px solid var(--accent);outline-offset:3p
     <div class="panel source-panel">
       <div class="panel-h ob-files-h"><div><h2>Source files</h2><p>Three exports for the FSNE run.</p></div><div class="ob-meter"><span class="ob-segs" aria-hidden="true"><i></i><i></i><i></i></span><p id="fileProg" role="status"></p></div></div>
       <div id="files"></div>
+      <details class="mbl-upload-opt">
+        <summary>Company depot FG (optional · MBL ZFSNE &amp; Mode_Pri)</summary>
+        <div id="companyFiles"></div>
+      </details>
       <div class="ob-files-foot"><span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4m-4 4 4-4 4 4M5 14v5h14v-5"/></svg>Drop a file onto its row to add it.</span><span class="ob-draft">Draft saved automatically ·<button id="discardDraft" type="button" hidden>Discard draft</button></span></div>
     </div>
     <div class="panel ob-ticket">
@@ -2181,6 +2292,53 @@ button.doh-value:focus-visible{outline:2px solid var(--accent);outline-offset:3p
     </div>
   </header>
   <div id="r-overview" hidden></div>
+  <div id="r-mbl-overview" hidden></div>
+  <div id="r-mbl-ageing" hidden>
+    <div id="mblAgeEmpty" hidden></div>
+    <div id="mblAgeBody">
+      <div class="strip" id="mblAgeStrip"></div>
+      <div class="tools">
+        <button type="button" class="btn sm" id="mblBackOverview" hidden>← MBL Overview</button>
+        <div id="mblAgeFilters" aria-label="MBL report filters"></div>
+        <i class="vr" aria-hidden="true"></i>
+        <div class="seg" id="mblAgePreset" role="group" aria-label="MBL quick scope">
+          <button type="button" data-preset="all" aria-pressed="true">All active</button>
+          <button type="button" data-preset="slow_non" aria-pressed="false">Slow + Non</button>
+          <button type="button" data-preset="doh60" aria-pressed="false">DOH &gt; 60d</button>
+          <button type="button" data-preset="cliff" aria-pressed="false">90d Cliff</button>
+          <button type="button" data-preset="undated" aria-pressed="false">Undated GIT</button>
+        </div>
+        <button type="button" class="mbl-qbtn" data-mbl-help="sheet" aria-label="Quick filter &amp; sheet visual guide" title="Visual reading guide">?</button>
+        <span class="sp"></span>
+        <span class="meta" id="mblAgeCount"></span>
+        <span class="pager"><button class="btn sm" id="mblAgePrev" aria-label="Previous page">←</button><button class="btn sm" id="mblAgeNext" aria-label="Next page">→</button></span>
+      </div>
+      <div data-sheet="mblAgeT"></div>
+      <p class="lede" style="margin-top:8px;font-size:12px">Active MBL depot FG scope strictly excludes Blocked stock. Press <kbd>/</kbd> to Quick Filter by Depot, Brand, SKU, F-S-N-E, Age, DOH, or Bucket.</p>
+    </div>
+  </div>
+  <div id="r-mbl-seasonal" hidden>
+    <div id="mblSeasEmpty" hidden></div>
+    <div id="mblSeasBody">
+      <div class="mbl-seas-cards" id="mblSeasCards"></div>
+      <div class="mbl-seas-viz" id="mblSeasViz"></div>
+      <div class="tools">
+        <div id="mblSeasFilters" aria-label="Seasonal batch filters"></div>
+        <button type="button" class="mbl-qbtn" data-mbl-help="sheet" aria-label="Quick filter visual guide" title="Visual reading guide">?</button>
+        <span class="sp"></span>
+        <span class="meta" id="mblSeasCount"></span>
+        <span class="pager"><button class="btn sm" id="mblSeasPrev" aria-label="Previous page">←</button><button class="btn sm" id="mblSeasNext" aria-label="Next page">→</button></span>
+      </div>
+      <div data-sheet="mblSeasT"></div>
+    </div>
+  </div>
+  <dialog id="mblHelpDialog" aria-labelledby="mblHelpTitle">
+    <header class="mbl-help-head">
+      <h2 id="mblHelpTitle">Visual guide</h2>
+      <button type="button" class="btn sm ghost" id="mblHelpClose" aria-label="Close guide">✕</button>
+    </header>
+    <div class="mbl-help-body" id="mblHelpBody"></div>
+  </dialog>
   <div id="r-batch">
     <div class="strip">
       <div class="stat"><small>Closing stock</small><div class="v">1,551.3<i>KL</i></div><div class="d">৳123.46 cr</div></div>
@@ -2402,6 +2560,7 @@ const TRANSFER = /*TRANSFER*/{};
 const SALESPUSH = /*SALESPUSH*/{};
 const ACTIONPLANS = /*ACTIONPLANS*/{};
 const NOTACTIONABLES = /*NOTACTIONABLES*/{};
+const COMPANYFG = /*COMPANYFG*/{};
 const RUN_ID = /*RUN_ID*/null;
 const RUN_REVISION = /*RUN_REVISION*/null;
 const GLOBAL_FILTERS = /*GLOBAL_FILTERS*/{};
@@ -2450,10 +2609,10 @@ function syncUnitControls(){
 syncUnitControls();
 let tt;const toast=m=>{const t=$('#toast');t.textContent=m;t.classList.add('on');clearTimeout(tt);tt=setTimeout(()=>t.classList.remove('on'),2200)};
 window.toast=toast;
-const uiCtx=window.__FSNE_UI__={$,$$,esc,f,toast,HAS_REPORT,SAMPLES,RUN_ID,GLOBAL_FILTERS,STATUS,SERIES};
+const uiCtx=window.__FSNE_UI__={$,$$,esc,f,toast,HAS_REPORT,SAMPLES,RUN_ID,GLOBAL_FILTERS,STATUS,SERIES,COMPANYFG,bdtScale:()=>bdtScale};
 const rcApi=path=>location.origin+location.pathname.replace(/\/index\.html$/,'').replace(/\/?$/,'/')+'api/'+path;
 const _slicePromises=new Map();
-const _loadedSlices=new Set(WIRE_SLICES?[]:['status','series','batch','transfer','salespush','actionplans','notactionables']);
+const _loadedSlices=new Set(WIRE_SLICES?[]:['status','series','batch','transfer','salespush','actionplans','notactionables','companyfg']);
 const _onSliceLoaded=[];
 function ensureSlice(name){
   if(!WIRE_SLICES||_loadedSlices.has(name))return Promise.resolve();
@@ -2480,6 +2639,7 @@ function ensureSlice(name){
     else if(name==='salespush')Object.assign(SALESPUSH,data);
     else if(name==='actionplans')Object.assign(ACTIONPLANS,data);
     else if(name==='notactionables')Object.assign(NOTACTIONABLES,data);
+    else if(name==='companyfg'){delete COMPANYFG._overview_only;Object.assign(COMPANYFG,data)}
     _loadedSlices.add(name);
     for(const fn of _onSliceLoaded)fn(name);
   }).catch(err=>{
@@ -2502,6 +2662,9 @@ const REPORT_SLICES={
   'loading-watch':['actionplans','series'],
   'not-actionables':['notactionables'],
   evolution:['series'],
+  'mbl-overview':['companyfg'],
+  'mbl-ageing':['companyfg'],
+  'mbl-seasonal':['companyfg'],
 };
 function ensureReportData(k){
   const needed=REPORT_SLICES[k]||[];
@@ -2511,7 +2674,7 @@ function ensureReportData(k){
 let repLoadSeq=0;
 function prefetchSlices(){
   if(!WIRE_SLICES||!HAS_REPORT||STATUS._pending_upgrade)return;
-  const order=['status','series','actionplans','batch','transfer','salespush','notactionables'];
+  const order=['status','series','actionplans','batch','transfer','salespush','notactionables','companyfg'];
   let idx=0;
   const step=()=>{
     if(idx>=order.length)return;
@@ -2562,8 +2725,8 @@ function ensureRep(k){
   else if(k==='salespush'){ensureQuick('#spT');if(repDirty.salespush){repDirty.salespush=false;drawSP()}}
   else if(k==='move'){initMovementDefaults();ensureQuick('#mT');if(repDirty.move){repDirty.move=false;buildData();drawNote();drawScale();drawRsl();drawM()}}
 }
-function renderRep(k){const isStatus=k==='status'||k==='town',ap=ACTION_PLANS.includes(k);if(k==='batch'||k==='transfer'||k==='salespush'||k==='move')ensureRep(k);if(isStatus){ensureQuick('#sT');repDirty.status=false;setStatusView(k)}if(ap){ensureQuick('#rT');rcSelect(k);drawRescue()}if(k==='overview')drawOverview();if(k==='not-actionables'){ensureQuick('#naT');drawNotActionables()}if(k==='evolution')openEvolution();FSNEQuick.refreshVisible()}
-function showRep(k){$('#unitLabel').textContent=k==='transfer'?'Exposure':'Display';$('#reportUnit').setAttribute('aria-label',k==='transfer'?'Source exposure unit':'Report unit');const isStatus=k==='status'||k==='town',historical=isStatus||k==='overview'||k==='move'||k==='evolution'||k==='not-actionables';$('#repName').textContent={overview:'Overview',move:'total-stock-movement',batch:'total-batch-wise',town:'town-status',status:'brand-status',transfer:'transfer-candidates',salespush:'sales-push',evolution:'inventory-evolution','not-actionables':'not-actionables',rescue:'rescue',rebalance:'rebalance','loading-watch':'loading-watch'}[k];const ap=ACTION_PLANS.includes(k);['overview','batch','move','status','transfer','salespush','plan','evolution','not-actionables'].forEach(n=>$('#r-'+n).hidden=n!==(isStatus?'status':ap?'plan':k));$$('.movement-notes[open]').forEach(d=>d.open=false);$('#unitTools').hidden=k==='salespush';$('#repGroup').textContent=ap?'Action plans':'Reports';$('#repRange').hidden=!ap;if(ap)$('#repRange').textContent=$(`.item[data-r="${k}"] small`).textContent;$('#repRun').textContent=k==='evolution'?evoOpening()+' opening · '+STATUS.labels.at(-1)+' snapshot':historical?STATUS.labels.at(-1)+' snapshot':(SERIES.doh?.date?new Date(SERIES.doh.date+'T00:00:00Z').toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric',timeZone:'UTC'})+' · recalculated':'');$('#repDate').hidden=true;$('#repSep').hidden=false;const pending=ensureReportData(k);if(pending){const seq=++repLoadSeq;pending.then(()=>{if(seq!==repLoadSeq||curRep!==k)return;renderRep(k)}).catch(e=>{if(seq===repLoadSeq)toast(e.message||'Could not load report data')});return}++repLoadSeq;renderRep(k)}
+function renderRep(k){const isStatus=k==='status'||k==='town',ap=ACTION_PLANS.includes(k),mbl=MBL_REPS.includes(k);if(k==='batch'||k==='transfer'||k==='salespush'||k==='move')ensureRep(k);if(isStatus){ensureQuick('#sT');repDirty.status=false;setStatusView(k)}if(ap){ensureQuick('#rT');rcSelect(k);drawRescue()}if(k==='overview')drawOverview();if(k==='not-actionables'){ensureQuick('#naT');drawNotActionables()}if(k==='evolution')openEvolution();if(mbl)window.FSNECompanyFG?.render(k);FSNEQuick.refreshVisible()}
+function showRep(k){$('#unitLabel').textContent=k==='transfer'?'Exposure':'Display';$('#reportUnit').setAttribute('aria-label',k==='transfer'?'Source exposure unit':'Report unit');const isStatus=k==='status'||k==='town',mbl=MBL_REPS.includes(k),historical=isStatus||k==='overview'||k==='move'||k==='evolution'||k==='not-actionables';$('#repName').textContent={overview:'Overview',move:'total-stock-movement',batch:'total-batch-wise',town:'town-status',status:'brand-status',transfer:'transfer-candidates',salespush:'sales-push',evolution:'inventory-evolution','not-actionables':'not-actionables',rescue:'rescue',rebalance:'rebalance','loading-watch':'loading-watch','mbl-overview':'MBL Overview','mbl-ageing':'mbl-ageing-doh','mbl-seasonal':'mbl-seasonal-doh'}[k];const ap=ACTION_PLANS.includes(k);['overview','mbl-overview','mbl-ageing','mbl-seasonal','batch','move','status','transfer','salespush','plan','evolution','not-actionables'].forEach(n=>$('#r-'+n).hidden=n!==(isStatus?'status':ap?'plan':k));$$('.movement-notes[open]').forEach(d=>d.open=false);$('#unitTools').hidden=k==='salespush';$('#repGroup').textContent=ap?'Action plans':mbl?'Company (MBL FG)':'Reports';$('#repRange').hidden=!ap;if(ap)$('#repRange').textContent=$(`.item[data-r="${k}"] small`).textContent;$('#repRun').textContent=mbl?(COMPANYFG.as_of?COMPANYFG.as_of+' ZFSNE · 0 Blocked':'No MBL ZFSNE'):k==='evolution'?evoOpening()+' opening · '+STATUS.labels.at(-1)+' snapshot':historical?STATUS.labels.at(-1)+' snapshot':(SERIES.doh?.date?new Date(SERIES.doh.date+'T00:00:00Z').toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric',timeZone:'UTC'})+' · recalculated':'');$('#repDate').hidden=true;$('#repSep').hidden=false;const pending=ensureReportData(k);if(pending){const seq=++repLoadSeq;pending.then(()=>{if(seq!==repLoadSeq||curRep!==k)return;renderRep(k)}).catch(e=>{if(seq===repLoadSeq)toast(e.message||'Could not load report data')});return}++repLoadSeq;renderRep(k)}
 let curRep='batch',lastRep='batch';
 /* inventory-evolution: scripts and chart styles load on first visit */
 let evoLoad=null;
@@ -2585,12 +2748,13 @@ function openEvolution(scope,onDrillChange){
   }).catch(e=>{if(scope)$('#evoDialogScope').textContent='Could not load evolution: '+e.message;else toast(e.message)});
 }
 const ACTION_PLANS=['rescue','rebalance','loading-watch'];
+const MBL_REPS=['mbl-overview','mbl-ageing','mbl-seasonal'];
 $$('.item[data-view]').forEach(b=>b.onclick=()=>{
   if(b.dataset.view==='reports'&&!HAS_REPORT)return;
   if(b.dataset.view==='reports'){
-    // Each group header reopens its own last child; Reports never lands on an action plan.
-    curRep=b.dataset.r||(b.dataset.group==='ap'?(ACTION_PLANS.includes(curRep)?curRep:ACTION_PLANS[0]):ACTION_PLANS.includes(curRep)?lastRep:curRep);
-    if(!ACTION_PLANS.includes(curRep))lastRep=curRep;
+    // Each group header reopens its own last child; Reports never lands on an action plan or MBL page.
+    curRep=b.dataset.r||(b.dataset.group==='ap'?(ACTION_PLANS.includes(curRep)?curRep:ACTION_PLANS[0]):b.dataset.group==='mbl'?(MBL_REPS.includes(curRep)?curRep:MBL_REPS[0]):(ACTION_PLANS.includes(curRep)||MBL_REPS.includes(curRep))?lastRep:curRep);
+    if(!ACTION_PLANS.includes(curRep)&&!MBL_REPS.includes(curRep))lastRep=curRep;
   }
   const cur=x=>x.dataset.view==='reports'?(b.dataset.view==='reports'&&(b.dataset.r?x===b:x.dataset.r===curRep)):x===b;
   $$('.item[data-view]').forEach(x=>{x.toggleAttribute('aria-current',cur(x)&&!(x.dataset.view==='reports'&&!x.dataset.r))}); $$('.item[aria-current]').forEach(x=>x.setAttribute('aria-current','page'));
@@ -2666,10 +2830,11 @@ function table({t,cols,rows,sort,onSort,foot,emptyMsg,onSelect,groups}){
   T.dispatchEvent(new CustomEvent('sheet:render'));
 }
 const cmp=(k,d)=>(a,b)=>{const x=a[k],y=b[k];if(x==null&&y==null)return 0;if(x==null)return 1;if(y==null)return -1;return (typeof x==='string'?x.localeCompare(y):x-y)*d};
+if(typeof uiCtx!=='undefined')Object.assign(uiCtx,{table,SHEETS,cmp,deferQuick,ensureQuick});
 
 let pendingReportLoad,pendingReportReady=false;
 function openPendingReport(){
-  ['overview','batch','move','status','transfer','salespush','plan','evolution','not-actionables'].forEach(n=>$('#r-'+n).hidden=n!=='overview');
+  ['overview','mbl-overview','mbl-ageing','mbl-seasonal','batch','move','status','transfer','salespush','plan','evolution','not-actionables'].forEach(n=>$('#r-'+n).hidden=n!=='overview');
   const ap=ACTION_PLANS.includes(curRep);
   $('#repGroup').textContent=ap?'Action plans':'Reports';
   $('#repName').textContent=RUN_ID?`${RUN_ID} · Preparing report`:'Sample report';
@@ -4756,6 +4921,7 @@ function applyReportUnit(unit,keepWaterfall){
     }
   }
   if(curRep==='overview')drawOverview();
+  if(typeof MBL_REPS!=='undefined'&&MBL_REPS.includes(curRep))window.FSNECompanyFG?.render(curRep);
   if((curRep==='evolution'||$('#evoDialog')?.open)&&window.FSNE?.evolution)window.FSNE.evolution.setUnit(reportUnit,bdtScale);
   if(keepWaterfall&&sel){if(typeof ensureRep==='function')ensureRep('move');moveNodes.has(sel.id)?drawDetail():($('#mv').hidden=true,sel=null)}
 }
@@ -5362,6 +5528,7 @@ _onSliceLoaded.push(name=>{
   else if(name==='salespush'){spBuilt=false;repDirty.salespush=true}
   else if(name==='actionplans'){rcCur=null;_rcTreeCache=null}
   else if(name==='notactionables'){naMonths=NOTACTIONABLES.months||[];naMonth=naMonths.length-1;_naRowsCache.clear();_naTreeCache=null}
+  else if(name==='companyfg'){window.FSNECompanyFG?.onDataLoaded?.()}
 });
 syncReportUnitLabels();
 $('#exportBtn').onclick=async()=>{
@@ -5369,7 +5536,7 @@ $('#exportBtn').onclick=async()=>{
     const pending=ensureReportData(curRep);
     if(pending)await pending;
   }catch(e){toast(e.message||'Could not load report data');return}
-  curRep==='evolution'?toast(window.FSNE&&window.FSNE.evolution&&window.FSNE.evolution.exportCsv()?'Exported flows':'Nothing to export'):curRep==='transfer'?exportTransfer():curRep==='salespush'?exportSP():curRep==='not-actionables'?exportNotActionables():curRep==='move'?exportMovement():ACTION_PLANS.includes(curRep)?exportRescue():toast('Export is not connected yet');
+  MBL_REPS.includes(curRep)?window.FSNECompanyFG?.exportCsv(curRep):curRep==='evolution'?toast(window.FSNE&&window.FSNE.evolution&&window.FSNE.evolution.exportCsv()?'Exported flows':'Nothing to export'):curRep==='transfer'?exportTransfer():curRep==='salespush'?exportSP():curRep==='not-actionables'?exportNotActionables():curRep==='move'?exportMovement():ACTION_PLANS.includes(curRep)?exportRescue():toast('Export is not connected yet');
 };
 if(WIRE_SLICES){
   sessionStorage.removeItem('fsne.pending-reloads');
@@ -5401,6 +5568,7 @@ if(WIRE_SLICES){
 <!--SCRIPT:GLOBAL_EXPORT-->
 <!--SCRIPT:APP_CONTROLS-->
 <!--SCRIPT:DOH_OVERLAY-->
+<!--SCRIPT:COMPANY_FG-->
 <script>
 (() => {
   // Dismiss the loading overlay as soon as the app DOM has laid out — never wait for external fonts.

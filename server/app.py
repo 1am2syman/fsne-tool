@@ -75,7 +75,7 @@ from .meta import (
     POLICY_VERSION,
     run_revision,
 )
-from .runs import ROOT, SLOTS, RunError, Store
+from .runs import OPTIONAL_SLOTS, ROOT, SLOTS, RunError, Store
 from .updater import AppControl, UpdateError
 
 FALLBACK_HTML = ROOT / "ui" / "index.html"
@@ -161,7 +161,11 @@ def upgrade_report(data: dict, history_dir: Path, report_path: Path, input_dir: 
         or any('material' not in row for row in status.get('facets', []))
     ))
     other_upgrade = data.get('NOTACTIONABLES', {}).get('cols') != NOT_ACTIONABLE_COLS
-    if not any((plan_upgrade, plan_filter_upgrade, current_plans, movement_upgrade, status_upgrade, other_upgrade)):
+    from src.company_fg import COMPANY_FG_VERSION, find_company_stock_file
+
+    has_company_input = find_company_stock_file(input_dir) is not None
+    company_upgrade = has_company_input and data.get('COMPANYFG', {}).get('version') != COMPANY_FG_VERSION
+    if not any((plan_upgrade, plan_filter_upgrade, current_plans, movement_upgrade, status_upgrade, other_upgrade, company_upgrade)):
         return False
 
     history = []
@@ -229,6 +233,11 @@ def upgrade_report(data: dict, history_dir: Path, report_path: Path, input_dir: 
         from ui.status_data import with_categories
 
         data['STATUS'] = with_categories(status, history)
+        changed = True
+    if company_upgrade:
+        from ui.company_fg_data import build_payload as company_fg_payload
+
+        data['COMPANYFG'] = company_fg_payload(input_dir)
         changed = True
     return changed
 
@@ -1330,7 +1339,7 @@ def make_handler(store: Store, *, diagnostics: Diagnostics | None = None,
                 if url == "/api/storage" or url.startswith("/api/storage/"):
                     return self._storage_route(method, url, query)
                 if url == "/api/slots" and method == "GET":
-                    return self._json([{"slot": k, "label": v[0], "stem": v[1], "ext": v[2], "required": k != "config"} for k, v in SLOTS.items()])
+                    return self._json([{"slot": k, "label": v[0], "stem": v[1], "ext": v[2], "required": k not in OPTIONAL_SLOTS} for k, v in SLOTS.items()])
                 if url == "/api/runs":
                     if method == "GET":
                         items = store.list(allow_compute=False)

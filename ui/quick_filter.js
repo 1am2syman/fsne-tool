@@ -102,11 +102,17 @@ function tier(list){
   // Keep exact/prefix/contains/typo matches complete; only cap noisy subsequence-only lists.
   return best<480?out.slice(0,80):out;
 }
-const WEIGHT={brand:30,town:20,category:10,mitigation:10,parent:0};
+const WEIGHT={brand:30,town:20,depot:20,fsne:18,doh_band:15,age_band:14,bucket:14,category:10,mitigation:10,parent:0,sku:0};
 const ALIASES={
   brand:['b','brand','brands'],
   parent:['p','parent','parents','sku','skus','parent sku','parent skus','material','materials'],
+  sku:['sku','skus','mat','material','materials','code'],
   town:['t','town','towns'],
+  depot:['d','dep','depot','depots'],
+  fsne:['f','fsne','status','elapsed'],
+  age_band:['age','elapsed age'],
+  doh_band:['doh','cover','doh band'],
+  bucket:['bk','bucket','stock type'],
   category:['c','cat','cats','category','categories','stock category','stock categories'],
   mitigation:['m','mit','mitigation','mitigations','mitigation category'],
 };
@@ -128,8 +134,9 @@ function vocabulary(defs,rows){
       if(!e){
         const id=st.nextId++;
         if(id===65536&&st.col){const up=new Uint32Array(n);up.set(st.col);st.col=up}
-        const name=v===''?BLANK:key==='parent'&&r.pdesc&&r.pdesc!==v?String(r.pdesc):v;
-        const full=key==='parent'&&name!==v?name+' · '+v:name;
+        const descVal=key==='parent'?r.pdesc:key==='sku'?r.desc:null;
+        const name=v===''?BLANK:descVal&&descVal!==v?String(descVal):v;
+        const full=(key==='parent'||key==='sku')&&name!==v?name+' · '+v:name;
         const raws=name===v?[name]:[name,v].filter(Boolean);
         const textInputs=full===name?raws:[...new Set([name,v,full].filter(Boolean))];
         const texts=textInputs.map(text);
@@ -715,8 +722,9 @@ function buildExample(V){
     }
     return out;
   };
-  const brands=pick('brand',2),town=pick('town',1);
-  return [brands.join(', '),town[0]].filter(Boolean).join(' + ')||'type a brand, parent or town';
+  const brands=pick('brand',2),place=pick('town',1);
+  if(!place.length&&V.dims.has('depot'))place.push(...pick('depot',1));
+  return [brands.join(', '),place[0]].filter(Boolean).join(' + ')||(V.dims.has('depot')?'type a brand, depot or F-S-N-E':'type a brand, parent or town');
 }
 function drawIdle(b){
   if(editing===b)return;

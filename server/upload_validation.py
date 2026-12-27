@@ -977,6 +977,112 @@ def _validate_config(data_dir: Path) -> str:
         ) from exc
 
 
+def _validate_company_stock(data_dir: Path) -> None:
+    from src.company_fg import find_company_stock_file, parse_zfsne
+
+    target = find_company_stock_file(data_dir)
+    if target is None:
+        raise RunError(
+            "MBL depot FG (ZFSNE): workbook not found.",
+            guidance=make_guidance(
+                "company_stock",
+                "file_missing",
+                "MBL depot FG workbook not found",
+                "Upload the SAP ZFSNE all-depot stock workbook (.xlsx).",
+                ["Export ZFSNE (all depots) as .xlsx and upload it again."],
+                short="Missing file",
+            ),
+        )
+    try:
+        parsed = parse_zfsne(target)
+    except ValueError as exc:
+        raise RunError(
+            f"MBL depot FG (ZFSNE): {exc}",
+            guidance=make_guidance(
+                "company_stock",
+                "missing_columns",
+                "ZFSNE columns could not be matched",
+                str(exc),
+                [
+                    "Open the ZFSNE workbook and verify the Data tab includes Depot, Material Code, Unrestricted, and GIT Stock.",
+                    "Download the sample ZFSNE workbook on this row to compare headers, then upload again.",
+                ],
+                short="Check columns",
+            ),
+        ) from exc
+    except Exception as exc:
+        raise RunError(
+            "MBL depot FG (ZFSNE): could not open this workbook. Save it as a valid .xlsx file and upload again.",
+            guidance=make_guidance(
+                "company_stock",
+                "unreadable_workbook",
+                "Workbook could not be opened",
+                "The uploaded ZFSNE file is corrupted, password-protected, or not a valid Excel workbook.",
+                ["Open the workbook in Excel, save as a fresh .xlsx file, and upload it again."],
+                short="Unreadable file",
+            ),
+        ) from exc
+    if not parsed["slices"]:
+        raise RunError(
+            "MBL depot FG (ZFSNE): no active Unrestricted or GIT stock rows were found (Blocked stock is out of scope).",
+            guidance=make_guidance(
+                "company_stock",
+                "empty_file",
+                "No active Unrestricted or GIT stock found",
+                "ZFSNE contained zero positive Unrestricted or GIT rows (Blocked stock is excluded).",
+                ["Verify the ZFSNE export includes Unrestricted or GIT stock rows and upload again."],
+                short="No active rows",
+            ),
+        )
+
+
+def _validate_company_primary(data_dir: Path) -> None:
+    from src.company_fg import find_company_primary_file, parse_primary_mcsi
+
+    target = find_company_primary_file(data_dir)
+    if target is None:
+        raise RunError(
+            "MBL primary sales (Mode_Pri): workbook not found.",
+            guidance=make_guidance(
+                "company_primary",
+                "file_missing",
+                "MBL primary sales workbook not found",
+                "Upload the MCSI Mode_Pri month-on-month primary sales workbook (.xlsx).",
+                ["Export Mode_Pri Month on Month as .xlsx and upload it again."],
+                short="Missing file",
+            ),
+        )
+    try:
+        parse_primary_mcsi(target)
+    except ValueError as exc:
+        raise RunError(
+            f"MBL primary sales (Mode_Pri): {exc}",
+            guidance=make_guidance(
+                "company_primary",
+                "missing_columns",
+                "Mode_Pri table headers not found",
+                str(exc),
+                [
+                    "Confirm the workbook includes depot_name, material_code, and Mon-YYYY columns (for example Oct-2026).",
+                    "Download the sample Mode_Pri workbook to compare structure, then upload again.",
+                ],
+                short="Check columns",
+            ),
+        ) from exc
+    except Exception as exc:
+        raise RunError(
+            "MBL primary sales (Mode_Pri): could not open this workbook. Save it as a valid .xlsx file and upload again.",
+            guidance=make_guidance(
+                "company_primary",
+                "unreadable_workbook",
+                "Workbook could not be opened",
+                "The uploaded Mode_Pri file is corrupted, password-protected, or not a valid Excel workbook.",
+                ["Open the workbook in Excel, save as a fresh .xlsx file, and upload it again."],
+                short="Unreadable file",
+            ),
+        ) from exc
+
+
 def validate_upload(slot: str, data_dir: Path) -> str | None:
     """Validate an uploaded source file in staging before accepting it into a draft run."""
     if slot == "config":
@@ -988,6 +1094,12 @@ def validate_upload(slot: str, data_dir: Path) -> str | None:
         return None
     if slot == "shelflife":
         _validate_shelflife(data_dir)
+        return None
+    if slot == "company_stock":
+        _validate_company_stock(data_dir)
+        return None
+    if slot == "company_primary":
+        _validate_company_primary(data_dir)
         return None
     raise RunError(f"Unknown file slot: {slot}")
 

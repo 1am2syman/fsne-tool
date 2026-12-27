@@ -13,6 +13,8 @@ SAMPLE_NAMES: dict[str, str] = {
     "secondary": "sec_sales-sample.xlsx",
     "hierarchy": "PH_FG.xlsx",
     "shelflife": "Product Shelflife Report-sample.csv",
+    "company_stock": "zfsne-sample.xlsx",
+    "company_primary": "Mode_Pri-sample.xlsx",
 }
 
 
@@ -83,11 +85,45 @@ def files() -> dict[str, tuple[str, bytes, str]]:
             "DB Landing value": quantity * (50 if code == 1001 else 90),
         })
         writer.writerow(row)
+    company_stock = _workbook(
+        [
+            "Depot", "Depot Name", "Region", "Material Code", "Material Description",
+            "Category", "Brand", "Sub Brand", "Unit", "Division", "Storage Loc.", "Batch",
+            "Unrestricted", "In Quality", "Returns", "Blocked", "GIT Stock",
+            "Total Stock", "Volume", "Value", "Total Value", "SLED/BBD", "Actual BBD",
+            "MFG", "Status M+1",
+        ],
+        [
+            [
+                "DBBE", "EXAMPLE DEPOT", "", 1001, "Example product 100 ml",
+                "OIL", "EXAMPLE_BRAND", "", 0.00010, "IBG", "MA01", "EXAMPLE-A",
+                5000, 0, 0, 0, 0,
+                5000, 0.5, 45.0, 225000.0, "30.08.2027", 18,
+                "01/03/2026", "Fresh",
+            ],
+            [
+                "DB27", "EXAMPLE DEPOT 2", "", 1002, "Example product 200 ml",
+                "OIL", "EXAMPLE_BRAND", "", 0.00020, "IBG", "MA01", "EXAMPLE-B",
+                2000, 0, 0, 0, 500,
+                2500, 0.5, 85.0, 212500.0, "30.04.2027", 18,
+                "01/11/2025", "Slow Moving",
+            ],
+        ],
+    )
+    company_primary = _workbook(
+        ["depot_name", "material_code", "Jun-2026", "Jul-2026", "Aug-2026"],
+        [
+            ["MARICO BANGLADESH LIMITED-JASH", 1001, 0.4, 0.45, 0.5],
+            ["MARICO BANGLADESH LIMITED-JASH", 1002, 0.3, 0.25, 0.35],
+        ],
+    )
     return {
         "config": ("config-sample.xlsx", config, xlsx),
         "secondary": ("sec_sales-sample.xlsx", secondary, xlsx),
         "hierarchy": ("PH_FG.xlsx", hierarchy, xlsx),
         "shelflife": ("Product Shelflife Report-sample.csv", csv_stream.getvalue().encode("utf-8"), "text/csv"),
+        "company_stock": ("zfsne-sample.xlsx", company_stock, xlsx),
+        "company_primary": ("Mode_Pri-sample.xlsx", company_primary, xlsx),
     }
 
 

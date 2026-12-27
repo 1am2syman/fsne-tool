@@ -141,7 +141,10 @@ SLOTS: dict[str, tuple[str, str, tuple[str, ...]]] = {
     "secondary": ("Secondary sales, month on month", "Mode_Sec_Month on Month", (".xlsb", ".xlsx", ".xlsm")),
     "hierarchy": ("Product hierarchy", "PH_FG", (".xlsx",)),
     "shelflife": ("Shelf-life report", "Product Shelflife Report", (".csv",)),
+    "company_stock": ("MBL depot FG (ZFSNE)", "company_stock", (".xlsx", ".xlsm")),
+    "company_primary": ("MBL primary sales (Mode_Pri)", "company_primary", (".xlsx", ".xlsm")),
 }
+OPTIONAL_SLOTS: frozenset[str] = frozenset({"config", "company_stock", "company_primary"})
 MAX_UPLOAD = 1 << 30  # 1 GiB
 
 
@@ -919,7 +922,7 @@ class Store:
             meta = self.get(run_id, include_classification=False)
             if meta["status"] != "draft":
                 raise RunError("This run has already started")
-            missing = [SLOTS[s][0] for s in SLOTS if s != "config" and s not in meta["files"]]
+            missing = [SLOTS[s][0] for s in SLOTS if s not in OPTIONAL_SLOTS and s not in meta["files"]]
             if missing:
                 raise RunError("Missing files: " + ", ".join(missing))
             if not meta.get("report_date") or "config" not in meta["files"]:

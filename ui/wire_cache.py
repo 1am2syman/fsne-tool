@@ -24,7 +24,7 @@ from pathlib import Path
 from server.meta import POLICY_VERSION
 from ui.payload_codec import _brand_risk_from_tree, pack_payload
 
-WIRE_VERSION = 7  # Rebuild pre-endpoint caches once so completed runs acquire continuous balances.
+WIRE_VERSION = 8  # Include optional COMPANYFG (MBL Depot FG) slice.
 CODEC_VERSION = 4
 
 SLICE_TO_KEY: dict[str, str] = {
@@ -35,6 +35,7 @@ SLICE_TO_KEY: dict[str, str] = {
     "salespush": "SALESPUSH",
     "actionplans": "ACTIONPLANS",
     "notactionables": "NOTACTIONABLES",
+    "companyfg": "COMPANYFG",
 }
 SLICE_NAMES: tuple[str, ...] = tuple(SLICE_TO_KEY)
 VALID_SLICE_ENDPOINTS: frozenset[str] = frozenset(("overview", *SLICE_NAMES))
@@ -101,10 +102,17 @@ def build_overview(packed: dict) -> dict:
             ov_series["doh"] = ov_doh
 
     raw_measures = packed.get("MEASURES")
+    raw_company = packed.get("COMPANYFG")
+    company_meta = (
+        {"available": True, "as_of": raw_company.get("as_of"), "_overview_only": True}
+        if isinstance(raw_company, dict) and raw_company.get("available")
+        else {"available": False}
+    )
     return {
         "STATUS": ov_status,
         "SERIES": ov_series,
         "MEASURES": raw_measures if isinstance(raw_measures, dict) else {},
+        "COMPANYFG": company_meta,
         "snapshot": labels[-1] if labels else "",
     }
 
