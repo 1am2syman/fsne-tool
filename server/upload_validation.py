@@ -1055,18 +1055,29 @@ def _validate_company_primary(data_dir: Path) -> None:
     try:
         parse_primary_mcsi(target)
     except ValueError as exc:
+        msg = str(exc)
+        low_msg = msg.lower()
+        collapsed = "collapsed" in low_msg or "partially expanded" in low_msg or "no populated latest_parent_material_code" in low_msg
+        invalid_num = "invalid numeric" in low_msg or "non-finite" in low_msg or "non-numeric" in low_msg
+        code = "invalid_numeric" if invalid_num else ("collapsed_pivot" if collapsed else "missing_columns")
+        title = (
+            "Mode_Pri contains invalid numeric values"
+            if invalid_num
+            else ("Mode_Pri PivotTable has no expanded parent or material rows" if collapsed else "Mode_Pri table headers not found")
+        )
+        short = "Invalid number" if invalid_num else ("Expand rows" if collapsed else "Check columns")
         raise RunError(
-            f"MBL primary sales (Mode_Pri): {exc}",
+            f"MBL primary sales (Mode_Pri): {msg}",
             guidance=make_guidance(
                 "company_primary",
-                "missing_columns",
-                "Mode_Pri table headers not found",
-                str(exc),
+                code,
+                title,
+                msg,
                 [
-                    "Confirm the workbook includes depot_name, material_code, and Mon-YYYY columns (for example Oct-2026).",
-                    "Download the sample Mode_Pri workbook to compare structure, then upload again.",
+                    "Export the long-horizon primary PivotTable with columns LATEST_PARENT_MATERIAL_CODE, Month-Year, and pri_vol_kl_mth (mcsi) (with rows expanded and finite numeric KL values).",
+                    "Download the sample Mode_Pri workbook to compare the expected monthly layout, then upload again.",
                 ],
-                short="Check columns",
+                short=short,
             ),
         ) from exc
     except Exception as exc:

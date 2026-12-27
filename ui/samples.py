@@ -110,12 +110,20 @@ def files() -> dict[str, tuple[str, bytes, str]]:
             ],
         ],
     )
+    _mon_abbr = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+    pri_rows = []
+    yr, mo = 2024, 9
+    for _ in range(24):
+        fy = f"FY {yr + 1}" if mo >= 4 else f"FY {yr}"
+        fy_mo = mo - 3 if mo >= 4 else mo + 9
+        pri_rows.append([1000, fy, fy_mo, f"{_mon_abbr[mo - 1]}-{yr}", 0.85])
+        mo += 1
+        if mo > 12:
+            mo = 1
+            yr += 1
     company_primary = _workbook(
-        ["depot_name", "material_code", "Jun-2026", "Jul-2026", "Aug-2026"],
-        [
-            ["MARICO BANGLADESH LIMITED-JASH", 1001, 0.4, 0.45, 0.5],
-            ["MARICO BANGLADESH LIMITED-JASH", 1002, 0.3, 0.25, 0.35],
-        ],
+        ["LATEST_PARENT_MATERIAL_CODE", "fy", "fy_month_number", "Month-Year", "pri_vol_kl_mth (mcsi)"],
+        pri_rows,
     )
     return {
         "config": ("config-sample.xlsx", config, xlsx),

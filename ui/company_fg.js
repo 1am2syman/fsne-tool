@@ -18,8 +18,10 @@
     '60-90d': '#d97706',
     '90-180d': '#ea580c',
     '>180d': '#c62d3a',
-    'No Rate / ∞': '#64748b',
+    'Zero Rate / ∞': '#7c2d12',
+    'No Primary / Unmapped': '#94a3b8',
   };
+  const OVER_60D_BANDS = new Set(['60-90d', '90-180d', '>180d', 'Zero Rate / ∞']);
   const AGE_COLOR = {
     '0-1M': '#38bdf8',
     '1-3M': '#15803d',
@@ -37,7 +39,7 @@
   const AGE_PS = 40;
   let drilledFromOverview = false;
 
-  let seasBrand = '';
+  let seasKey = '';
   let seasSort = {k: 'bdt', d: -1};
   let seasPg = 0;
   const SEAS_PS = 30;
@@ -48,21 +50,60 @@
 
   const cfg = () => ui.COMPANYFG || {};
   const hasData = () => Boolean(cfg().available && Array.isArray(cfg().rows));
+  const isNationalParent = () => cfg().scope?.primary_mode === 'national_parent';
+  const isKl = () => ui.reportUnit?.() === 'kl';
+  const seasonIcon = tag => (tag === 'Winter' ? '❄' : tag === 'Summer' ? '☀' : tag === 'Monsoon' ? '☂' : '●');
+  const ymShort = ym => {
+    if (!ym || ym.length < 7) return ym || '';
+    const mos = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const mo = Number(ym.slice(5, 7));
+    return (mos[mo - 1] || ym.slice(5, 7)) + '-' + ym.slice(2, 4);
+  };
+  const primaryRangeText = sc => (
+    sc?.primary_start_month && sc?.primary_end_month
+      ? `${ymShort(sc.primary_start_month)}–${ymShort(sc.primary_end_month)}`
+      : ''
+  );
   const bdtDiv = () => (ui.bdtScale?.() === 'lac' ? 1e5 : 1e7);
   const bdtUnit = () => (ui.bdtScale?.() === 'lac' ? 'Lac' : 'Cr');
   const fmtBdtVal = v => {
     if (v == null || !Number.isFinite(Number(v))) return '–';
-    const d = bdtDiv();
-    const scaled = Number(v) / d;
+    const scaled = Number(v) / bdtDiv();
     return scaled.toLocaleString('en-US', {
       minimumFractionDigits: Math.abs(scaled) >= 100 ? 1 : 2,
       maximumFractionDigits: Math.abs(scaled) >= 100 ? 1 : 2,
     });
   };
+  const fmtKlNum = v => Number(v || 0).toLocaleString('en-US', {minimumFractionDigits: 1, maximumFractionDigits: 1});
   const fmtLac = v => (Number(v || 0) / 1e5).toLocaleString('en-US', {minimumFractionDigits: 1, maximumFractionDigits: 1}) + 'L';
-  const fmtKl = v => Number(v || 0).toLocaleString('en-US', {minimumFractionDigits: 1, maximumFractionDigits: 1}) + ' KL';
+  const fmtKl = v => fmtKlNum(v) + ' KL';
   const fmtKl3 = v => Number(v || 0).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
-  const fmtDoh = v => (v == null ? '∞' : Number(v).toLocaleString('en-US', {maximumFractionDigits: 0}) + 'd');
+  const fmtMainNum = (bdt, kl) => (isKl() ? fmtKlNum(kl) : fmtBdtVal(bdt));
+  const mainUnit = () => (isKl() ? 'KL' : `${bdtUnit()} BDT`);
+  const mainShortUnit = () => (isKl() ? 'KL' : bdtUnit());
+  const fmtSubPair = (bdt, kl) => (isKl() ? `${fmtBdtVal(bdt)} ${bdtUnit()} BDT` : fmtKl(kl));
+  const fmtCompact = (bdt, kl) => (isKl() ? `${fmtKlNum(kl)} KL` : fmtLac(bdt));
+  const fmtCompactTbl = (bdt, kl) => (isKl() ? fmtKlNum(kl) : fmtLac(bdt));
+  const fmtDoh = (v, capped = false) => {
+    if (v == null) return '∞';
+    if (capped) return '≥730d';
+    return Number(v).toLocaleString('en-US', {maximumFractionDigits: 0}) + 'd';
+  };
+  const fmtRowDohCell = r => {
+    if (r.bucket === 'GIT' || r.doh_band === 'GIT') return '<span class="dim" title="In-transit GIT stock (not included in Unrestricted cover)">–</span>';
+    if (r.doh_band === 'No Primary / Unmapped') return `<span class="dim" title="${esc(r.doh_method || 'No Primary / Unmapped')}">–</span>`;
+    if (r.doh == null) return `<span class="badc" title="${esc(r.doh_method || 'Zero Rate')}">∞</span>`;
+    const txt = r.doh_capped ? '≥730' : f(r.doh, 0);
+    const tip = `${r.doh_method || ''}${r.season_tag ? ' (' + r.season_tag + ')' : ''}${r.doh_capped ? ' · capped at 730d' : ''}`;
+    return `<span class="${r.doh > 60 ? 'badc' : ''}" title="${esc(tip)}">${txt}${r.seasonal ? seasonIcon(r.season_tag) : ''}</span>`;
+  };
+  const fmtBrandDoh = b => {
+    if (b.doh_method === 'No Primary' || b.doh_method === 'Unmapped' || b.doh_method === 'No Stock') {
+      return {txt: '–', cls: 'var(--ink3)'};
+    }
+    if (b.doh == null) return {txt: '∞', cls: 'var(--bad)'};
+    return {txt: fmtDoh(b.doh, b.doh_capped), cls: b.doh > 60 ? 'var(--bad)' : 'var(--ok)'};
+  };
 
   /* ---------- Visual-only ? Help Guides (SVG + worked examples, no prose walls) ---------- */
   const qBtn = (key, label) =>
@@ -73,7 +114,7 @@
     const sc = data.scope || {};
     const sap = data.sap_audit || {};
     const cliff = data.cliff || {};
-    const honey = (data.seasonal || []).find(s => /honey/i.test(s.brand)) || (data.seasonal || [])[0];
+    const sampleSeas = (data.seasonal || [])[0] || null;
 
     const guides = {
       hero: {
@@ -82,11 +123,11 @@
           <div class="mbl-vg-box">
             <div class="mbl-vg-k">Active Formula (Blocked 100% Excluded)</div>
             <div class="mbl-vg-flow">
-              <div class="mbl-vg-node is-ok">${fmtBdtVal(sc.unrest_bdt)} ${bdtUnit()}<small>Unrestricted · ${fmtKl(sc.unrest_kl)}</small></div>
+              <div class="mbl-vg-node is-ok">${fmtMainNum(sc.unrest_bdt, sc.unrest_kl)} ${mainShortUnit()}<small>Unrestricted · ${fmtSubPair(sc.unrest_bdt, sc.unrest_kl)}</small></div>
               <span class="mbl-vg-op">+</span>
-              <div class="mbl-vg-node is-info">${fmtBdtVal(sc.git_bdt)} ${bdtUnit()}<small>GIT · ${fmtKl(sc.git_kl)}</small></div>
+              <div class="mbl-vg-node is-info">${fmtMainNum(sc.git_bdt, sc.git_kl)} ${mainShortUnit()}<small>GIT · ${fmtSubPair(sc.git_bdt, sc.git_kl)}</small></div>
               <span class="mbl-vg-op">=</span>
-              <div class="mbl-vg-node is-dark">${fmtBdtVal(sc.total_bdt)} ${bdtUnit()}<small>${fmtKl(sc.total_kl)} Active</small></div>
+              <div class="mbl-vg-node is-dark">${fmtMainNum(sc.total_bdt, sc.total_kl)} ${mainShortUnit()}<small>${fmtSubPair(sc.total_bdt, sc.total_kl)} Active</small></div>
               <span class="mbl-vg-op">|</span>
               <div class="mbl-vg-node is-out">Blocked<small>${f(sc.blocked_excluded_rows || 0)} rows excluded</small></div>
             </div>
@@ -122,7 +163,7 @@
               <span class="mbl-vg-op">−</span>
               <div class="mbl-vg-node">300 Days<small>FSNE &lt;10M gate</small></div>
               <span class="mbl-vg-op">=</span>
-              <div class="mbl-vg-node is-bad">${esc(cliff.peak_date || 'Peak Day')}<small>${fmtBdtVal(cliff.peak_bdt)} ${bdtUnit()} · ${fmtKl(cliff.peak_kl)}</small></div>
+              <div class="mbl-vg-node is-bad">${esc(cliff.peak_date || 'Peak Day')}<small>${fmtMainNum(cliff.peak_bdt, cliff.peak_kl)} ${mainShortUnit()} · ${fmtSubPair(cliff.peak_bdt, cliff.peak_kl)}</small></div>
             </div>
           </div>`,
       },
@@ -156,25 +197,19 @@
         title: 'Brand DOH & Ageing — Visual Reading Key',
         html: `
           <div class="mbl-vg-box">
-            <div class="mbl-vg-k">Anatomy of One Brand Row</div>
-            <svg viewBox="0 0 560 76" class="mbl-vg-svg">
-              <text x="8" y="28" fill="var(--ink)" font-family="var(--mono)" font-size="11.5" font-weight="600">PA-BDYLOT ❄</text>
-              <rect x="116" y="18" width="256" height="11" rx="5.5" fill="#eef0f5"/>
-              <rect x="116" y="18" width="244" height="11" rx="5.5" fill="#efb0b8"/>
-              <rect x="116" y="18" width="116" height="11" rx="5.5" fill="#b01f2c"/>
-              <text x="386" y="28" fill="var(--ink)" font-family="var(--mono)" font-size="11" font-weight="600">92.0L</text>
-              <text x="444" y="28" fill="#b4690e" font-family="var(--mono)" font-size="11">43.5L</text>
-              <text x="502" y="28" fill="#c62d3a" font-family="var(--mono)" font-size="11" font-weight="700">308d</text>
-              <line x1="170" y1="31" x2="170" y2="50" stroke="#b01f2c"/>
-              <text x="170" y="63" text-anchor="middle" fill="#b01f2c" font-family="var(--font)" font-size="10" font-weight="600">Dark red = Slow+Non share</text>
-              <line x1="304" y1="31" x2="304" y2="50" stroke="#c62d3a"/>
-              <text x="328" y="63" text-anchor="middle" fill="#c62d3a" font-family="var(--font)" font-size="10" font-weight="600">Pink = DOH &gt; 60d (Blue = ≤60d)</text>
-            </svg>
+            <div class="mbl-vg-k">Pooled Brand Cover (Includes Known Zero-Rate Stock)</div>
+            <div class="mbl-vg-flow">
+              <div class="mbl-vg-node">Rated Unrest KL<small>Incl. 0-rate parents</small></div>
+              <span class="mbl-vg-op">÷</span>
+              <div class="mbl-vg-node">Summed Demand<small>Seasonal + flat 3M/30d</small></div>
+              <span class="mbl-vg-op">=</span>
+              <div class="mbl-vg-node is-warn">Pooled Brand DOH<small>Capped at ≥730d</small></div>
+            </div>
           </div>
           <div class="mbl-vg-box">
             <div class="mbl-vg-k">Badge Legend</div>
             <div class="mbl-vg-flow">
-              <div class="mbl-vg-node">❄ Seasonal<small>Fwd calendar depletion</small></div>
+              <div class="mbl-vg-node">❄ Winter / ☀ Summer<small>Fwd seasonal parent</small></div>
               <div class="mbl-vg-node is-info">Blue Track<small>DOH ≤ 60d</small></div>
               <div class="mbl-vg-node is-bad">Pink Track<small>DOH &gt; 60d or ∞</small></div>
             </div>
@@ -184,23 +219,23 @@
         title: 'DOH Cover Bands — Formula Visual',
         html: `
           <div class="mbl-vg-box">
-            <div class="mbl-vg-k">Non-Seasonal SKU Formula</div>
+            <div class="mbl-vg-k">Non-Seasonal ${isNationalParent() ? 'Parent SKU' : 'SKU'} Formula (Unrestricted Only · GIT Excluded)</div>
             <div class="mbl-vg-flow">
-              <div class="mbl-vg-node">Unrestricted KL<small>Active depot stock</small></div>
+              <div class="mbl-vg-node">Unrestricted KL<small>${isNationalParent() ? 'Pooled by Parent SKU' : 'Active depot stock'}</small></div>
               <span class="mbl-vg-op">÷</span>
-              <div class="mbl-vg-node">3M Primary Rate*<small>JASH ÷ ${esc(sc.jash_share_pct ?? '15.1')}%</small></div>
+              <div class="mbl-vg-node">3M Primary Avg<small>${isNationalParent() ? `Direct Parent · ${sc.primary_complete_months || 0}M closed` : sc.primary_mode === 'national_sku' ? `Direct SKU · ${sc.primary_complete_months || 0}M` : `JASH ÷ ${esc(sc.jash_share_pct ?? '15.1')}%`}</small></div>
               <span class="mbl-vg-op">× 30 =</span>
-              <div class="mbl-vg-node is-warn">DOH Days<small>Cover horizon</small></div>
+              <div class="mbl-vg-node is-warn">DOH Days<small>Capped at ≥730d</small></div>
             </div>
           </div>
           <div class="mbl-vg-box">
-            <div class="mbl-vg-k">Seasonal Brand Formula (e.g. ${esc(honey?.brand || 'SAF_HONEY')})</div>
+            <div class="mbl-vg-k">Seasonal Forward Coverage &amp; Unresolved Boundary</div>
             <div class="mbl-vg-flow">
-              <div class="mbl-vg-node">Dec–Aug Off-Peak<small>Minimal drain</small></div>
+              <div class="mbl-vg-node">Last 12M KL (L)<small>Require L ≥ P / 2</small></div>
+              <span class="mbl-vg-op">×</span>
+              <div class="mbl-vg-node">2-Year Avg Month %<small>3-mo peak ≥ 40% in both</small></div>
               <span class="mbl-vg-op">→</span>
-              <div class="mbl-vg-node">Next Sep–Nov Peak<small>Calendar depletion</small></div>
-              <span class="mbl-vg-op">=</span>
-              <div class="mbl-vg-node is-bad">${fmtDoh(honey?.forward_doh)}<small>vs ${fmtDoh(honey?.trailing3_doh)} naive 3M</small></div>
+              <div class="mbl-vg-node is-ok">Walk Forward<small>Unmapped stays out of &gt;60d</small></div>
             </div>
           </div>`,
       },
@@ -227,32 +262,29 @@
           </div>`,
       },
       seasonal: {
-        title: 'Seasonal DOH Validation — 3 Methods Visual',
+        title: 'Seasonal Forward Coverage — Simple 2-Year Rule',
         html: `
           <div class="mbl-vg-box">
-            <div class="mbl-vg-k">${esc(honey?.brand || 'SAF_HONEY')} · ${fmtKl(honey?.unrest_kl || 11.0)} Unrestricted</div>
-            <svg viewBox="0 0 560 96" class="mbl-vg-svg">
-              <text x="6" y="21" fill="var(--ink2)" font-family="var(--font)" font-size="11" font-weight="600">Trailing 3M (Sep–Nov)</text>
-              <rect x="164" y="9" width="32" height="16" rx="4" fill="#94a3b8"/>
-              <text x="204" y="21" fill="#c62d3a" font-family="var(--mono)" font-size="11" font-weight="700">${fmtDoh(honey?.trailing3_doh)} ❌ Peak loading bias</text>
-              <text x="6" y="53" fill="var(--ink2)" font-family="var(--font)" font-size="11" font-weight="600">Flat 12M Annual Avg</text>
-              <rect x="164" y="41" width="110" height="16" rx="4" fill="#d97706"/>
-              <text x="282" y="53" fill="#b4690e" font-family="var(--mono)" font-size="11" font-weight="700">${fmtDoh(honey?.annual12_doh)} ⚠️ Assumes summer sales</text>
-              <text x="6" y="85" fill="var(--ink)" font-family="var(--font)" font-size="11" font-weight="700">Fwd Seasonal Depletion</text>
-              <rect x="164" y="73" width="308" height="16" rx="4" fill="#c62d3a"/>
-              <text x="480" y="85" fill="#15803d" font-family="var(--mono)" font-size="11" font-weight="700">${fmtDoh(honey?.forward_doh)} ✅</text>
-            </svg>
-          </div>
-          <div class="mbl-vg-box">
-            <div class="mbl-vg-k">Detection Guardrail (No False Positives on OVD Launches)</div>
+            <div class="mbl-vg-k">Qualification Rule (Zero Statistical Jargon)</div>
             <div class="mbl-vg-flow">
-              <div class="mbl-vg-node">≥2 Calendar Years<small>Active in both years</small></div>
+              <div class="mbl-vg-node">Last 2 Closed Years<small>L &gt; 0.1, P &gt; 0.1, L ≥ P/2</small></div>
               <span class="mbl-vg-op">+</span>
-              <div class="mbl-vg-node">Top 3M ≥ 75%<small>In BOTH years</small></div>
+              <div class="mbl-vg-node">Same 3 Adjacent Months<small>≥ 40% in BOTH years</small></div>
               <span class="mbl-vg-op">=</span>
-              <div class="mbl-vg-node is-ok">❄ True Seasonal<small>Ignores new OVD codes</small></div>
+              <div class="mbl-vg-node is-ok">Fwd Seasonal<small>L × 2Y Avg Month %</small></div>
             </div>
-          </div>`,
+          </div>
+          ${sampleSeas ? `
+            <div class="mbl-vg-box">
+              <div class="mbl-vg-k">Live Example · ${esc(sampleSeas.parent_code ? `${sampleSeas.brand} · ${sampleSeas.parent_code}` : sampleSeas.brand)} (${fmtKl(sampleSeas.unrest_kl)} Unrestricted)</div>
+              <div class="mbl-vg-flow">
+                <div class="mbl-vg-node">Trailing 3M<small>${fmtDoh(sampleSeas.trailing3_doh, sampleSeas.trailing3_capped)}</small></div>
+                <span class="mbl-vg-op">vs</span>
+                <div class="mbl-vg-node is-warn">Flat 12M Avg<small>${fmtDoh(sampleSeas.annual12_doh, sampleSeas.annual12_capped)}</small></div>
+                <span class="mbl-vg-op">vs</span>
+                <div class="mbl-vg-node is-info">Forward (${esc(sampleSeas.peak_window || sampleSeas.season_tag)})<small>${fmtDoh(sampleSeas.forward_doh, sampleSeas.forward_capped)}</small></div>
+              </div>
+            </div>` : ''}`,
       },
       sheet: {
         title: 'MBL Spreadsheet + Quick Filter — Visual Key',
@@ -307,18 +339,57 @@
     });
   }
 
-  /* ---------- Empty State (distributor-only runs) ---------- */
-  function renderEmpty(container, title) {
+  /* ---------- Empty State Helpers (distinguish no-stock vs no-primary vs <24M vs no-qualifiers) ---------- */
+  function renderEmptyBox(container, heading, message, showUploadBtn = true) {
     container.html = `
       <div class="ov-prep mbl-empty">
-        <h2>${esc(title)} · No MBL ZFSNE uploaded</h2>
-        <p>Upload SAP ZFSNE (all-depot FG) — and optionally Mode_Pri primary sales — in <b>Monthly upload</b> under <i>Company depot FG (Optional)</i> to analyze company stock alongside Distributor FSNE.</p>
-        <div class="ov-prep-actions">
-          <button type="button" class="btn primary" data-mbl-go-upload>Open Monthly upload</button>
-        </div>
+        <h2>${esc(heading)}</h2>
+        <p>${message}</p>
+        ${showUploadBtn ? `<div class="ov-prep-actions"><button type="button" class="btn primary" data-mbl-go-upload>Open Monthly upload</button></div>` : ''}
       </div>`;
     const btn = container.querySelector('[data-mbl-go-upload]');
     if (btn) btn.onclick = () => $('[data-view="onboarding"]')?.click();
+  }
+
+  function renderEmpty(container, title) {
+    renderEmptyBox(
+      container,
+      `${title} · No MBL ZFSNE uploaded`,
+      'Upload SAP ZFSNE (all-depot FG) — and optionally Mode_Pri primary sales — in <b>Monthly upload</b> under <i>Company depot FG (Optional)</i> to analyze company stock alongside Distributor FSNE.',
+      true,
+    );
+  }
+
+  function renderSeasonalEmpty(container) {
+    if (!hasData()) {
+      renderEmpty(container, 'mbl-seasonal-doh');
+      return;
+    }
+    const sc = cfg().scope || {};
+    if (!sc.primary_available) {
+      renderEmptyBox(
+        container,
+        'mbl-seasonal-doh · No primary sales uploaded',
+        'Active MBL depot stock is loaded, but no <b>Mode_Pri</b> primary sales workbook was attached. Upload long-horizon national parent primary sales (24+ closed months) under <i>Company depot FG (Optional)</i> to evaluate seasonal forward coverage.',
+        true,
+      );
+      return;
+    }
+    if ((sc.primary_complete_months || 0) < 24) {
+      renderEmptyBox(
+        container,
+        'mbl-seasonal-doh · Need at least 24 closed months',
+        `Loaded primary sales has <b>${f(sc.primary_complete_months || 0)} closed months</b> (${esc(primaryRangeText(sc) || '–')}). Seasonal detection requires <b>2 consecutive complete 12-month years (24 months)</b> so one-off spikes and new launches are never misclassified as seasonal.`,
+        true,
+      );
+      return;
+    }
+    renderEmptyBox(
+      container,
+      'mbl-seasonal-doh · No seasonal parents in active stock',
+      `Evaluated <b>${f(sc.primary_complete_months || 0)} closed months</b> (${esc(primaryRangeText(sc))}). None of the parents currently holding Unrestricted stock met the recurring 2-year season rule (same 3 neighboring calendar months ≥ 40% in both years with L ≥ P/2). All stocked parents use Trailing 3M.`,
+      false,
+    );
   }
 
   /* ---------- Drilldown from MBL Overview into exact native FSNE sheet with Quick Filter ---------- */
@@ -339,23 +410,27 @@
   function renderHeroSvg(data) {
     const W = 540, H = 166, L = 8, R = 10, T = 20, B = 28;
     const pw = W - L - R, ph = H - T - B;
+    const klMode = isKl();
     if (heroMode === 'age') {
-      const bands = (data.age_bands || []).filter(b => b.bdt > 0 || b.band !== 'Undated');
-      const mx = Math.max(1, ...bands.map(b => b.bdt));
+      const bands = (data.age_bands || []).filter(b => b.bdt > 0 || b.kl > 0 || b.band !== 'Undated');
+      const metric = b => (klMode ? b.kl : b.bdt);
+      const mx = Math.max(1e-6, ...bands.map(metric));
       const slot = pw / Math.max(1, bands.length);
       const bw = Math.min(54, slot * 0.62);
       return `<svg viewBox="0 0 ${W} ${H}" aria-label="Active stock by elapsed age since MFG">
         ${bands.map((b, i) => {
           const x = L + i * slot + (slot - bw) / 2;
-          const bh = Math.max(3, (b.bdt / mx) * ph);
+          const bh = Math.max(3, (metric(b) / mx) * ph);
           const y = T + ph - bh;
           const fill = AGE_COLOR[b.band] || '#93c5fd';
-          return `<g class="mbl-bar-hit" data-mbl-drill-age="${esc(b.band)}" tabindex="0" role="button" aria-label="${esc(b.band)}: ${fmtBdtVal(b.bdt)} ${bdtUnit()}, ${fmtKl(b.kl)}">
+          const topLbl = klMode ? `${fmtKlNum(b.kl)} KL` : fmtLac(b.bdt);
+          const botLbl = klMode ? fmtLac(b.bdt) : `${fmtKlNum(b.kl)} KL`;
+          return `<g class="mbl-bar-hit" data-mbl-drill-age="${esc(b.band)}" tabindex="0" role="button" aria-label="${esc(b.band)}: ${fmtMainNum(b.bdt, b.kl)} ${mainUnit()}">
             <rect x="${x.toFixed(1)}" y="${T}" width="${bw.toFixed(1)}" height="${ph}" fill="transparent"/>
             <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="4" fill="${fill}"/>
-            <text x="${(x + bw / 2).toFixed(1)}" y="${Math.max(11, y - 4).toFixed(1)}" text-anchor="middle" fill="#fff" font-family="var(--mono)" font-size="10" font-weight="600">${fmtLac(b.bdt)}</text>
+            <text x="${(x + bw / 2).toFixed(1)}" y="${Math.max(11, y - 4).toFixed(1)}" text-anchor="middle" fill="#fff" font-family="var(--mono)" font-size="10" font-weight="600">${topLbl}</text>
             <text x="${(x + bw / 2).toFixed(1)}" y="${H - 12}" text-anchor="middle" fill="rgba(255,255,255,.85)" font-family="var(--mono)" font-size="10">${esc(b.band)}</text>
-            <text x="${(x + bw / 2).toFixed(1)}" y="${H - 1}" text-anchor="middle" fill="#93c5fd" font-family="var(--mono)" font-size="9">${fmtKl(b.kl).replace(' KL', 'k')}</text>
+            <text x="${(x + bw / 2).toFixed(1)}" y="${H - 1}" text-anchor="middle" fill="#93c5fd" font-family="var(--mono)" font-size="9">${botLbl}</text>
           </g>`;
         }).join('')}
       </svg>`;
@@ -364,7 +439,8 @@
     if (!days.length) {
       return `<svg viewBox="0 0 ${W} ${H}"><text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="rgba(255,255,255,.7)" font-size="12">No stock crosses 300d gate in next 90 days</text></svg>`;
     }
-    const mx = Math.max(1, ...days.map(d => d.bdt));
+    const metric = d => (klMode ? d.kl : d.bdt);
+    const mx = Math.max(1e-6, ...days.map(metric));
     const peakDay = data.cliff.peak_day;
     return `<svg viewBox="0 0 ${W} ${H}" aria-label="90-day 300d GT-gate cliff">
       <line x1="${L}" y1="${T + ph}" x2="${W - R}" y2="${T + ph}" stroke="rgba(255,255,255,.2)"/>
@@ -374,12 +450,12 @@
       }).join('')}
       ${days.map(d => {
         const x = L + (d.day / 90) * (pw - 10);
-        const bh = Math.max(4, (d.bdt / mx) * ph);
+        const bh = Math.max(4, (metric(d) / mx) * ph);
         const y = T + ph - bh;
         const isPeak = d.day === peakDay;
-        return `<g class="mbl-bar-hit" data-mbl-drill-cliff="1" tabindex="0" role="button" aria-label="${esc(d.date)}: ${fmtBdtVal(d.bdt)} ${bdtUnit()}">
+        return `<g class="mbl-bar-hit" data-mbl-drill-cliff="1" tabindex="0" role="button" aria-label="${esc(d.date)}: ${fmtMainNum(d.bdt, d.kl)} ${mainShortUnit()}">
           <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${isPeak ? 12 : 7}" height="${bh.toFixed(1)}" rx="2.5" fill="${isPeak ? '#fb7185' : '#fbbf24'}"/>
-          ${isPeak ? `<text x="${Math.min(W - 68, Math.max(72, x)).toFixed(1)}" y="${Math.max(12, y - 5).toFixed(1)}" text-anchor="middle" fill="#fecdd3" font-family="var(--mono)" font-size="10" font-weight="700">${esc(d.date)} · ${fmtBdtVal(d.bdt)} ${bdtUnit()}</text>` : ''}
+          ${isPeak ? `<text x="${Math.min(W - 68, Math.max(72, x)).toFixed(1)}" y="${Math.max(12, y - 5).toFixed(1)}" text-anchor="middle" fill="#fecdd3" font-family="var(--mono)" font-size="10" font-weight="700">${esc(d.date)} · ${fmtMainNum(d.bdt, d.kl)} ${mainShortUnit()}</text>` : ''}
         </g>`;
       }).join('')}
     </svg>`;
@@ -398,12 +474,29 @@
     const cliff = data.cliff;
     const depots = data.depots || [];
     const fsne = data.fsne || [];
+    const klMode = isKl();
     const brands = (data.brands || []).slice(0, 7);
-    const maxBrandBdt = Math.max(1, ...brands.map(b => b.bdt));
-    const dohBands = data.doh_bands || [];
-    const maxDohBdt = Math.max(1, ...dohBands.map(b => b.bdt));
-    const over60Pct = sc.unrest_bdt > 0 ? ((sc.over_60d_bdt / sc.unrest_bdt) * 100).toFixed(1) : '0.0';
+    const bMetric = b => (klMode ? b.kl : b.bdt);
+    const bSnMetric = b => (klMode ? (b.slow_non_kl ?? 0) : b.slow_non_bdt);
+    const maxBrand = Math.max(1e-6, ...brands.map(bMetric));
+    const dohBands = (data.doh_bands || []).filter(b => b.bdt > 0 || b.kl > 0 || b.band !== 'No Primary / Unmapped');
+    const dMetric = d => (klMode ? d.kl : d.bdt);
+    const maxDoh = Math.max(1e-6, ...dohBands.map(dMetric));
+    const over60Denom = klMode ? sc.unrest_kl : sc.unrest_bdt;
+    const over60Num = klMode ? sc.over_60d_kl : sc.over_60d_bdt;
+    const over60Pct = over60Denom > 0 ? ((over60Num / over60Denom) * 100).toFixed(1) : '0.0';
     const topSeasonal = (data.seasonal || [])[0];
+    const dohMetaText = !sc.primary_available
+      ? 'No primary uploaded'
+      : `${fmtMainNum(sc.over_60d_bdt, sc.over_60d_kl)} ${mainShortUnit()} (${over60Pct}%) >60d/∞`;
+
+    const primaryFootText = !sc.primary_available
+      ? 'Upload Mode_Pri primary sales to compute Unrestricted DOH cover (stock without primary is excluded from >60d).'
+      : sc.primary_mode === 'national_parent'
+        ? `Direct parent primary (${sc.primary_complete_months}M closed: ${primaryRangeText(sc)}) · Pooled by Parent SKU + 2Y Forward Seasonal.${sc.unmapped_skus ? ` ${sc.unmapped_skus} unmapped SKUs separated.` : ''}`
+        : sc.primary_mode === 'national_sku'
+          ? `Direct SKU primary (${sc.primary_complete_months}M closed: ${primaryRangeText(sc)}) + 2Y Forward Seasonal.`
+          : `Proxy rate from JASH (${sc.jash_share_pct}% of total · ${sc.primary_complete_months}M closed) + Forward Seasonal.`;
 
     root.html = `
       <section class="ov-hero mbl-hero">
@@ -414,22 +507,22 @@
           </div>
           <div class="ov-vr">
             <div class="mbl-v-stack" data-mbl-drill-all="1" tabindex="0" role="button" title="Click to open all active batches in FSNE spreadsheet">
-              <div class="ov-v">${fmtBdtVal(sc.total_bdt)}<span>${bdtUnit()} BDT</span></div>
-              <div class="mbl-hero-kl">${fmtKl(sc.total_kl)} · ${f(sc.slices)} active slices · ${f(sc.skus)} SKUs</div>
+              <div class="ov-v">${fmtMainNum(sc.total_bdt, sc.total_kl)}<span>${mainUnit()}</span></div>
+              <div class="mbl-hero-kl">${fmtSubPair(sc.total_bdt, sc.total_kl)} · ${f(sc.slices)} active slices · ${f(sc.skus)} SKUs</div>
             </div>
             <div class="ov-ch">
-              <span class="ov-chip flat">Unrest ${fmtBdtVal(sc.unrest_bdt)} ${bdtUnit()} · ${fmtKl(sc.unrest_kl)}</span>
-              <span class="ov-chip warn" data-mbl-drill-preset="undated" style="cursor:pointer" title="Filter undated GIT batches">GIT ${fmtBdtVal(sc.git_bdt)} ${bdtUnit()} · ${fmtKl(sc.git_kl)}${sc.undated_git_slices ? ` (${sc.undated_git_slices} undated)` : ''}</span>
+              <span class="ov-chip flat">Unrest ${fmtMainNum(sc.unrest_bdt, sc.unrest_kl)} ${mainShortUnit()} · ${fmtSubPair(sc.unrest_bdt, sc.unrest_kl)}</span>
+              <span class="ov-chip warn" data-mbl-drill-preset="undated" style="cursor:pointer" title="Filter undated GIT batches">GIT ${fmtMainNum(sc.git_bdt, sc.git_kl)} ${mainShortUnit()} · ${fmtSubPair(sc.git_bdt, sc.git_kl)}${sc.undated_git_slices ? ` (${sc.undated_git_slices} undated)` : ''}</span>
             </div>
           </div>
           <div class="ov-ms mbl-dep-ms">
-            <div class="ov-m h"><span>Depot</span><b>Value (${bdtUnit()})</b><em>Qty (KL)</em><b>Slow+Non</b><em>Slices</em></div>
+            <div class="ov-m h"><span>Depot</span><b>${klMode ? 'Qty (KL)' : `Value (${bdtUnit()})`}</b><em>${klMode ? `Val (${bdtUnit()})` : 'Qty (KL)'}</em><b>Slow+Non</b><em>Slices</em></div>
             ${depots.map(d => `
               <div class="ov-m mbl-dep-row" data-mbl-drill-depot="${esc(d.code)}" tabindex="0" role="button" title="Filter spreadsheet to depot ${esc(d.code)}">
                 <span class="ov-ml">${esc(d.code)}</span>
-                <b>${fmtBdtVal(d.bdt)}</b>
-                <em>${fmtKl(d.kl).replace(' KL', '')}</em>
-                <b style="color:${d.slow_non_bdt > 0 ? '#fde68a' : '#fff'}">${fmtLac(d.slow_non_bdt)}</b>
+                <b>${klMode ? fmtKlNum(d.kl) : fmtBdtVal(d.bdt)}</b>
+                <em>${klMode ? fmtBdtVal(d.bdt) : fmtKlNum(d.kl)}</em>
+                <b style="color:${d.slow_non_bdt > 0 ? '#fde68a' : '#fff'}">${fmtCompact(d.slow_non_bdt, d.slow_non_kl)}</b>
                 <em>${f(d.slices)}</em>
               </div>`).join('')}
           </div>
@@ -442,7 +535,7 @@
               <button type="button" data-mbl-hmode="age" aria-pressed="${heroMode === 'age'}">Elapsed Age</button>
               <button type="button" data-mbl-hmode="cliff" aria-pressed="${heroMode === 'cliff'}">90d Cliff</button>
             </div>
-            <span class="mbl-hero-sub">${heroMode === 'cliff' && cliff.peak_date ? `Peak ${esc(cliff.peak_date)}: ${fmtBdtVal(cliff.peak_bdt)} ${bdtUnit()}` : `${fmtBdtVal(cliff.total_90d_bdt)} ${bdtUnit()} hits ≤300d in 90d`}</span>
+            <span class="mbl-hero-sub">${heroMode === 'cliff' && cliff.peak_date ? `Peak ${esc(cliff.peak_date)}: ${fmtMainNum(cliff.peak_bdt, cliff.peak_kl)} ${mainShortUnit()}` : `${fmtMainNum(cliff.total_90d_bdt, cliff.total_90d_kl)} ${mainShortUnit()} hits ≤300d in 90d`}</span>
           </div>
           <div class="ov-plot">${renderHeroSvg(data)}</div>
         </div>
@@ -451,16 +544,17 @@
       <div class="ov-rsl mbl-fsne-deck">
         ${fsne.map(c => {
           const col = FSNE_COLOR[c.name] || '#64748b';
-          const chipCls = c.name === 'Fresh' ? 'good' : c.name === 'Slow Moving' ? 'warn' : c.bdt > 0 ? 'bad' : 'flat';
+          const pct = klMode ? (c.pct_kl ?? c.pct_bdt) : c.pct_bdt;
+          const chipCls = c.name === 'Fresh' ? 'good' : c.name === 'Slow Moving' ? 'warn' : (c.bdt > 0 || c.kl > 0) ? 'bad' : 'flat';
           return `<section class="ov-card ov-rc mbl-fsne-card" data-mbl-drill-fsne="${esc(c.name)}" tabindex="0" role="button" title="Click to inspect ${esc(c.name)} batches in spreadsheet">
             <div class="ov-rc-h">
               <span class="ov-rc-n"><i style="background:${col}"></i>${esc(c.name)}</span>
-              <span class="ov-chip ${chipCls}">${c.pct_bdt}%</span>
+              <span class="ov-chip ${chipCls}">${pct}%</span>
               ${qBtn('fsne', c.name + ' card')}
             </div>
-            <div class="mbl-big-val">${fmtBdtVal(c.bdt)}<span>${bdtUnit()} BDT</span></div>
-            <div class="mbl-sub-kl">${fmtKl(c.kl)} <small>· ${f(c.slices)} slices · ${esc(c.rule)}</small></div>
-            <div class="mbl-mini-bar"><i style="width:${Math.max(c.bdt > 0 ? 4 : 0, Math.min(100, c.pct_bdt))}%;background:${col}"></i></div>
+            <div class="mbl-big-val">${fmtMainNum(c.bdt, c.kl)}<span>${mainUnit()}</span></div>
+            <div class="mbl-sub-kl">${fmtSubPair(c.bdt, c.kl)} <small>· ${f(c.slices)} slices · ${esc(c.rule)}</small></div>
+            <div class="mbl-mini-bar"><i style="width:${Math.max(pct > 0 ? 4 : 0, Math.min(100, pct))}%;background:${col}"></i></div>
           </section>`;
         }).join('')}
       </div>
@@ -473,17 +567,20 @@
             <span class="ov-meta">Click brand → Quick Filter</span>
           </div>
           <div class="ov-bd-tbl">
-            <div class="ov-bd-r h mbl-bd-r"><span>Brand</span><span>Slow+Non share · Value</span><span>Value</span><span>Slow+N</span><span>DOH</span></div>
+            <div class="ov-bd-r h mbl-bd-r"><span>Brand</span><span>Slow+Non share · ${klMode ? 'KL' : 'Value'}</span><span>${klMode ? 'KL' : 'Value'}</span><span>Slow+N</span><span>DOH</span></div>
             ${brands.map(b => {
-              const wTot = Math.max(4, (b.bdt / maxBrandBdt) * 100);
-              const wSn = b.bdt > 0 ? Math.min(100, (b.slow_non_bdt / b.bdt) * 100) : 0;
-              const hi = b.doh == null || b.doh > 60;
-              return `<div class="ov-bd-r mbl-bd-r" data-mbl-drill-brand="${esc(b.brand)}" tabindex="0" role="button" title="${esc(b.brand)}: ${fmtBdtVal(b.bdt)} ${bdtUnit()} · ${fmtKl(b.kl)} · DOH ${fmtDoh(b.doh)} (${esc(b.doh_method)})">
-                <span class="ov-bd-name">${esc(b.brand)}${b.seasonal ? ' ❄' : ''}</span>
+              const totM = bMetric(b);
+              const snM = bSnMetric(b);
+              const wTot = Math.max(4, (totM / maxBrand) * 100);
+              const wSn = totM > 0 ? Math.min(100, (snM / totM) * 100) : 0;
+              const dInfo = fmtBrandDoh(b);
+              const hi = dInfo.cls === 'var(--bad)';
+              return `<div class="ov-bd-r mbl-bd-r" data-mbl-drill-brand="${esc(b.brand)}" tabindex="0" role="button" title="${esc(b.brand)}: ${fmtMainNum(b.bdt, b.kl)} ${mainShortUnit()} · DOH ${dInfo.txt} (${esc(b.doh_method)})">
+                <span class="ov-bd-name">${esc(b.brand)}${b.seasonal ? ' ' + seasonIcon(b.season_tag) : ''}</span>
                 <span class="ov-bd-track mbl-bd-track"><i class="mbl-act${hi ? ' hi' : ''}" style="width:${wTot.toFixed(1)}%"></i><i class="mbl-urg" style="width:${((wTot * wSn) / 100).toFixed(1)}%"></i></span>
-                <span class="ov-bd-amount">${fmtLac(b.bdt)}</span>
-                <span class="mbl-bd-sn">${b.slow_non_bdt > 0 ? fmtLac(b.slow_non_bdt) : '–'}</span>
-                <span class="mbl-bd-doh" style="color:${hi ? 'var(--bad)' : 'var(--ok)'}">${fmtDoh(b.doh)}</span>
+                <span class="ov-bd-amount">${fmtCompactTbl(b.bdt, b.kl)}</span>
+                <span class="mbl-bd-sn">${snM > 0 ? fmtCompactTbl(b.slow_non_bdt, b.slow_non_kl) : '–'}</span>
+                <span class="mbl-bd-doh" style="color:${dInfo.cls}">${dInfo.txt}</span>
               </div>`;
             }).join('')}
           </div>
@@ -491,7 +588,7 @@
             <span><i style="background:#b01f2c"></i>Slow+Non share</span>
             <span><i style="background:#efb0b8"></i>DOH &gt; 60d / ∞</span>
             <span><i style="background:#93c5fd"></i>DOH ≤ 60d</span>
-            <span>❄ Fwd seasonal</span>
+            <span>❄☀ Fwd seasonal</span>
           </div>
         </section>
 
@@ -499,25 +596,27 @@
           <div class="ov-card-h">
             <b>Unrestricted DOH Cover</b>
             ${qBtn('dohBands', 'DOH cover bands')}
-            <span class="ov-meta">${fmtBdtVal(sc.over_60d_bdt)} ${bdtUnit()} (${over60Pct}%) &gt;60d/∞</span>
+            <span class="ov-meta">${dohMetaText}</span>
           </div>
           <div class="ov-pls">
-            <div class="ov-pl h mbl-doh-r"><span>DOH Band</span><b>Value</b><span>Share</span><b>KL</b><b>%</b></div>
+            <div class="ov-pl h mbl-doh-r"><span>DOH Band</span><b>${klMode ? 'KL' : 'Value'}</b><span>Share</span><b>${klMode ? 'Val' : 'KL'}</b><b>%</b></div>
             <div class="ov-pl-list">
             ${dohBands.map(d => {
               const col = DOH_COLOR[d.band] || '#64748b';
-              const w = Math.max(d.bdt > 0 ? 3 : 0, (d.bdt / maxDohBdt) * 100);
+              const valM = dMetric(d);
+              const pct = klMode ? (d.pct_kl ?? d.pct_bdt) : d.pct_bdt;
+              const w = Math.max(valM > 0 ? 3 : 0, (valM / maxDoh) * 100);
               return `<div class="ov-pl mbl-doh-r" data-mbl-drill-doh="${esc(d.band)}" tabindex="0" role="button" title="Filter spreadsheet to DOH band ${esc(d.band)}">
                 <span class="ov-pl-nm"><i style="background:${col}"></i>${esc(d.band)}</span>
-                <b>${fmtLac(d.bdt)}</b>
+                <b>${klMode ? fmtKlNum(d.kl) : fmtLac(d.bdt)}</b>
                 <span class="ov-pl-bar"><u style="background:#eef0f5"><s style="width:${w.toFixed(1)}%;background:${col}"></s></u></span>
-                <b class="av">${Number(d.kl).toFixed(0)}</b>
-                <b class="av">${d.pct_bdt}%</b>
+                <b class="av">${klMode ? fmtLac(d.bdt) : Number(d.kl).toFixed(0)}</b>
+                <b class="av">${pct}%</b>
               </div>`;
             }).join('')}
             </div>
           </div>
-          <div class="ov-pl-foot">${sc.primary_available ? `Proxy rate from JASH (${sc.jash_share_pct}% national · ${sc.primary_complete_months}M complete) + Forward Seasonal depletion.` : 'Upload Mode_Pri primary sales to compute DOH cover.'}</div>
+          <div class="ov-pl-foot">${primaryFootText}</div>
         </section>
 
         <div class="ov-trends mbl-trends">
@@ -541,24 +640,24 @@
 
           <section class="ov-card ov-trend mbl-seas-card" data-mbl-go-seasonal="1" tabindex="0" role="button" title="Open Seasonal DOH Validation view">
             <div class="ov-card-h">
-              <b>Seasonal DOH Check ❄</b>
+              <b>Seasonal DOH Check ❄☀</b>
               ${qBtn('seasonal', 'Seasonal DOH validation')}
-              <span class="ov-meta">${(data.seasonal || []).length} brands →</span>
+              <span class="ov-meta">${(data.seasonal || []).length} ${sc.primary_mode === 'national_parent' ? 'parents' : 'brands'} →</span>
             </div>
             ${topSeasonal ? `
               <div class="mbl-seas-mini">
                 ${(data.seasonal || []).slice(0, 3).map(s => `
                   <div class="mbl-seas-mini-r">
-                    <b>${esc(s.brand)}</b>
-                    <span class="mono" style="color:var(--ink3)">${fmtLac(s.unrest_bdt)} · ${fmtKl(s.unrest_kl)}</span>
-                    <span class="mono"><s style="color:var(--ink3)">${fmtDoh(s.trailing3_doh)}</s> → <b style="color:var(--bad)">${fmtDoh(s.forward_doh)}</b></span>
+                    <b title="${esc(s.parent_code ? `${s.brand} · ${s.parent_code}` : s.brand)}">${esc(s.parent_code ? `${s.brand}·${s.parent_code}` : s.brand)} ${seasonIcon(s.season_tag)}</b>
+                    <span class="mono" style="color:var(--ink3);flex:none">${fmtCompact(s.unrest_bdt, s.unrest_kl)}</span>
+                    <span class="mono" style="flex:none"><s style="color:var(--ink3)">${fmtDoh(s.trailing3_doh, s.trailing3_capped)}</s>→<b style="color:${(s.forward_doh ?? 0) > 60 ? 'var(--bad)' : 'var(--ok)'}">${fmtDoh(s.forward_doh, s.forward_capped)}</b></span>
                   </div>`).join('')}
-              </div>` : `<div class="ov-bd-empty">Upload Mode_Pri (≥24M) for seasonal check</div>`}
+              </div>` : `<div class="ov-bd-empty">${!sc.primary_available ? 'Upload Mode_Pri (≥24M) for seasonal check' : 'No qualifying seasonal parents in active stock'}</div>`}
           </section>
         </div>
       </div>
 
-      <p class="classification-note">Active MBL scope strictly excludes Blocked stock (${f(sc.blocked_excluded_rows)} blocked rows omitted). SAP Value BDT is factory/depot cost — compare against Distributor FSNE in KL only.</p>
+      <p class="classification-note">Active MBL scope strictly excludes Blocked stock (${f(sc.blocked_excluded_rows)} rows with blocked/quality/returns omitted). SAP Value BDT is factory/depot cost — compare against Distributor FSNE in KL only.</p>
     `;
 
     $$('[data-mbl-hmode]', root).forEach(btn => {
@@ -594,6 +693,7 @@
   const AGE_DIMS = [
     {key: 'depot', label: 'Depot'},
     {key: 'brand', label: 'Brand'},
+    {key: 'parent_code', label: 'Parent'},
     {key: 'sku', label: 'SKU'},
     {key: 'fsne', label: 'F-S-N-E'},
     {key: 'age_band', label: 'Age'},
@@ -603,8 +703,8 @@
 
   const AGE_COLS = [
     {k: 'depot', h: 'Depot', cls: 'name mono', r: r => esc(r.depot)},
-    {k: 'brand', h: 'Brand', r: r => esc(r.brand) + (r.seasonal ? ' ❄' : '')},
-    {k: 'sku', h: 'Material', cls: 'dim', r: r => `<span class="mono">${esc(r.sku)}</span> · ${esc(r.desc)}`},
+    {k: 'brand', h: 'Brand', r: r => esc(r.brand) + (r.seasonal ? ' ' + seasonIcon(r.season_tag) : '')},
+    {k: 'sku', h: 'Material', cls: 'dim', r: r => `<span class="mono">${esc(r.sku)}</span>${r.parent_code && r.parent_code !== r.sku ? ` <span class="mono" style="color:var(--ink3);font-size:10.5px" title="Parent SKU (${esc(r.parent_src || 'ph_fg')})">P:${esc(r.parent_code)}</span>` : ''} · ${esc(r.desc)}`},
     {k: 'batch', h: 'Batch', cls: 'mono', r: r => esc(r.batch || '–')},
     {k: 'bucket', h: 'Bucket', r: r => `<span class="mbl-tag ${r.bucket === 'GIT' ? 'is-info' : 'is-slate'}">${esc(r.bucket)}</span>`},
     {k: 'mfg', h: 'MFG', cls: 'mono dim', r: r => esc(r.mfg || '–')},
@@ -612,7 +712,7 @@
     {k: 'elapsed_pct', h: 'Elapsed %', num: 1, r: r => r.elapsed_pct == null ? '–' : `<span class="mbl-elbar"><i style="width:${Math.min(100, r.elapsed_pct)}%;background:${FSNE_COLOR[r.fsne] || '#64748b'}"></i></span>${r.elapsed_pct.toFixed(0)}%`},
     {k: 'fsne', h: 'Elapsed F-S-N-E', r: r => `<span class="mbl-tag" style="background:color-mix(in srgb,${FSNE_COLOR[r.fsne] || '#64748b'} 14%,white);color:${FSNE_COLOR[r.fsne] || '#64748b'}">${esc(r.fsne)}</span>`},
     {k: 'rsl_days', h: 'RSL (d)', num: 1, r: r => r.rsl_days == null ? '–' : `<span class="${r.rsl_days <= 300 ? 'badc' : ''}">${f(r.rsl_days)}</span>`},
-    {k: 'doh', h: 'DOH (d)', num: 1, r: r => r.doh == null ? '<span class="badc">∞</span>' : `<span class="${r.doh > 60 ? 'badc' : ''}" title="${esc(r.doh_method)}">${f(r.doh, 0)}${r.seasonal ? '❄' : ''}</span>`},
+    {k: 'doh', h: 'DOH (d)', num: 1, r: fmtRowDohCell},
     {k: 'bdt', h: 'Value (Cr BDT)', num: 1, r: r => fmtBdtVal(r.bdt)},
     {k: 'kl', h: 'Qty (KL)', num: 1, r: r => fmtKl3(r.kl)},
   ];
@@ -620,7 +720,7 @@
   function agePresetRows() {
     const all = cfg().rows || [];
     if (agePreset === 'slow_non') return all.filter(r => r.fsne === 'Slow Moving' || r.fsne === 'Non Moving' || r.fsne === 'Expired');
-    if (agePreset === 'doh60') return all.filter(r => r.bucket === 'Unrestricted' && (r.doh == null || r.doh > 60));
+    if (agePreset === 'doh60') return all.filter(r => r.bucket === 'Unrestricted' && OVER_60D_BANDS.has(r.doh_band));
     if (agePreset === 'cliff') return all.filter(r => r.bucket === 'Unrestricted' && r.days_to_300d != null && r.days_to_300d >= 0 && r.days_to_300d <= 90);
     if (agePreset === 'undated') return all.filter(r => r.undated);
     return all;
@@ -641,6 +741,7 @@
       btn.onclick = () => {
         agePreset = btn.dataset.preset;
         agePg = 0;
+        ageFilters.refresh();
         $$('#mblAgePreset button').forEach(x => x.setAttribute('aria-pressed', String(x === btn)));
         drawAgeing();
       };
@@ -657,6 +758,7 @@
       path: r => [
         ['depot', r.depot],
         ['brand', r.brand],
+        ['parent_code', r.parent_code || r.sku],
         ['sku', r.sku],
         ['fsne', r.fsne],
         ['age_band', r.age_band],
@@ -691,7 +793,7 @@
     const slowNon = filtered.filter(r => r.fsne === 'Slow Moving' || r.fsne === 'Non Moving' || r.fsne === 'Expired');
     const snBdt = slowNon.reduce((s, r) => s + r.bdt, 0);
     const snKl = slowNon.reduce((s, r) => s + r.kl, 0);
-    const doh60 = filtered.filter(r => r.bucket === 'Unrestricted' && (r.doh == null || r.doh > 60));
+    const doh60 = filtered.filter(r => r.bucket === 'Unrestricted' && OVER_60D_BANDS.has(r.doh_band));
     const d60Bdt = doh60.reduce((s, r) => s + r.bdt, 0);
     const d60Kl = doh60.reduce((s, r) => s + r.kl, 0);
     const cliff = filtered.filter(r => r.bucket === 'Unrestricted' && r.days_to_300d != null && r.days_to_300d >= 0 && r.days_to_300d <= 90);
@@ -707,8 +809,8 @@
     $('#mblAgeStrip').html = cards.map(([lbl, bdt, kl, sub, hkey]) => `
       <div class="stat mbl-stat">
         <div class="mbl-stat-h"><small>${esc(lbl)}</small>${qBtn(hkey, lbl)}</div>
-        <div class="v">${fmtBdtVal(bdt)}<i>${bdtUnit()} BDT</i></div>
-        <div class="d mbl-stat-kl">${fmtKl(kl)} · <span>${sub}</span></div>
+        <div class="v">${fmtMainNum(bdt, kl)}<i>${mainUnit()}</i></div>
+        <div class="d mbl-stat-kl">${fmtSubPair(bdt, kl)} · <span>${sub}</span></div>
       </div>`).join('');
 
     AGE_COLS.find(c => c.k === 'bdt').h = `Value (${bdtUnit()} BDT)`;
@@ -742,18 +844,32 @@
     $('#mblAgeNext').disabled = (agePg + 1) * AGE_PS >= sorted.length;
   }
 
-  /* ---------- VIEW 3: mbl-seasonal-doh (21M Curve + Method Comparison + Native .sheet + Quick Filter) ---------- */
+  /* ---------- VIEW 3: mbl-seasonal-doh (Multi-Year Curve + Method Comparison + Native .sheet + Quick Filter) ---------- */
   const SEAS_DIMS = [
     {key: 'depot', label: 'Depot'},
     {key: 'brand', label: 'Brand'},
+    {key: 'parent_code', label: 'Parent'},
     {key: 'sku', label: 'SKU'},
     {key: 'fsne', label: 'F-S-N-E'},
     {key: 'bucket', label: 'Bucket'},
   ];
 
+  function selectedSeasonalItem() {
+    const list = cfg().seasonal || [];
+    if (!list.length) return null;
+    return list.find(s => (s.key || s.brand) === seasKey) || list[0];
+  }
+
   function seasonalBatchRows() {
-    const seasonalSet = new Set((cfg().seasonal || []).map(s => s.brand));
-    return (cfg().rows || []).filter(r => seasonalSet.has(r.brand) && (!seasBrand || r.brand === seasBrand));
+    const list = cfg().seasonal || [];
+    const cur = selectedSeasonalItem();
+    if (!cur) return [];
+    const rows = cfg().rows || [];
+    if (cur.grain === 'parent' && cur.parent_code) {
+      return rows.filter(r => r.parent_code === cur.parent_code);
+    }
+    const seasonalSet = new Set(list.map(s => s.brand));
+    return rows.filter(r => seasonalSet.has(r.brand) && (!cur.brand || r.brand === cur.brand));
   }
 
   function ensureSeasonalSetup() {
@@ -775,24 +891,29 @@
       path: r => [
         ['depot', r.depot],
         ['brand', r.brand],
+        ['parent_code', r.parent_code || r.sku],
         ['sku', r.sku],
         ['fsne', r.fsne],
         ['bucket', r.bucket],
       ],
       colDim: c => ({depot: 'depot', brand: 'brand', sku: 'sku', bucket: 'bucket', fsne: 'fsne'}[AGE_COLS[c]?.k]),
       noun: 'seasonal batches',
-      vocabKey: () => seasBrand + '|' + (cfg().rows?.length || 0),
+      vocabKey: () => seasKey + '|' + (cfg().rows?.length || 0),
     });
   }
 
-  function renderSeasonalChart(brandObj) {
-    const curve = brandObj.curve || [];
-    const W = 760, H = 190, L = 40, R = 16, T = 22, B = 32;
+  function renderSeasonalChart(item) {
+    const curve = item.curve || [];
+    const W = 760, H = 190, L = 42, R = 16, T = 22, B = 32;
     const pw = W - L - R, ph = H - T - B;
     const mx = Math.max(0.1, ...curve.map(p => p.kl));
     const slot = pw / Math.max(1, curve.length);
-    const bw = Math.max(8, slot * 0.66);
-    return `<svg viewBox="0 0 ${W} ${H}" class="mbl-seas-svg" aria-label="${esc(brandObj.brand)} monthly JASH primary sales KL">
+    const bw = Math.max(4, Math.min(24, slot * 0.72));
+    const peakCol = item.season_tag === 'Summer' ? '#d97706' : item.season_tag === 'Monsoon' ? '#0284c7' : '#c62d3a';
+    const peakSet = new Set((item.peak_months || []).map(m => m.toLowerCase()));
+    const labelStride = curve.length > 40 ? 6 : curve.length > 24 ? 4 : 2;
+    const unitTag = cfg().scope?.primary_mode === 'jash_proxy_sku' ? 'JASH-scaled KL (nonnegative)' : 'Primary KL (nonnegative)';
+    return `<svg viewBox="0 0 ${W} ${H}" class="mbl-seas-svg" aria-label="${esc(item.brand)} monthly primary sales KL">
       ${[0, 0.5, 1].map(fr => {
         const y = T + ph * (1 - fr);
         return `<line x1="${L}" x2="${W - R}" y1="${y.toFixed(1)}" y2="${y.toFixed(1)}" stroke="var(--line)" stroke-dasharray="3 3"/>
@@ -802,11 +923,19 @@
         const x = L + i * slot + (slot - bw) / 2;
         const bh = Math.max(p.kl > 0 ? 2 : 0, (p.kl / mx) * ph);
         const y = T + ph - bh;
-        const peak = p.kl >= mx * 0.35;
+        const monAbbr = (p.label || '').slice(0, 3).toLowerCase();
+        const inPeak = peakSet.size ? peakSet.has(monAbbr) : p.kl >= mx * 0.40;
+        const isJan = p.ym && p.ym.endsWith('-01') && i > 0;
+        const showTick = (i % labelStride === 0) || (i === curve.length - 1 && (curve.length - 1) % labelStride >= Math.floor(labelStride / 2));
+        const prevKl = i > 0 ? curve[i - 1].kl : -1;
+        const nextKl = i + 1 < curve.length ? curve[i + 1].kl : -1;
+        const isLocalPeak = p.kl >= prevKl && (p.kl > nextKl || (p.kl >= nextKl && i === curve.length - 1));
+        const showVal = inPeak && isLocalPeak && p.kl >= mx * 0.35;
         return `<g>
-          <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="3" fill="${peak ? '#c62d3a' : '#94a3b8'}"><title>${esc(p.label)}: ${p.kl.toFixed(2)} KL (JASH)</title></rect>
-          ${peak ? `<text x="${(x + bw / 2).toFixed(1)}" y="${Math.max(12, y - 4).toFixed(1)}" text-anchor="middle" fill="#c62d3a" font-family="var(--mono)" font-size="9" font-weight="600">${p.kl.toFixed(1)}</text>` : ''}
-          ${i % 2 === 0 || i === curve.length - 1 ? `<text x="${(x + bw / 2).toFixed(1)}" y="${H - 12}" text-anchor="middle" fill="var(--ink3)" font-family="var(--mono)" font-size="9">${esc(p.label)}</text>` : ''}
+          ${isJan ? `<line x1="${(L + i * slot).toFixed(1)}" x2="${(L + i * slot).toFixed(1)}" y1="${T}" y2="${T + ph}" stroke="var(--line2)" stroke-dasharray="2 3"/>` : ''}
+          <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="${bw >= 8 ? 3 : 1.5}" fill="${inPeak ? peakCol : '#94a3b8'}"><title>${esc(p.label)}: ${p.kl.toFixed(2)} KL (${unitTag})</title></rect>
+          ${showVal ? `<text x="${(x + bw / 2).toFixed(1)}" y="${Math.max(12, y - 4).toFixed(1)}" text-anchor="middle" fill="${peakCol}" font-family="var(--mono)" font-size="8.5" font-weight="600">${p.kl.toFixed(1)}</text>` : ''}
+          ${showTick ? `<text x="${(x + bw / 2).toFixed(1)}" y="${H - 12}" text-anchor="middle" fill="var(--ink3)" font-family="var(--mono)" font-size="9">${esc(p.label)}</text>` : ''}
         </g>`;
       }).join('')}
     </svg>`;
@@ -844,7 +973,7 @@
     if (!hasData() || !(cfg().seasonal || []).length) {
       emptyEl.hidden = false;
       bodyEl.hidden = true;
-      renderEmpty(emptyEl, 'mbl-seasonal-doh');
+      renderSeasonalEmpty(emptyEl);
       return;
     }
     emptyEl.hidden = true;
@@ -853,45 +982,75 @@
     ui.ensureQuick('#mblSeasT');
 
     const list = cfg().seasonal || [];
-    if (!seasBrand || !list.some(s => s.brand === seasBrand)) seasBrand = list[0].brand;
-    const cur = list.find(s => s.brand === seasBrand) || list[0];
+    if (!seasKey || !list.some(s => (s.key || s.brand) === seasKey)) seasKey = list[0].key || list[0].brand;
+    const cur = list.find(s => (s.key || s.brand) === seasKey) || list[0];
     const sc = cfg().scope;
+    const mode = sc.primary_mode;
+    const isDirect = mode === 'national_parent' || mode === 'national_sku';
 
-    $('#mblSeasCards').html = list.map(s => `
-      <button type="button" class="mbl-seas-pick${s.brand === cur.brand ? ' on' : ''}" data-mbl-sbrand="${esc(s.brand)}">
-        <div class="mbl-seas-pick-h"><b>${esc(s.brand)} ❄</b><span class="ov-chip bad">${fmtDoh(s.forward_doh)} Fwd</span></div>
-        <div class="mbl-big-val">${fmtBdtVal(s.unrest_bdt)}<span>${bdtUnit()} BDT</span></div>
-        <div class="mbl-sub-kl">${fmtKl(s.unrest_kl)} <small>· Trail 3M: <s>${fmtDoh(s.trailing3_doh)}</s> · 12M: ${fmtDoh(s.annual12_doh)}</small></div>
-      </button>`).join('');
+    $('#mblSeasCards').html = list.map(s => {
+      const k = s.key || s.brand;
+      const title = s.parent_code ? `${s.brand} · ${s.parent_code}` : s.brand;
+      const chipCls = (s.forward_doh ?? 0) > 60 ? 'bad' : 'good';
+      return `<button type="button" class="mbl-seas-pick${k === seasKey ? ' on' : ''}" data-mbl-skey="${esc(k)}">
+        <div class="mbl-seas-pick-h"><b title="${esc(title)}">${esc(title)} ${seasonIcon(s.season_tag)}</b><span class="ov-chip ${chipCls}">${fmtDoh(s.forward_doh, s.forward_capped)} Fwd</span></div>
+        ${s.desc && s.desc !== s.brand ? `<div class="mbl-seas-pick-sub" title="${esc(s.desc)}">${esc(s.desc)}</div>` : ''}
+        <div class="mbl-big-val">${fmtMainNum(s.unrest_bdt, s.unrest_kl)}<span>${mainUnit()}</span></div>
+        <div class="mbl-sub-kl">${fmtSubPair(s.unrest_bdt, s.unrest_kl)} <small>· 3M: <s>${fmtDoh(s.trailing3_doh, s.trailing3_capped)}</s> · 12M: ${fmtDoh(s.annual12_doh, s.annual12_capped)}</small></div>
+      </button>`;
+    }).join('');
 
-    $$('[data-mbl-sbrand]', $('#mblSeasCards')).forEach(btn => {
+    $$('[data-mbl-skey]', $('#mblSeasCards')).forEach(btn => {
       btn.onclick = () => {
-        seasBrand = btn.dataset.mblSbrand;
+        seasKey = btn.dataset.mblSkey;
         seasPg = 0;
+        if (seasFilters) {
+          seasFilters.controls?.forEach(c => c.close?.());
+          seasFilters.apply({});
+          seasFilters.refresh();
+        }
         drawSeasonal();
+        $(`[data-mbl-skey="${CSS.escape(seasKey)}"]`, $('#mblSeasCards'))?.scrollIntoView({inline: 'nearest', block: 'nearest'});
       };
     });
 
     const mxD = Math.max(1, cur.trailing3_doh || 0, cur.annual12_doh || 0, cur.forward_doh || 0);
+    const fwdColor = (cur.forward_doh ?? 0) > 60 ? '#c62d3a' : '#15803d';
+    const curTitle = cur.parent_code ? `${cur.brand} · Parent ${cur.parent_code}` : cur.brand;
+    const peakWin = cur.peak_window || (cur.peak_months || []).join('–');
+    const unitLbl = mode === 'jash_proxy_sku' ? 'JASH-scaled KL' : 'Primary KL';
+    const yoyText = cur.yoy_pct != null ? `${cur.yoy_pct >= 0 ? '+' : ''}${cur.yoy_pct}% YoY` : '';
+
+    const disclosureHtml = mode === 'national_parent'
+      ? `<b>Direct Parent Primary (${sc.primary_complete_months}M closed: ${primaryRangeText(sc)} · as of ${esc(cfg().as_of)}):</b> Uses the last 2 closed years' average monthly % share at Last 12M volume (${fmtKl(cur.l12_kl)}), pooled by Parent SKU via <b>PH_FG</b>.`
+      : mode === 'national_sku'
+        ? `<b>Direct SKU Primary (${sc.primary_complete_months}M closed: ${primaryRangeText(sc)}):</b> Uses the last 2 closed years' average monthly % share at Last 12M volume (${fmtKl(cur.l12_kl)}).`
+        : `<b>Proxy Disclosure:</b> Scaled from JASH (${sc.jash_share_pct}% of total) over ${sc.primary_complete_months} closed months. Upload long-horizon <b>LATEST_PARENT_MATERIAL_CODE × Month-Year</b> primary sales to remove the JASH proxy.`;
+
     $('#mblSeasViz').html = `
       <div class="mbl-seas-left">
         <div class="ov-card-h">
-          <b>${esc(cur.brand)} · ${sc.primary_complete_months}M Monthly Primary Curve (JASH KL)</b>
+          <b>${esc(curTitle)} · ${sc.primary_complete_months}M History (${unitLbl})</b>
           ${qBtn('seasonal', 'Seasonal DOH validation')}
-          <span class="ov-meta">Top 3M = ${cur.top3_share}% of annual</span>
+          <span class="ov-meta">${esc(cur.season_tag || 'Seasonal')} · Peak ${esc(peakWin)} (${cur.top3_share}%)</span>
         </div>
         ${renderSeasonalChart(cur)}
+        <div class="mbl-seas-diag">
+          <span>${esc(cur.season_tag || 'Seasonal')} ${seasonIcon(cur.season_tag)}</span>
+          ${peakWin ? `<span>Peak ${esc(peakWin)}: ${cur.latest_peak_pct ?? '–'}% / ${cur.prior_peak_pct ?? '–'}% (2Y)</span>` : ''}
+          ${cur.l12_kl ? `<span>L12M: ${fmtKl(cur.l12_kl)}${yoyText ? ` (${yoyText})` : ''}</span>` : ''}
+          ${cur.next_60d_kl != null ? `<span>Next 60d Exp: ${fmtKl(cur.next_60d_kl)}</span>` : ''}
+          ${cur.first_sale_ym ? `<span>Since ${esc(ymShort(cur.first_sale_ym))}</span>` : ''}
+        </div>
       </div>
       <div class="mbl-seas-right">
         <div class="ov-card-h"><b>DOH Method Comparison</b><span class="ov-meta">Unrestricted ${fmtKl(cur.unrest_kl)}</span></div>
         <div class="mbl-cmp-list">
-          <div class="mbl-cmp-row"><span>Trailing 3M (Peak bias ❌)</span><b>${fmtDoh(cur.trailing3_doh)}</b><div class="mbl-cmp-bar"><i style="width:${((cur.trailing3_doh || 0) / mxD * 100).toFixed(1)}%;background:#94a3b8"></i></div></div>
-          <div class="mbl-cmp-row"><span>Flat 12M Avg (Off-peak bias ⚠️)</span><b>${fmtDoh(cur.annual12_doh)}</b><div class="mbl-cmp-bar"><i style="width:${((cur.annual12_doh || 0) / mxD * 100).toFixed(1)}%;background:#d97706"></i></div></div>
-          <div class="mbl-cmp-row is-rec"><span>Forward Seasonal Depletion ✅</span><b>${fmtDoh(cur.forward_doh)}</b><div class="mbl-cmp-bar"><i style="width:${((cur.forward_doh || 0) / mxD * 100).toFixed(1)}%;background:#c62d3a"></i></div></div>
+          <div class="mbl-cmp-row"><span>Trailing 3M (Recent flat rate)</span><b>${fmtDoh(cur.trailing3_doh, cur.trailing3_capped)}</b><div class="mbl-cmp-bar"><i style="width:${((cur.trailing3_doh || 0) / mxD * 100).toFixed(1)}%;background:#94a3b8"></i></div></div>
+          <div class="mbl-cmp-row"><span>Flat 12M Avg (Calendar-blind)</span><b>${fmtDoh(cur.annual12_doh, cur.annual12_capped)}</b><div class="mbl-cmp-bar"><i style="width:${((cur.annual12_doh || 0) / mxD * 100).toFixed(1)}%;background:#d97706"></i></div></div>
+          <div class="mbl-cmp-row is-rec"><span>Forward Seasonal (2Y Calendar)</span><b>${fmtDoh(cur.forward_doh, cur.forward_capped)}</b><div class="mbl-cmp-bar"><i style="width:${((cur.forward_doh || 0) / mxD * 100).toFixed(1)}%;background:${fwdColor}"></i></div></div>
         </div>
-        <div class="mbl-data-ask">
-          <b>Data Disclosure:</b> Scaled from JASH (${sc.jash_share_pct}% of national) over ${sc.primary_complete_months} complete months. Provide <b>24–36M all-depot Parent Primary</b> to upgrade from proxy to exact depot-level seasonal DOH.
-        </div>
+        <div class="mbl-data-ask${isDirect ? ' is-ok' : ''}">${disclosureHtml}</div>
       </div>`;
 
     drawSeasonalSheet();
@@ -904,7 +1063,11 @@
       ? (seasFilters ? seasFilters.rows() : seasonalBatchRows())
       : (ageFilters ? ageFilters.rows() : agePresetRows());
     if (!rows.length) { toast('No rows to export'); return; }
-    const cols = ['depot', 'brand', 'sku', 'desc', 'batch', 'bucket', 'mfg', 'sled', 'elapsed_m', 'elapsed_pct', 'fsne', 'rsl_days', 'doh', 'doh_method', 'doh_band', 'bdt', 'kl'];
+    const cols = [
+      'depot', 'brand', 'parent_code', 'parent_src', 'sku', 'desc', 'batch', 'bucket',
+      'mfg', 'sled', 'elapsed_m', 'elapsed_pct', 'fsne', 'rsl_days',
+      'doh', 'doh_capped', 'doh_method', 'season_tag', 'doh_band', 'kl_src', 'bdt', 'kl',
+    ];
     const csvCell = v => {
       const s = v == null ? '' : String(v);
       return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;

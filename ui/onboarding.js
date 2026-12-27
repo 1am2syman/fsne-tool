@@ -21,7 +21,7 @@
     hierarchy: 'Material codes, products and parent mapping.',
     shelflife: 'Stock, expiry dates and DB Landing value.',
     company_stock: 'SAP ZFSNE all-depot FG stock (Blocked excluded).',
-    company_primary: 'MCSI Mode_Pri primary sales for MBL DOH & seasonal validation.',
+    company_primary: 'Long-horizon national parent primary sales for MBL DOH & forward seasonal coverage.',
   };
   const help = {
     config: 'Optional import: uses the month of config_table.starting_date as the FSNE month.',
@@ -29,7 +29,7 @@
     hierarchy: 'Excel product hierarchy with material code, description, volume and parent material code. Example: PH_FG.xlsx',
     shelflife: 'CSV stock and shelf-life report for the report month, including material, batch, town, expiry, stock and DB Landing value (the source of stock value in BDT). Example: Product Shelflife Report Multiple FSNE  (03-08-2026)  (03-09-2026).csv',
     company_stock: 'Optional SAP ZFSNE all-depot FG workbook (.xlsx). Active scope includes Unrestricted and GIT stock only; Blocked stock is excluded.',
-    company_primary: 'Optional MCSI Mode_Pri month-on-month primary sales workbook (.xlsx) used to calculate MBL depot DOH cover and forward seasonal depletion.',
+    company_primary: 'Optional long-horizon MCSI Mode_Pri primary sales workbook (.xlsx) with LATEST_PARENT_MATERIAL_CODE, Month-Year, and pri_vol_kl_mth (mcsi) columns. Used to detect recurring 2-year 3-month seasonality and calculate forward coverage DOH pooled by parent SKU.',
   };
   const formats = {config: ['XLSX', '#1E7A4C'], secondary: ['XLSB', '#1E7A4C'], hierarchy: ['XLSX', '#1E7A4C'], shelflife: ['CSV', '#3D5A99'], company_stock: ['XLSX', '#2243D8'], company_primary: ['XLSX', '#2243D8']};
   const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];

@@ -17,6 +17,7 @@ import polars as pl
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 from src import evolution, movement
+from src.company_fg import COMPANY_FG_VERSION
 from src.movement import normalise, read_raw_reports
 from ui.company_fg_data import build_payload as company_fg_payload
 from ui.filter_data import enrich_payload
@@ -100,11 +101,12 @@ else:
 # Read every batch and preserve each month's stored measures and prices.
 payload['NOTACTIONABLES'] = not_actionables_payload(raw_history)
 payload = enrich_payload(payload, raw_history, pl.read_parquet(OUT / 'inferred_report.parquet'), DATA)
-company_fg = company_fg_payload(DATA)
-if company_fg:
-    payload['COMPANYFG'] = company_fg
-else:
-    payload.setdefault('COMPANYFG', {})
+if not (_args.frozen and isinstance(payload.get('COMPANYFG'), dict) and payload['COMPANYFG'].get('version') == COMPANY_FG_VERSION):
+    company_fg = company_fg_payload(DATA)
+    if company_fg:
+        payload['COMPANYFG'] = company_fg
+    else:
+        payload.setdefault('COMPANYFG', {})
 # Inventory evolution graphs for every lens and unit; the server builds any missing one on first request.
 if not _args.skip_evolution:
     try:

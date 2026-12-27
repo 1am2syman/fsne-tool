@@ -24,7 +24,7 @@ from pathlib import Path
 from server.meta import POLICY_VERSION
 from ui.payload_codec import _brand_risk_from_tree, pack_payload
 
-WIRE_VERSION = 8  # Include optional COMPANYFG (MBL Depot FG) slice.
+WIRE_VERSION = 10  # Approach C 2-year contiguous seasonal DOH + dead-stock/GIT/unknown-band fixes.
 CODEC_VERSION = 4
 
 SLICE_TO_KEY: dict[str, str] = {
