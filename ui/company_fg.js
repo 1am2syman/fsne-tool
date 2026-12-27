@@ -503,6 +503,7 @@
           </div>
           <div class="ov-pls">
             <div class="ov-pl h mbl-doh-r"><span>DOH Band</span><b>Value</b><span>Share</span><b>KL</b><b>%</b></div>
+            <div class="ov-pl-list">
             ${dohBands.map(d => {
               const col = DOH_COLOR[d.band] || '#64748b';
               const w = Math.max(d.bdt > 0 ? 3 : 0, (d.bdt / maxDohBdt) * 100);
@@ -514,6 +515,7 @@
                 <b class="av">${d.pct_bdt}%</b>
               </div>`;
             }).join('')}
+            </div>
           </div>
           <div class="ov-pl-foot">${sc.primary_available ? `Proxy rate from JASH (${sc.jash_share_pct}% national · ${sc.primary_complete_months}M complete) + Forward Seasonal depletion.` : 'Upload Mode_Pri primary sales to compute DOH cover.'}</div>
         </section>

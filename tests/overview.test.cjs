@@ -160,17 +160,19 @@ test('Plan clearance card parses evolution links, computes monthly & avg rates, 
   };
   const parsed = ctx.parseOverviewPlans(evo, 'bdt');
   const html = ctx.overviewPlansCard({state: 'ready', data: parsed}, 3, 2, 'exposure');
-  assert.match(html, /Observed change since July/);
+  assert.match(html, /<b>Since July<\/b>/);
   assert.match(html, /data-overview-plan-lens="exposure" aria-pressed="true"/);
-  assert.match(html, /<b>Rotation<\/b> has the lowest observed reduction: 12% this month and 14% a month since March, against 24% for Sales push\./);
   assert.match(html, /Sales push<\/span><b>23\.5<\/b>.*<b class="rt">23%<\/b><b class="av">24%<\/b>/);
   assert.match(html, /Rotation<\/span><b>8\.04<\/b>.*<b class="rt">12%<\/b><b class="av">14%<\/b>/);
   assert.match(html, /Not actionable<\/span><b>1\.27<\/b>.*<b class="rt">78%<\/b><b class="av">78%<\/b>/);
-  assert.match(html, /data-overview-go="evolution">inventory-evolution ›<\/button>/);
+  assert.match(html, /data-overview-go="evolution" title="Open inventory-evolution">Details ›<\/button>/);
+  // The card stays terse: one summary line, no prose footnote, and a top-layer category picker no card can clip.
+  assert.doesNotMatch(html, /<p[ >]/);
+  assert.match(html, /popovertarget="ovPlanPop"[\s\S]*id="ovPlanPop" class="ov-pl-pop" popover/);
 
   // Feb 2026 has M1 (January) as previous snapshot, which has no category links.
   const febHtml = ctx.overviewPlansCard({state: 'ready', data: parsed}, 0, null, 'exposure');
-  assert.match(febHtml, /Observed change since January/);
+  assert.match(febHtml, /<b>Since January<\/b>/);
   assert.match(febHtml, /January’s saved report has no action plans, so plan outcomes start in March\./);
 
   // KL unit divides evolution litres by 1000.
@@ -185,7 +187,7 @@ test('Plan clearance card parses evolution links, computes monthly & avg rates, 
   const klHtml = klCtx.overviewPlansCard({state: 'ready', data: klParsed}, 1, 0, 'lnd');
   assert.match(klHtml, /Sales push<\/span><b>10\.0<\/b>.*<b class="rt">25%<\/b>/);
   assert.match(klHtml, /LND FC/);
-  assert.match(klHtml, /\(KL\)/);
+  assert.match(klHtml, /of 10\.0 KL planned reduced/);
 });
 
 test('Plan category exclusions change the headline denominator and drill rows without changing saved facts', () => {
@@ -202,10 +204,10 @@ test('Plan category exclusions change the headline denominator and drill rows wi
   const entry = {state: 'ready', data: parsed};
   const before = JSON.stringify(parsed);
   const all = ctx.overviewPlansCard(entry, 1, 0, 'exposure');
-  assert.match(all, /<b>25%<\/b>.*planned Exposure \(8\.00\).*Planned coverage: 44% of all categories \(18\.0\)/);
+  assert.match(all, /<b>25%<\/b> of 8\.00 M BDT planned reduced.*44% of all categories \(18\.0\)/);
   vm.runInContext("overviewPlanExcluded.add('not_actionable')", ctx);
   const filtered = ctx.overviewPlansCard(entry, 1, 0, 'exposure');
-  assert.match(filtered, /<b>25%<\/b>.*planned Exposure \(8\.00\).*Planned coverage: 44%/);
+  assert.match(filtered, /<b>25%<\/b> of 8\.00 M BDT planned reduced.*44% of all categories/);
   assert.deepEqual(parseDrills(filtered).map(d => d.cat), ['sales_push']);
   assert.match(filtered, /Categories: 1 of 2 included/);
   assert.match(filtered, /data-overview-plan-category="not_actionable"><i/);
@@ -215,8 +217,7 @@ test('Plan category exclusions change the headline denominator and drill rows wi
   const none = ctx.overviewPlansCard(entry, 1, 0, 'exposure');
   assert.deepEqual(parseDrills(none), []);
   assert.match(none, /Categories: 0 of 2 included/);
-  assert.match(none, /No categories included/);
-  assert.match(none, /Select a category or choose All/);
+  assert.match(none, /No categories selected/);
   assert.doesNotMatch(none, /NaN|Infinity|<b>0%<\/b>/);
   vm.runInContext('overviewPlanExcluded.clear()', ctx);
   assert.equal(ctx.overviewPlansCard(entry, 1, 0, 'exposure'), all);
@@ -243,7 +244,7 @@ test('Plan exclusions survive a category disappearing in another month and apply
       assert.match(html, /Categories: 1 of 2 included/);
       assert.deepEqual(parseDrills(html).map(d => d.cat), ['rotation']);
       assert.match(html, /<b>25%<\/b>/);
-      if (unit === 'kl') assert.match(html, /planned (Exposure|LND FC) \(8\.00\)/);
+      if (unit === 'kl') assert.match(html, /of 8\.00 KL planned reduced/);
     }
   }
 });
@@ -264,8 +265,8 @@ test('Observed reduction uses exact flows, planned subset and explicit scope exi
   assert.equal(data.bySource.M1.sales_push.carried, 5e6);
   assert.equal(data.bySource.M1.sales_push.scope, 3e6);
   const html=ctx.overviewPlansCard({state:'ready',data},1,0,'exposure');
-  assert.match(html, /<b>20%<\/b> observed reduction/);
-  assert.match(html, /Planned coverage: 10% of all categories/);
+  assert.match(html, /<b>20%<\/b> of 10\.0 M BDT planned reduced/);
+  assert.match(html, /10% of all categories/);
   assert.match(html, /Classification conflict/);
   assert.doesNotMatch(html, /Resolved\/Reduced|plans clear it/);
 });
