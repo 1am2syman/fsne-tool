@@ -90,25 +90,29 @@ svg{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.6;stroke
 .app.rail{grid-template-columns:var(--rail) 1fr}
 
 /* sidebar */
-aside{background:var(--surface);border-right:1px solid var(--line);display:flex;flex-direction:column;padding:14px 9px 12px;overflow-x:hidden;overflow-y:auto}
-.brand{display:flex;align-items:center;gap:8px;height:40px;padding:0 4px;margin-bottom:14px;white-space:nowrap}
+aside{background:var(--surface);border-right:1px solid var(--line);display:flex;flex-direction:column;height:100vh;padding:14px 9px 10px;overflow:hidden}
+.brand{flex:none;display:flex;align-items:center;gap:8px;height:38px;padding:0 4px;margin-bottom:10px;white-space:nowrap}
 .brand-mark{width:28px;height:28px;border-radius:8px;flex:none;display:block;box-shadow:0 2px 6px rgba(18,21,40,.18),inset 0 1px 0 rgba(255,255,255,.14)}
 [data-theme=dark] .brand-mark{box-shadow:0 0 0 1px rgba(255,255,255,.12),0 4px 10px rgba(0,0,0,.4)}
 .brand-text{display:flex;flex-direction:column;line-height:1.1;min-width:0}
 .brand b{font-weight:650;font-size:14px;letter-spacing:-.015em;color:var(--ink)}
 .brand small{font:500 10px/1.2 var(--font);color:var(--ink3);letter-spacing:0;margin-top:2px}
 .brand .brand-tag{margin-left:auto;padding:2px 5px;border-radius:5px;background:var(--sunken);border:1px solid var(--line);font:500 9.5px/1.2 var(--mono);color:var(--ink3);letter-spacing:.01em}
-.group{font:600 10.5px/1 var(--font);text-transform:uppercase;letter-spacing:.07em;color:var(--ink3);padding:12px 10px 6px;white-space:nowrap}
-.item{display:flex;align-items:center;gap:10px;height:33px;padding:0 10px;border-radius:8px;border:0;background:none;width:100%;text-align:left;color:var(--ink2);white-space:nowrap;position:relative;transition:background .12s,color .12s}
+.nav-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;margin:0 -9px;padding:2px 9px 4px}
+.group{flex:none;font:600 10.5px/1 var(--font);text-transform:uppercase;letter-spacing:.07em;color:var(--ink3);padding:6px 10px 6px;white-space:nowrap}
+.item{flex:none;display:flex;align-items:center;gap:10px;height:31px;padding:0 10px;border-radius:8px;border:0;background:none;width:100%;text-align:left;color:var(--ink2);white-space:nowrap;position:relative;transition:background .12s,color .12s}
 .item:hover{background:var(--sunken);color:var(--ink)}
 .item[aria-current=page]{background:var(--sunken);color:var(--ink);font-weight:550;box-shadow:inset 0 0 0 1px var(--line)}
 .item[aria-current=page]::before{content:"";position:absolute;left:-9px;top:7px;bottom:7px;width:3px;background:var(--accent);border-radius:0 3px 3px 0}
 .item .count{margin-left:auto;font:500 11px var(--mono);color:var(--ink3)}
 .item kbd{margin-left:auto;font:500 10.5px var(--mono);color:var(--ink3);background:var(--canvas);border:1px solid var(--line);border-radius:5px;padding:1px 5px;box-shadow:0 1px 0 var(--line)}
-.item.subitem{height:28px;margin-left:18px;width:calc(100% - 18px);padding-left:14px;font-size:12.5px;border-left:1px solid var(--line);border-radius:0 8px 8px 0}
+.item[data-view="reports"]:not(.subitem){margin-top:8px}
+.item[data-view="onboarding"]+.item[data-view="reports"]{margin-top:4px}
+.item.subitem{height:26px;margin-left:18px;width:calc(100% - 18px);padding-left:14px;font-size:12.5px;border-left:1px solid var(--line);border-radius:0 8px 8px 0}
 .item.subitem[aria-current=page]{box-shadow:none;border-left-color:var(--accent);border-left-width:2px;padding-left:13px}
 .item.subitem[aria-current=page]::before{display:none}
 .rail .item.subitem{display:none}
+.rail .item[data-view="reports"]:not(.subitem){margin-top:2px}
 .item .rk{display:none}
 .rail .item.subitem.rk-on{display:flex;margin:0;width:100%;padding:0;border-left:0;border-radius:8px;height:30px}
 .rail .item.subitem.rk-on[aria-current=page]{border-left:0;padding:0;background:var(--sunken);box-shadow:inset 0 0 0 1px var(--line)}
@@ -120,8 +124,9 @@ aside{background:var(--surface);border-right:1px solid var(--line);display:flex;
 .rail .item[aria-current=page]::before{left:-9px}
 .rail .brand{justify-content:center;padding:0}
 .grow{flex:1}
-.foot{border-top:1px solid var(--line);margin:8px -9px 0;padding:8px 9px 0;display:grid;gap:2px}
-.who{padding:8px 10px 2px;color:var(--ink3);font-size:11.5px;white-space:nowrap}
+.foot{flex:none;border-top:1px solid var(--line);margin:4px -9px 0;padding:8px 9px 0;display:grid;gap:1px}
+.foot .item{height:29px}
+.who{padding:6px 10px 2px;color:var(--ink3);font-size:11.5px;white-space:nowrap}
 .who b{display:block;color:var(--ink2);font-weight:550;font-size:12.5px}
 
 /* main */
@@ -948,11 +953,12 @@ tbody td.hmc:hover .hm{filter:brightness(.95)}
 :is(#r-batch,#r-move,#r-status,#rcBody,#naBody,#mblAgeBody,#mblSeasBody,#r-salespush)>:not(.sheet){flex:none}
 :is(#r-move,#r-status)>.sheet{flex:1;min-height:0;display:flex;flex-direction:column}
 #r-move>.sheet[hidden]{display:none}
-:is(#r-batch,#rcBody,#naBody,#mblAgeBody,#mblSeasBody,#r-salespush)>.sheet{flex:1;min-height:0;display:flex;flex-direction:column}
+:is(#r-batch,#rcBody,#naBody,#mblAgeBody,#mblSeasBody,#r-salespush)>.sheet{flex:0 1 auto;min-height:0;display:flex;flex-direction:column}
 :is(#r-batch,#r-mbl-ageing,#r-mbl-seasonal,#r-move,#r-status,#r-plan,#r-not-actionables,#r-salespush) .fx{flex:none}
 :is(#r-move,#r-status) .tw{flex:1;height:auto;max-height:none;min-height:220px;contain:strict}
-:is(#r-batch,#r-salespush,#r-mbl-ageing) .tw{flex:1;height:auto;max-height:none;min-height:220px}
-:is(#r-plan,#r-not-actionables,#r-mbl-seasonal) .tw{flex:1;height:auto;max-height:none;min-height:180px}
+:is(#r-batch,#r-salespush,#r-mbl-ageing) .tw{flex:0 1 auto;max-height:none;min-height:220px}
+:is(#r-plan,#r-not-actionables,#r-mbl-seasonal) .tw{flex:0 1 auto;max-height:none;min-height:200px}
+:is(#mblAgeEmpty,#mblSeasEmpty):not([hidden]){flex:1;min-height:0;display:flex;align-items:center;justify-content:center;padding:24px 16px}
 
 /* Action plans pages (rescue, rebalance, loading-watch): brand-status sheet treatment, compact header so the sheet gets the height */
 .item.subitem small{margin-left:6px;color:var(--ink3);font:500 11px var(--mono)}
@@ -1081,7 +1087,8 @@ main:has(#v-reports.on :is(#r-overview,#r-mbl-overview):not([hidden])){min-width
 #v-reports:has(:is(#r-overview,#r-mbl-overview):not([hidden])) :is(#exportBtn,#qfGuideBtn){display:none}
 #overviewMonths{display:none}
 #v-reports:has(#r-overview:not([hidden])) #overviewMonths:not(:empty){display:inline-flex}
-#r-overview,#r-mbl-overview{--ov-overlap:clamp(30px,4.2vh,44px);--ov-line:#1b2a4a;--ov-grid:#eef0f4;--ov-exp:#f1d49c;--ov-tick:#a3a8b4;--ov-lift:0 12px 28px -14px rgba(15,28,56,.32),0 1px 2px rgba(16,24,40,.05)}
+#r-overview{--ov-overlap:clamp(34px,5vh,50px);--ov-line:#1b2a4a;--ov-grid:#eef0f4;--ov-exp:#f1d49c;--ov-tick:#a3a8b4;--ov-lift:0 12px 28px -14px rgba(15,28,56,.32),0 1px 2px rgba(16,24,40,.05)}
+#r-mbl-overview{--ov-overlap:clamp(30px,4.2vh,44px);--ov-line:#1b2a4a;--ov-grid:#eef0f4;--ov-exp:#f1d49c;--ov-tick:#a3a8b4;--ov-lift:0 12px 28px -14px rgba(15,28,56,.32),0 1px 2px rgba(16,24,40,.05)}
 [data-theme=dark] #r-overview,[data-theme=dark] #r-mbl-overview{--ov-line:#9db0dc;--ov-grid:#22252b;--ov-exp:#7d6026;--ov-tick:#5d6372;--ov-lift:0 12px 28px -16px rgba(0,0,0,.7)}
 #r-overview:not([hidden]),#r-mbl-overview:not([hidden]){flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}
 .ov-empty{margin:auto;color:var(--ink3)}
@@ -1112,6 +1119,7 @@ main:has(#v-reports.on :is(#r-overview,#r-mbl-overview):not([hidden])){min-width
 .ov-chip{display:inline-flex;align-items:center;gap:4px;height:21px;padding:0 8px;border-radius:999px;font:600 11.5px var(--font);white-space:nowrap}
 .ov-chip small{font-weight:500;opacity:.75;font-size:11px}
 .ov-chip.good{background:var(--ok-bg);color:var(--ok)}
+.ov-chip.warn{background:#fef3c7;color:var(--warn)}
 .ov-chip.bad{background:var(--bad-bg);color:var(--bad)}
 .ov-chip.flat{background:var(--sunken);color:var(--ink2)}
 .ov-hero .ov-chip.flat{background:rgba(255,255,255,.12);color:#dfe5f1}
@@ -1248,7 +1256,7 @@ main:has(#v-reports.on :is(#r-overview,#r-mbl-overview):not([hidden])){min-width
 .mbl-dark-seg{background:rgba(255,255,255,.1);border-color:rgba(255,255,255,.18);box-shadow:none;flex:none}
 .mbl-dark-seg button{height:21px;padding:0 9px;font-size:11px;color:rgba(255,255,255,.82);white-space:nowrap}
 .mbl-dark-seg button[aria-pressed=true]{background:rgba(255,255,255,.95);color:#0f1c38;box-shadow:none}
-#r-mbl-overview svg,.mbl-vg-svg,.mbl-seas-svg{stroke:none;stroke-width:0}
+#r-mbl-overview svg,.mbl-vg-svg,.mbl-seas-svg{stroke:none}
 #r-mbl-overview .mbl-hero .ov-plot{min-height:142px}
 #r-mbl-ageing .tools{flex-wrap:wrap;row-gap:6px;column-gap:8px;height:auto}
 #r-mbl-ageing .value-filters{flex-wrap:wrap;gap:6px}
@@ -1304,10 +1312,24 @@ main:has(#v-reports.on :is(#r-overview,#r-mbl-overview):not([hidden])){min-width
 .mbl-cmp-row b{font-family:var(--mono);font-size:12.5px}
 .mbl-cmp-bar{grid-column:1/-1;height:8px;border-radius:999px;background:var(--sunken);overflow:hidden}
 .mbl-cmp-bar i{display:block;height:100%;border-radius:999px}
+.ov-prep.mbl-empty{margin:auto;width:min(480px,100%);max-width:480px;padding:28px 32px;border-radius:14px;box-shadow:var(--shadow)}
+.ov-prep.mbl-empty h2{font-size:16.5px;letter-spacing:-.01em;margin:0 0 10px}
+.ov-prep.mbl-empty p{font-size:13px;line-height:1.58;color:var(--ink2)}
+.ov-prep.mbl-empty .ov-prep-actions{margin-top:18px}
 .mbl-data-ask{margin-top:12px;padding:8px 10px;border-radius:8px;background:#faf7ef;border:1px solid #e7dfcc;color:#765b2d;font-size:11.5px;line-height:1.45}
-.mbl-upload-opt{margin-top:10px;padding-top:10px;border-top:1px dashed var(--line)}
-.mbl-upload-opt summary{cursor:pointer;font:600 12.5px var(--font);color:var(--accent);padding:4px 2px;user-select:none}
-.mbl-upload-opt .file{margin-top:8px}
+.mbl-upload-opt{border-top:1px solid var(--line)}
+.mbl-upload-opt>summary{list-style:none;display:flex;align-items:center;gap:8px;padding:13px 26px;cursor:pointer;user-select:none;color:var(--ink);transition:background .12s}
+.mbl-upload-opt>summary::-webkit-details-marker{display:none}
+.mbl-upload-opt>summary:hover{background:var(--hover)}
+.mbl-upload-opt>summary:focus-visible{outline:none;box-shadow:inset 0 0 0 2px var(--accent)}
+.mbl-opt-title{font-size:13px;font-weight:600;color:var(--ink)}
+.mbl-opt-pill{padding:2px 7px;border-radius:999px;border:1px solid var(--line);background:var(--sunken);font:500 10.5px/1.2 var(--mono);color:var(--ink2)}
+.mbl-opt-sub{font-size:12px;color:var(--ink3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mbl-opt-chev{margin-left:auto;width:15px;height:15px;color:var(--ink3);transition:transform .16s ease}
+.mbl-upload-opt[open]>summary .mbl-opt-chev{transform:rotate(180deg);color:var(--ink)}
+#companyFiles{display:grid;padding:0 26px 6px}
+#companyFiles .file:first-child{border-top:1px solid var(--line)}
+#companyFiles .file:last-child{border-bottom:0}
 #mblHelpDialog{margin:auto;width:min(640px,92vw);padding:0;border:1px solid var(--line2);border-radius:14px;background:var(--surface);color:var(--ink);box-shadow:0 24px 60px -16px rgba(15,23,42,.45);overflow:hidden}
 #mblHelpDialog::backdrop{background:rgba(15,23,42,.38);backdrop-filter:blur(2px)}
 .mbl-help-head{padding:12px 16px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;background:var(--canvas)}
@@ -1987,6 +2009,7 @@ button.doh-value:focus-visible{outline:2px solid var(--accent);outline-offset:3p
     <div class="brand-text"><b>FSNE</b><small>Shelf-Life Control</small></div>
     <span class="brand-tag">Marico BD</span>
   </div>
+  <nav class="nav-scroll" aria-label="Workspace navigation">
   <div class="group">Workspace</div>
   <button class="item" data-view="onboarding" aria-current="page" title="Monthly upload">
     <svg viewBox="0 0 24 24"><path d="M12 15V4m0 0L8 8m4-4l4 4M5 15v4h14v-4"/></svg><span>Monthly upload</span><b class="count" id="runCount"></b></button>
@@ -2011,7 +2034,7 @@ button.doh-value:focus-visible{outline:2px solid var(--accent);outline-offset:3p
   <button class="item subitem" data-view="reports" data-r="mbl-overview">MBL Overview</button>
   <button class="item subitem" data-view="reports" data-r="mbl-ageing">mbl-ageing-doh</button>
   <button class="item subitem" data-view="reports" data-r="mbl-seasonal">mbl-seasonal-doh</button>
-  <div class="grow"></div>
+  </nav>
   <div class="foot">
     <button class="item" id="navExportAll" type="button" data-global-export title="Download the reports workbook (.xlsx)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5M8 13h8M8 17h8M12 13v4"/></svg><span>Export all (.xlsx)</span></button>
     <button class="item" data-view="storage" title="Settings and global filters"><svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M8 13h8"/></svg><span>Settings</span><i class="st-nav-dot" id="storageNavDot" aria-hidden="true"></i></button>
@@ -2047,7 +2070,12 @@ button.doh-value:focus-visible{outline:2px solid var(--accent);outline-offset:3p
       <div class="panel-h ob-files-h"><div><h2>Source files</h2><p>Three exports for the FSNE run.</p></div><div class="ob-meter"><span class="ob-segs" aria-hidden="true"><i></i><i></i><i></i></span><p id="fileProg" role="status"></p></div></div>
       <div id="files"></div>
       <details class="mbl-upload-opt">
-        <summary>Company depot FG (optional · MBL ZFSNE &amp; Mode_Pri)</summary>
+        <summary>
+          <span class="mbl-opt-title">Company depot FG</span>
+          <span class="mbl-opt-pill">Optional</span>
+          <span class="mbl-opt-sub">MBL ZFSNE &amp; Mode_Pri</span>
+          <svg class="mbl-opt-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+        </summary>
         <div id="companyFiles"></div>
       </details>
       <div class="ob-files-foot"><span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4m-4 4 4-4 4 4M5 14v5h14v-5"/></svg>Drop a file onto its row to add it.</span><span class="ob-draft">Draft saved automatically ·<button id="discardDraft" type="button" hidden>Discard draft</button></span></div>

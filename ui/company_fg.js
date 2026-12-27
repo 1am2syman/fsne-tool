@@ -312,7 +312,7 @@
     container.html = `
       <div class="ov-prep mbl-empty">
         <h2>${esc(title)} · No MBL ZFSNE uploaded</h2>
-        <p>Upload SAP ZFSNE (all-depot FG) — and optionally Mode_Pri primary sales — in <b>Monthly upload</b> under <i>Company depot FG (optional · MBL)</i> to analyze company stock alongside Distributor FSNE.</p>
+        <p>Upload SAP ZFSNE (all-depot FG) — and optionally Mode_Pri primary sales — in <b>Monthly upload</b> under <i>Company depot FG (Optional)</i> to analyze company stock alongside Distributor FSNE.</p>
         <div class="ov-prep-actions">
           <button type="button" class="btn primary" data-mbl-go-upload>Open Monthly upload</button>
         </div>

@@ -20,8 +20,8 @@
     secondary: 'Monthly sales through the month before FSNE.',
     hierarchy: 'Material codes, products and parent mapping.',
     shelflife: 'Stock, expiry dates and DB Landing value.',
-    company_stock: 'Optional · SAP ZFSNE all-depot FG stock (Blocked excluded).',
-    company_primary: 'Optional · MCSI Mode_Pri primary sales for MBL DOH & seasonal validation.',
+    company_stock: 'SAP ZFSNE all-depot FG stock (Blocked excluded).',
+    company_primary: 'MCSI Mode_Pri primary sales for MBL DOH & seasonal validation.',
   };
   const help = {
     config: 'Optional import: uses the month of config_table.starting_date as the FSNE month.',
