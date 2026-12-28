@@ -154,7 +154,7 @@ def execute_spec(spec: dict[str, object]) -> dict[str, object]:
             # 250+ MB serialized Python string in RAM simultaneously.
             stage_data_path.parent.mkdir(parents=True, exist_ok=True)
             with stage_data_path.open("w", encoding="utf-8") as handle:
-                json.dump(data, handle, separators=(",", ":"), allow_nan=False)
+                json.dump(data, handle, separators=(",", ":"), allow_nan=False, default=str)
                 handle.flush()
         classification_info = _compute_classification(history_dir)
     else:

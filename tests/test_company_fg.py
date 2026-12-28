@@ -966,3 +966,189 @@ def test_ui_contracts_for_mbl_kl_toggle_empty_states_cap_and_filter_reset():
     html = render({"COMPANYFG": {"available": False}}, inline=True)
     assert "mblSeasCards" in html
     assert "mblAgeBody" in html
+
+
+# ---- G10: Legacy run upgrade resilience (wire_worker + collapsed/unreadable MBL files) ----
+
+
+def _minimal_run_payload(company_fg: dict | None = None) -> dict:
+    payload: dict = {
+        "STATUS": {
+            "labels": ["Nov"],
+            "groups": ["Fresh"],
+            "total": {"name": "All", "id": "total", "m": [[[1, 0, 0]]]},
+            "total_kl": {"name": "All", "id": "total", "m": [[[1, 0, 0]]]},
+            "facets": [],
+            "reporting_schema": 2,
+            "classification_policy": 2,
+        },
+        "SERIES": {
+            "labels": ["Nov"],
+            "groups": ["Fresh"],
+            "scope": "all_batches_stock_ledger",
+            "method": "ledger_v2",
+            "global_filter_version": 1,
+            "measure_version": 5,
+            "balance_data": {"version": 1, "dimensions": [], "snapshots": []},
+            "measures": {
+                "stock": {"available": False, "facets": []},
+                "exposure": {"available": False, "facets": []},
+                "lnd": {"available": False, "facets": []},
+            },
+            "categories": [],
+            "classification_policy": 2,
+            "facets": [],
+            "materials": [],
+            "regions": [],
+        },
+        "MEASURES": {},
+        "BATCH": [],
+        "TRANSFER": {},
+        "SALESPUSH": {},
+        "ACTIONPLANS": {},
+        "NOTACTIONABLES": {
+            "cols": [
+                "report_date", "batch_index", "Town", "Brand Name", "parent_material_code",
+                "material_desc", "Material Code", "Batch code", "rsl_group", "rsl_days",
+                "total_closing_stock_bdt", "total_closing_stock_kl", "exposure_bdt",
+                "exposure_kl", "mitigation_status", "action_plan", "category",
+            ],
+            "months": [],
+        },
+    }
+    if company_fg is not None:
+        payload["COMPANYFG"] = company_fg
+    return payload
+
+
+def _run_wire_worker(run_dir: Path) -> tuple[int, dict, Path, Path]:
+    import json
+    import subprocess
+    import sys
+
+    stage = run_dir / "wire" / "stage"
+    stage.mkdir(parents=True, exist_ok=True)
+    stage_data = stage / "data.json"
+    stage_wire = stage / "wire"
+    result_path = stage / "result.json"
+    spec_path = stage / "spec.json"
+    spec = {
+        "mode": "run",
+        "source_path": str(run_dir / "data.json"),
+        "legacy_path": str(run_dir / "index.html"),
+        "history_dir": str(run_dir / "history"),
+        "report_path": str(run_dir / "output" / "inferred_report.parquet"),
+        "input_dir": str(run_dir / "input"),
+        "rules": {},
+        "stage_data_path": str(stage_data),
+        "stage_wire_dir": str(stage_wire),
+        "result_path": str(result_path),
+    }
+    spec_path.write_text(json.dumps(spec), encoding="utf-8")
+    proc = subprocess.run(
+        [sys.executable, "-B", "-m", "server.wire_worker", "--spec", str(spec_path)],
+        capture_output=True,
+        text=True,
+    )
+    outcome = json.loads(result_path.read_text(encoding="utf-8")) if result_path.is_file() else {}
+    return proc.returncode, outcome, stage_data, stage_wire
+
+
+def test_wire_worker_upgrades_legacy_run_with_collapsed_mode_pri_without_failing(tmp_path: Path):
+    import json
+
+    run_dir = tmp_path / "RUN-0006"
+    inp, hist, out = run_dir / "input", run_dir / "history", run_dir / "output"
+    for p in (inp, hist, out):
+        p.mkdir(parents=True)
+
+    _write_xlsx(
+        inp / "company_stock.xlsx",
+        {
+            "Data": [
+                _ZFSNE_HEADERS,
+                ["DBBE", "795001", "LEGACY ZFSNE ITEM", "BR_LEG", 1.0, "MA01", "B1", 5000, 0, 0, 0, 0, 100.0, "01.12.2028", 24, "01/11/2026", "Fresh"],
+            ]
+        },
+    )
+    # Collapsed depot-level Mode_Pri PivotTable saved inside an older completed run.
+    _write_xlsx(
+        inp / "company_primary.xlsx",
+        {
+            "Sheet1": [
+                ["depot_name", "material_code", "Sep-2026", "Oct-2026", "Nov-2026"],
+                ["Dhaka", None, 100.0, 110.0, 120.0],
+                ["Jashore", None, 20.0, 22.0, 24.0],
+            ]
+        },
+    )
+    (run_dir / "data.json").write_text(
+        json.dumps(_minimal_run_payload({"version": 1, "available": True})),
+        encoding="utf-8",
+    )
+
+    rc, outcome, stage_data, stage_wire = _run_wire_worker(run_dir)
+    assert rc == 0, f"wire_worker exited {rc}: {outcome}"
+    assert outcome["ok"] is True
+    assert outcome["changed"] is True
+    upgraded = json.loads(stage_data.read_text(encoding="utf-8"))
+    cfg = upgraded["COMPANYFG"]
+    assert cfg["version"] == COMPANY_FG_VERSION
+    assert cfg["available"] is True
+    assert len(cfg["rows"]) == 1
+    assert cfg["scope"]["primary_available"] is False
+    assert "collapsed" in str(cfg["scope"].get("primary_warning") or "").lower()
+    assert (stage_wire / "overview.json").is_file()
+    assert (stage_wire / "companyfg.json").is_file()
+
+
+def test_wire_worker_preserves_distributor_report_when_legacy_zfsne_is_unreadable(tmp_path: Path):
+    import json
+
+    run_dir = tmp_path / "RUN-0006"
+    inp, hist, out = run_dir / "input", run_dir / "history", run_dir / "output"
+    for p in (inp, hist, out):
+        p.mkdir(parents=True)
+
+    # Corrupted/incompatible ZFSNE file in an older run must never brick distributor reports.
+    (inp / "company_stock.xlsx").write_bytes(b"not-a-valid-xlsx")
+    (run_dir / "data.json").write_text(
+        json.dumps(_minimal_run_payload({"version": 1, "available": False})),
+        encoding="utf-8",
+    )
+
+    rc, outcome, stage_data, stage_wire = _run_wire_worker(run_dir)
+    assert rc == 0, f"wire_worker exited {rc}: {outcome}"
+    assert outcome["ok"] is True
+    assert outcome["changed"] is True
+    upgraded = json.loads(stage_data.read_text(encoding="utf-8"))
+    cfg = upgraded["COMPANYFG"]
+    assert cfg["version"] == COMPANY_FG_VERSION
+    assert cfg["available"] is False
+    assert cfg.get("upgrade_warning")
+    assert (stage_wire / "overview.json").is_file()
+
+
+def test_fresh_build_payload_still_raises_on_collapsed_mode_pri(tmp_path: Path):
+    import pytest
+
+    _write_xlsx(
+        tmp_path / "company_stock.xlsx",
+        {
+            "Data": [
+                _ZFSNE_HEADERS,
+                ["DBBE", "795002", "STRICT ITEM", "BR_STR", 1.0, "MA01", "B1", 5000, 0, 0, 0, 0, 100.0, "01.12.2028", 24, "01/11/2026", "Fresh"],
+            ]
+        },
+    )
+    _write_xlsx(
+        tmp_path / "company_primary.xlsx",
+        {
+            "Sheet1": [
+                ["depot_name", "material_code", "Sep-2026", "Oct-2026", "Nov-2026"],
+                ["Dhaka", None, 100.0, 110.0, 120.0],
+            ]
+        },
+    )
+    with pytest.raises(ValueError, match="collapsed"):
+        build_payload(tmp_path, as_of=date(2026, 12, 6))

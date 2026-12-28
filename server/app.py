@@ -164,7 +164,10 @@ def upgrade_report(data: dict, history_dir: Path, report_path: Path, input_dir: 
     from src.company_fg import COMPANY_FG_VERSION, find_company_stock_file
 
     has_company_input = find_company_stock_file(input_dir) is not None
-    company_upgrade = has_company_input and data.get('COMPANYFG', {}).get('version') != COMPANY_FG_VERSION
+    existing_company = data.get('COMPANYFG')
+    company_upgrade = has_company_input and (
+        not isinstance(existing_company, dict) or existing_company.get('version') != COMPANY_FG_VERSION
+    )
     if not any((plan_upgrade, plan_filter_upgrade, current_plans, movement_upgrade, status_upgrade, other_upgrade, company_upgrade)):
         return False
 
@@ -235,9 +238,9 @@ def upgrade_report(data: dict, history_dir: Path, report_path: Path, input_dir: 
         data['STATUS'] = with_categories(status, history)
         changed = True
     if company_upgrade:
-        from ui.company_fg_data import build_payload as company_fg_payload
+        from ui.company_fg_data import build_payload_for_upgrade
 
-        data['COMPANYFG'] = company_fg_payload(input_dir)
+        data['COMPANYFG'] = build_payload_for_upgrade(input_dir, existing_company)
         changed = True
     return changed
 

@@ -7,10 +7,14 @@ distributor-only runs stay clean and lightweight.
 from __future__ import annotations
 
 import json
+import logging
+import zipfile
 from collections import defaultdict
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
+
+from openpyxl.utils.exceptions import InvalidFileException
 
 from src.company_fg import (
     AGE_BAND_ORDER,
@@ -56,8 +60,18 @@ def _date_from_run_meta(data_dir: Path) -> tuple[date | None, str | None]:
     return None, None
 
 
-def build_payload(data_dir: Path, *, as_of: date | None = None) -> dict[str, Any]:
-    """Build compact COMPANYFG JSON slice for template.html + Quick Filter."""
+def build_payload(
+    data_dir: Path,
+    *,
+    as_of: date | None = None,
+    allow_primary_fallback: bool = False,
+) -> dict[str, Any]:
+    """Build compact COMPANYFG JSON slice for template.html + Quick Filter.
+
+    When allow_primary_fallback=True (used only when upgrading or rebuilding
+    already-completed runs), an unreadable or legacy-invalid Mode_Pri workbook
+    is skipped with scope.primary_warning instead of aborting the whole run.
+    """
     stock_path = find_company_stock_file(data_dir)
     if stock_path is None:
         return {}
@@ -101,11 +115,20 @@ def build_payload(data_dir: Path, *, as_of: date | None = None) -> dict[str, Any
             s["parent_src"] = "unmapped"
 
     primary_path = find_company_primary_file(data_dir)
-    primary = (
-        parse_primary_mcsi(primary_path, brand_sku_map=parsed["brand_sku_map"], as_of=snap_date)
-        if primary_path is not None
-        else None
-    )
+    primary = None
+    primary_warning: str | None = None
+    if primary_path is not None:
+        try:
+            primary = parse_primary_mcsi(primary_path, brand_sku_map=parsed["brand_sku_map"], as_of=snap_date)
+        except (ValueError, OSError, KeyError, zipfile.BadZipFile, InvalidFileException) as exc:
+            if not allow_primary_fallback:
+                raise
+            logging.getLogger(__name__).warning(
+                "Skipping legacy/invalid Mode_Pri workbook %s during COMPANYFG upgrade: %s",
+                primary_path,
+                exc,
+            )
+            primary_warning = str(exc)
 
     primary_mode: str | None = primary["mode"] if primary else None
     scale_factor = float(primary["scale_factor"]) if primary else 1.0
@@ -635,7 +658,8 @@ def build_payload(data_dir: Path, *, as_of: date | None = None) -> dict[str, Any
         "as_of_src": as_of_src,
         "sources": {
             "stock_file": stock_path.name,
-            "primary_file": primary_path.name if primary_path else None,
+            "primary_file": primary_path.name if primary is not None and primary_path else None,
+            **({"primary_skipped_file": primary_path.name} if primary_warning and primary_path else {}),
             "ph_kl_hits": parsed["ph_kl_hits"],
             "ph_parent_hits": len(ph_explicit_skus_hit),
             "ph_in_table_skus": len(ph_in_table_skus),
@@ -658,6 +682,7 @@ def build_payload(data_dir: Path, *, as_of: date | None = None) -> dict[str, Any
             "blocked_excluded_rows": parsed["excluded_blocked_rows"],
             "conflicting_mb_count": parsed["conflicting_mb_count"],
             "primary_available": primary is not None,
+            **({"primary_warning": primary_warning} if primary_warning else {}),
             "primary_mode": primary_mode,
             "jash_share_pct": jash_pct,
             "primary_complete_months": len(complete_months),
@@ -694,3 +719,19 @@ def build_payload(data_dir: Path, *, as_of: date | None = None) -> dict[str, Any
         "seasonal": seasonal_items,
         "rows": rows,
     }
+
+
+def build_payload_for_upgrade(data_dir: Path, existing: object = None) -> dict[str, Any]:
+    """Upgrade COMPANYFG on an already-completed run without ever bricking distributor reports.
+
+    - Legacy/invalid Mode_Pri degrades to ZFSNE-only with scope.primary_warning.
+    - Unreadable/incompatible ZFSNE preserves any prior available COMPANYFG (stamped to
+      COMPANY_FG_VERSION to prevent retry loops) or records an unavailable stub.
+    """
+    try:
+        return build_payload(data_dir, allow_primary_fallback=True)
+    except (ValueError, OSError, KeyError, zipfile.BadZipFile, InvalidFileException) as exc:
+        logging.getLogger(__name__).warning("Skipping COMPANYFG upgrade for %s: %s", data_dir, exc)
+        if isinstance(existing, dict) and existing.get("available"):
+            return {**existing, "version": COMPANY_FG_VERSION, "upgrade_warning": str(exc)}
+        return {"version": COMPANY_FG_VERSION, "available": False, "upgrade_warning": str(exc)}

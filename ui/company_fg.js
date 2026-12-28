@@ -367,6 +367,15 @@
     }
     const sc = cfg().scope || {};
     if (!sc.primary_available) {
+      if (sc.primary_warning) {
+        renderEmptyBox(
+          container,
+          'mbl-seasonal-doh · Legacy primary sales workbook skipped',
+          `Active MBL depot stock is loaded, but this run’s attached <b>Mode_Pri</b> workbook could not be used for DOH (${esc(sc.primary_warning)}). Start a new run with the long-horizon national parent primary export (24+ closed months) to evaluate seasonal forward coverage.`,
+          true,
+        );
+        return;
+      }
       renderEmptyBox(
         container,
         'mbl-seasonal-doh · No primary sales uploaded',
@@ -487,11 +496,13 @@
     const over60Pct = over60Denom > 0 ? ((over60Num / over60Denom) * 100).toFixed(1) : '0.0';
     const topSeasonal = (data.seasonal || [])[0];
     const dohMetaText = !sc.primary_available
-      ? 'No primary uploaded'
+      ? (sc.primary_warning ? 'Legacy primary skipped' : 'No primary uploaded')
       : `${fmtMainNum(sc.over_60d_bdt, sc.over_60d_kl)} ${mainShortUnit()} (${over60Pct}%) >60d/∞`;
 
     const primaryFootText = !sc.primary_available
-      ? 'Upload Mode_Pri primary sales to compute Unrestricted DOH cover (stock without primary is excluded from >60d).'
+      ? (sc.primary_warning
+        ? `Attached Mode_Pri skipped: ${sc.primary_warning}`
+        : 'Upload Mode_Pri primary sales to compute Unrestricted DOH cover (stock without primary is excluded from >60d).')
       : sc.primary_mode === 'national_parent'
         ? `Direct parent primary (${sc.primary_complete_months}M closed: ${primaryRangeText(sc)}) · Pooled by Parent SKU + 2Y Forward Seasonal.${sc.unmapped_skus ? ` ${sc.unmapped_skus} unmapped SKUs separated.` : ''}`
         : sc.primary_mode === 'national_sku'

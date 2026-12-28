@@ -20,6 +20,7 @@ from src import evolution, movement
 from src.company_fg import COMPANY_FG_VERSION
 from src.movement import normalise, read_raw_reports
 from ui.company_fg_data import build_payload as company_fg_payload
+from ui.company_fg_data import build_payload_for_upgrade as company_fg_upgrade_payload
 from ui.filter_data import enrich_payload
 from ui.movement_data import payload as movement_payload
 from ui.not_actionables_data import build_payload as not_actionables_payload
@@ -102,7 +103,11 @@ else:
 payload['NOTACTIONABLES'] = not_actionables_payload(raw_history)
 payload = enrich_payload(payload, raw_history, pl.read_parquet(OUT / 'inferred_report.parquet'), DATA)
 if not (_args.frozen and isinstance(payload.get('COMPANYFG'), dict) and payload['COMPANYFG'].get('version') == COMPANY_FG_VERSION):
-    company_fg = company_fg_payload(DATA)
+    company_fg = (
+        company_fg_upgrade_payload(DATA, payload.get('COMPANYFG'))
+        if _args.frozen
+        else company_fg_payload(DATA)
+    )
     if company_fg:
         payload['COMPANYFG'] = company_fg
     else:
